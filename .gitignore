@@ -1,6 +1,7 @@
 /StrictRoutines-Browser-Extensions/
 **/google_session.enc
 **/google_client_config.json
+**/firebase_client_config.json
 **/client_secret*.json
 **/credentials.json
 **/service-account*.json
@@ -118,6 +119,7 @@ cloud_points/.env
 **/credentials*.json
 **/client_secret*.json
 **/google_client_config.json
+**/firebase_client_config.json
 **/service-account*.json
 **/*firebase-adminsdk*.json
 **/points-cloud-binding*.json

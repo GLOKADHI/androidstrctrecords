@@ -1,0 +1,9 @@
+{
+  "project_id": "YOUR_FIREBASE_PROJECT_ID",
+  "app_id": "YOUR_FIREBASE_WEB_APP_ID",
+  "storage_bucket": "YOUR_FIREBASE_PROJECT_ID.firebasestorage.app",
+  "api_key": "YOUR_FIREBASE_WEB_API_KEY",
+  "auth_domain": "YOUR_FIREBASE_PROJECT_ID.firebaseapp.com",
+  "messaging_sender_id": "YOUR_MESSAGING_SENDER_ID",
+  "web_client_id": "YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com"
+}
