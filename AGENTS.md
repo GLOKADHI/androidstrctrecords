@@ -64,3 +64,11 @@ Every change across Android, Admin, Core, Windows, and Firestore rules MUST pres
 - **No Mocks for Core Verification**: Do not stub out policy invariants, Firestore rule checks, or build verification with fake/mocked pass results. Test real logic paths and report clearly if hardware-dependent tests cannot run in a cloud sandbox.
 - **No Secrets in Git**: Never commit `.env` files, `google-services.json` with private credentials, Firebase Admin service account JSONs, Supabase service-role keys, signing keystores (`.jks` / `.keystore`), or real Admin PINs.
 - **No Client-Side Privileged Keys**: `SUPABASE_SERVICE_ROLE_KEY`, Firebase Admin private keys, and Admin Revocation PINs belong exclusively in server-side secret stores (Vercel Environment Variables / Antigravity Network Secrets). See `SECURITY.md` for details.
+
+## Mandatory Cross-Device Development Journal (`changes.md`)
+
+Treat `changes.md` in the repository root as the mandatory append-only cross-device development journal:
+
+- **Before starting**: Fetch and pull the latest changes from `cloud/main`, read `changes.md` completely (especially the latest entries), check the current branch and working tree, and continue without overwriting other work.
+- **During work**: Append every meaningful implemented change to `changes.md` with date/time in `Asia/Kolkata`, changed file paths, backend/API changes, actual tests run and results, untested hardware-dependent features, and blockers. Never mark planned work as implemented.
+- **Before ending**: Update the session entry in `changes.md`, run available tests, scan for secrets, commit source changes and `changes.md` together, push to the remote branch (never force-push), verify the remote commit exists, and report the commit ID and sync status. Never create duplicate copies like `changes_final.md` or `changes_new.md`.

@@ -1,0 +1,179 @@
+# StrictRecords — Cross-Device Change Journal
+
+> **Purpose:** Shared handover record for work performed on the college PC, home laptop, or Antigravity cloud workspace.
+>
+> **Source of truth:** The private GitHub repository is the source of truth for code. This file is the human-readable work log. Google Drive may hold large reference materials, but it is not a substitute for Git version control.
+
+## Operating rules
+
+1. **Pull before starting.** Fetch the latest remote changes and update the working branch before editing.
+2. **Record work as it happens.** Append an entry after each meaningful task; do not rely on memory at the end of the day.
+3. **Never invent completion.** `Implemented` means code changes exist. `Tested` means the named test actually ran. `Pushed` means the push succeeded and the remote commit was verified.
+4. **Append-only history.** Do not delete old entries. Correct mistakes with a dated correction entry.
+5. **Record exact locations.** Include repository, branch, commit ID, file paths, migrations, test commands/results and unresolved issues.
+6. **No secrets or personal evidence.** Never store passwords, PINs, API keys, tokens, signing credentials, private keys, face images/templates, health records or attendance evidence in this file or Git.
+7. **Separate cloud tests from device tests.** Camera, GPS, Bluetooth, AccessibilityService, MediaSession and Windows integration require real-device testing where applicable.
+8. **Do not overwrite other work.** Inspect and preserve uncommitted changes. Never use destructive reset or force-push to simplify synchronization.
+9. **Avoid simultaneous writes to one branch.** Use a feature branch or coordinate before merging.
+10. **Push before leaving college.** Verify the remote commit. A local save is not synchronization.
+
+## Status vocabulary
+
+- `Planned` — requested, not implemented.
+- `In Progress` — work has started.
+- `Implemented` — code changes exist; testing may still be pending.
+- `Tested` — named tests were run; results are recorded.
+- `Blocked` — cannot proceed; blocker and next action are recorded.
+- `Pushed` — committed and successfully pushed to the shared remote.
+- `Needs Device Test` — cloud/unit/UI checks passed, but real-device behaviour remains unverified.
+
+When a task changes status, add a new entry rather than silently rewriting its history.
+
+---
+
+## Project handover context
+
+This is the current development direction. It is **context and backlog**, not a claim that any change has already been implemented.
+
+1. **Cross-device development:** Use a private GitHub repository as the code source of truth. Use Antigravity cloud/Remote Agent workspace when available. Use Google Drive for large reference material, not concurrent source-code editing.
+2. **Application-wide frontend audit:** Inspect every route, screen, modal, form, bottom sheet, navigation element, loading/error/empty state and interactive control. Fix the entire app, not only App Monitoring.
+3. **Navigation consistency:** Six primary destinations — Home, Routines, Focus, Reports, Rewards, Settings — use one consistent bottom navigation on primary pages. Secondary pages use a back header and hide the six-tab navigation. Remove duplicate horizontal chips while preserving access to their content.
+4. **App Monitoring:** Replace the oversized modal with a dedicated secondary page. Separate Android Usage Access permission from StrictRecords monitoring state. Preserve app selections. Show actions appropriate to the actual state. Stop Monitoring requires confirmation.
+5. **Permissions and Diagnostics:** Distinguish permission granted, hardware available, service ready and live test passed. Do not show `Ready` when a required live check is `Not Tested`. Calculate progress from actual results. Prevent fixed actions from covering content.
+6. **Positive-only points policy:** New point events must be positive additions or zero-point events; no new negative deductions or penalties. Preserve historical ledger records. Inspect legacy negative balances and reverse only verified policy-generated deductions, idempotently, referencing original transactions. Do not blindly add points or hide history.
+7. **Wake-Up rewards:** Up to and including 9:00 AM = +15 points; after 9:00 AM through 10:00 AM = +10; after 10:00 AM through 11:00 AM = +5; after 11:00 AM = 0. Displayed schedule and backend calculation must agree.
+8. **College Music Pass:** Daily 120-minute shared allowance. Do not consume time merely because the user is at college or opens a music app. Count only confirmed eligible playback while college authorization is valid. Preserve remaining time during pauses. Do not show `00:00:00` when the timer is unknown or not initialized; show a checking/unavailable state.
+9. **Accessibility reminder:** Detect genuine enable/disable transitions repeatedly. Under the latest requested interaction, Dismiss is enabled only after Accessibility is actually enabled. Android still requires the user to enable Accessibility explicitly in system Settings; the app must not pretend Dismiss enabled it. No negative point deductions.
+10. **Health Evidence:** Separate each day's collection from historical evidence. Midnight resets daily dashboard counters, not the persistent pending-upload queue or historical evidence. Preserve capture timestamps and collection IDs.
+11. **Camera and face verification:** Fix CameraX preview lifecycle, capture, processing, result and release states. Face enrollment should be controlled through the authenticated Admin Portal with consent and secure server-side handling. Do not store raw face images or credentials in the repository.
+12. **Live Food Analysis:** Add a user-controlled CameraX live scan with efficient frame sampling, user confirmation of identified foods/portions, approximate nutrition estimates, consent for cloud processing and correct camera release.
+13. **Attendance and booking:** Review overlapping College/Office attendance and College/Exam Quick Booking flows. Consolidate duplicate workflows only after preserving actions, records, evidence and approval history.
+14. **Gym Mode:** Audit weekly heart reset using the configured local timezone and Monday 00:00 boundary. Preserve history and make reset idempotent. Do not invent or silently change the existing quota.
+15. **Admin revocation protection:** Require backend-verified PIN before revoking admin access. The initial PIN supplied in chat must not be stored in this file, source code, APK or frontend bundle. Provision a secure hash server-side and allow authorized rotation through the Admin Portal.
+16. **Booking/document pages:** Bring Emergency Travel Booking and Document Prebooking into the shared design system, with structured steps, responsive layouts, validation, safe sticky actions and preserved document import/extraction functions.
+
+---
+
+## Change log
+
+> Add newest entries at the bottom. Do not write future work here as completed work.
+
+### Initial journal created — 2026-12-14 (Asia/Kolkata)
+
+- **Status:** `Planned`
+- **Environment:** Prepared for cross-device college/home/Antigravity workflow.
+- **Change:** Created this journal template. It has not yet been committed to or pushed to the user's GitHub repository.
+- **Repository / branch:** Not connected in this session.
+- **Files changed:** `changes.md` (local deliverable copy).
+- **Tests:** Not applicable; no project source code was changed.
+- **Next action:** Add this file to the correct StrictRecords private GitHub repository, commit and push it, then configure college and home sessions to pull and append to the same tracked file.
+- **Unresolved:** GitHub repository URL, default branch and Antigravity remote project connection have not been verified here.
+
+### Session 2026-12-14 22:25 — Home Laptop — Asia/Kolkata
+
+- **Status:** `Pushed` / `Needs Device Test`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`; original `origin` preserved)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `fb140215266443bcb38b2f2f6e7b3e0a6f8aae0a`
+- **Changes implemented:**
+  1. Migrated StrictRecords to cloud-ready repository (`fb140215266443bcb38b2f2f6e7b3e0a6f8aae0a`) with `AGENTS.md`, `.agents/environment.json`, `CLOUD_WORKFLOW.md`, `PROJECT_STRUCTURE.md`, `SECURITY.md`, and updated `.gitignore`.
+  2. Responded to GitHub Secret Scanning alert: untracked `core/firebase_client_config.json` (`git rm --cached`, local file preserved), added `**/firebase_client_config.json` to `.gitignore`, and created placeholder template `core/firebase_client_config.example.json` (`5bb17a7`).
+  3. Installed `changes.md` at repository root as the mandatory cross-device development journal and documented it in `AGENTS.md` and `.gitignore`.
+- **Files changed:**
+  - `changes.md`
+  - `AGENTS.md`
+  - `.gitignore`
+  - `core/firebase_client_config.example.json` (in `5bb17a7`)
+- **Backend/API/schema changes:** None in this journal/sync commit.
+- **Tests actually run:**
+  - Secret scan: `git grep -n "AIza"` and secret-pattern regex scan → 0 real API keys, `.env` files, private keys, or service-account JSONs tracked.
+  - Prior Android unit tests (before cloud push): 8 SDK-33 suites (21/21 tests) passed; `:app:assembleDebug --offline --no-daemon` succeeded.
+- **Tests not run / device tests still needed:**
+  - `StrictRoutinesSetupTest` (Robolectric SDK-34 `UnsupportedOperationException` on host JDK).
+  - Physical-device verification on Galaxy A55 5G for CameraX, GPS, Bluetooth, AccessibilityService, and MediaSession.
+- **Known issues or blockers:**
+  - Verify `https://github.com/GLOKADHI/androidstrctrecords` is set to **Private** in GitHub Settings.
+  - GitHub Secret Scanning alert on historical commit `fb14021` (Firebase Web API key) remains open until dismissed in GitHub Security or scrubbed via history rewrite.
+- **Next session handover:**
+  - Pull `cloud/main` before starting work on the college PC, read this journal, and append a new session entry for every meaningful change.
+
+---
+
+## Reusable college work-session entry
+
+Copy this block for each college session and fill it in as work happens.
+
+### Session YYYY-MM-DD — College PC — Asia/Kolkata
+
+- **Session window:** HH:MM–HH:MM
+- **Workspace:** Antigravity Remote / local college checkout / other
+- **Repository:**
+- **Branch:**
+- **Starting commit:**
+- **Tasks requested:**
+  1.
+- **Changes implemented:**
+  1.
+- **Files changed:**
+  -
+- **Backend/API/schema changes:**
+  -
+- **Tests actually run:**
+  - Command:
+  - Result:
+- **Tests not run / device tests still needed:**
+  -
+- **Known issues or blockers:**
+  -
+- **Decisions made:**
+  -
+- **Ending commit:**
+- **Push status:** Not pushed / Pushed / Push failed
+- **Remote verification:** Include remote branch and commit ID.
+- **Next session handover:**
+  -
+
+---
+
+## Home-laptop retrieval checklist
+
+When returning to the personal laptop:
+
+1. Open the same StrictRecords private repository.
+2. Check the current branch and working tree before pulling.
+3. Fetch the remote and inspect incoming commits.
+4. Pull the latest committed changes without discarding local work.
+5. Open `changes.md` and read the latest college-session entries.
+6. Compare the journal's ending commit with the checked-out commit.
+7. Continue from the listed unresolved issues and device-test requirements.
+8. After home-laptop changes, append a separate home-session entry and push it too.
+
+If the college agent says it pushed changes but the commit is absent from the remote, treat the work as **not synchronized** until resolved.
+
+## Antigravity agent instruction
+
+At the beginning of every work session:
+
+- Read this file before modifying the project.
+- Fetch/pull the latest shared repository state first.
+- Read the latest change-log entries and unresolved handover items.
+- Check whether another session changed the same files or branch.
+
+During work:
+
+- Append a concise entry after each meaningful completed task.
+- Record exact file paths and actual test results.
+- Keep planned items separate from completed work.
+
+Before ending the session:
+
+- Update the session entry.
+- Run applicable checks.
+- Review `git diff` and repository status.
+- Check for secrets and sensitive personal data.
+- Commit and push the code and `changes.md` together when safe.
+- Verify the pushed commit on the remote.
+- Report the commit ID and any unsynchronized work.
+
+Never fabricate test results, deployment status, file uploads or successful synchronization.
