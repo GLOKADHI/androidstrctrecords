@@ -2,9 +2,22 @@
 
 This directory provides native iOS/iPadOS companion reference implementations for full-device screen capture and WebRTC media streaming to Windows Strict Session proctoring.
 
+## Build and deployment status (audit 11 November 2026)
+
+These are source sketches, not a deployable iPad application: there is no Xcode
+project, entitlement configuration, signed IPA, authenticated signaling manager,
+or native WebRTC sender in this directory. The Broadcast Upload Extension's
+NotificationCenter post is process-local and does not transfer pixel buffers to
+another application process. It cannot establish background streaming on its own.
+Browser capture is the currently implemented client; iPadOS may suspend it when
+backgrounded. Do not label switching-app capture or persistent native heartbeats
+as verified until a signed native sender and its supported lifecycle are tested.
+The availability annotations below also require validation against the actual
+Apple SDK/device; the previous blanket iPadOS 16+ claim was unverified.
+
 ## Architecture
 
-1. **iPadOS 16+ (ScreenCaptureKit & SCContentSharingPicker)**:
+1. **ScreenCaptureKit & SCContentSharingPicker sketch (SDK availability unverified)**:
    - File: `ScreenCaptureKitEngine.swift`
    - Uses Apple's modern ScreenCaptureKit framework with `SCContentSharingPicker`.
    - Allows user to authorize whole-display capture or specific app window scopes.

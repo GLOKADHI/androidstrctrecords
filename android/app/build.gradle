@@ -1,15 +1,32 @@
 plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
 }
 
-buildDir = file(project.findProperty("STRICTRECORDS_ANDROID_BUILD_DIR") ?: "C:/Users/lokad/.strictrecords_build/app")
+buildDir = file(project.findProperty("STRICTRECORDS_ANDROID_BUILD_DIR") ?: "${System.getProperty('user.home')}/.strictrecords_build/app")
 
 def releaseStoreFile = project.findProperty("STRICTRECORDS_RELEASE_STORE_FILE") ?: System.getenv("STRICTRECORDS_RELEASE_STORE_FILE")
 def releaseStorePassword = project.findProperty("STRICTRECORDS_RELEASE_STORE_PASSWORD") ?: System.getenv("STRICTRECORDS_RELEASE_STORE_PASSWORD")
 def releaseKeyAlias = project.findProperty("STRICTRECORDS_RELEASE_KEY_ALIAS") ?: System.getenv("STRICTRECORDS_RELEASE_KEY_ALIAS")
 def releaseKeyPassword = project.findProperty("STRICTRECORDS_RELEASE_KEY_PASSWORD") ?: System.getenv("STRICTRECORDS_RELEASE_KEY_PASSWORD")
 def hasReleaseSigning = [releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword].every { it != null && !it.toString().isBlank() }
+
+def supabaseUrl = (project.findProperty("SUPABASE_URL") ?: System.getenv("SUPABASE_URL") ?: "").toString()
+def supabasePublishableKey = (project.findProperty("SUPABASE_PUBLISHABLE_KEY") ?: System.getenv("SUPABASE_PUBLISHABLE_KEY") ?: "").toString()
+def firebaseProjectId = (project.findProperty("FIREBASE_PROJECT_ID") ?: System.getenv("FIREBASE_PROJECT_ID") ?: "").toString()
+def firebaseAppId = (project.findProperty("FIREBASE_APP_ID") ?: System.getenv("FIREBASE_APP_ID") ?: "").toString()
+def firebaseApiKey = (project.findProperty("FIREBASE_API_KEY") ?: System.getenv("FIREBASE_API_KEY") ?: "").toString()
+def firebaseStorageBucket = (project.findProperty("FIREBASE_STORAGE_BUCKET") ?: System.getenv("FIREBASE_STORAGE_BUCKET") ?: "").toString()
+def firebaseWorkspaceId = (project.findProperty("FIREBASE_WORKSPACE_ID") ?: System.getenv("FIREBASE_WORKSPACE_ID") ?: "user_lok").toString()
+def strictRecordsAdminApiBaseUrl = (project.findProperty("STRICTRECORDS_ADMIN_API_BASE_URL") ?: System.getenv("STRICTRECORDS_ADMIN_API_BASE_URL") ?: "https://strictrecords-admin.vercel.app").toString()
+def bundledFirebaseClientConfig = [:]
+def bundledFirebaseClientConfigFile = file("${rootProject.projectDir}/../core/firebase_client_config.json")
+if (bundledFirebaseClientConfigFile.exists()) {
+    try { bundledFirebaseClientConfig = new groovy.json.JsonSlurper().parse(bundledFirebaseClientConfigFile) as Map }
+    catch (Exception ignored) { bundledFirebaseClientConfig = [:] }
+}
+def firebaseMessagingSenderId = (project.findProperty("FIREBASE_MESSAGING_SENDER_ID") ?: System.getenv("FIREBASE_MESSAGING_SENDER_ID") ?: bundledFirebaseClientConfig.messaging_sender_id ?: "").toString()
 
 android {
     namespace 'com.strictrecords.app'
@@ -20,9 +37,18 @@ android {
         applicationId "com.strictrecords.app"
         minSdk 24
         targetSdk 34
-        versionCode 87
-        versionName "1.18.18"
+        versionCode 106
+        versionName "1.18.37"
         testInstrumentationRunner "com.strictrecords.app.CameraReplayInstrumentation"
+        buildConfigField "String", "SUPABASE_URL", "\"${supabaseUrl.replace('"', '\\"')}\""
+        buildConfigField "String", "SUPABASE_PUBLISHABLE_KEY", "\"${supabasePublishableKey.replace('"', '\\"')}\""
+        buildConfigField "String", "FIREBASE_PROJECT_ID", "\"${firebaseProjectId.replace('"', '\\"')}\""
+        buildConfigField "String", "FIREBASE_APP_ID", "\"${firebaseAppId.replace('"', '\\"')}\""
+        buildConfigField "String", "FIREBASE_API_KEY", "\"${firebaseApiKey.replace('"', '\\"')}\""
+        buildConfigField "String", "FIREBASE_STORAGE_BUCKET", "\"${firebaseStorageBucket.replace('"', '\\"')}\""
+        buildConfigField "String", "FIREBASE_WORKSPACE_ID", "\"${firebaseWorkspaceId.replace('"', '\\"')}\""
+        buildConfigField "String", "FIREBASE_MESSAGING_SENDER_ID", "\"${firebaseMessagingSenderId.replace('"', '\\"')}\""
+        buildConfigField "String", "STRICTRECORDS_ADMIN_API_BASE_URL", "\"${strictRecordsAdminApiBaseUrl.replace('"', '\\"')}\""
     }
 
     signingConfigs {
@@ -61,9 +87,17 @@ android {
 
     kotlinOptions {
         jvmTarget = '11'
+        freeCompilerArgs += [
+            "-P", "plugin:androidx.compose.compiler.plugins.kotlin:liveLiteralsEnabled=false"
+        ]
+    }
+
+    buildFeatures {
+        compose true
     }
 
     testOptions {
+        unitTests.includeAndroidResources = true
         unitTests.returnDefaultValues = true
     }
     sourceSets.test.resources.srcDir('../../shared')
@@ -81,13 +115,46 @@ gradle.taskGraph.whenReady { graph ->
 }
 
 dependencies {
+    // Keep CameraX compatible with this project's AGP 7.4.2 / compileSdk 34 toolchain.
+    def cameraXVersion = '1.3.4'
+    implementation "androidx.camera:camera-camera2:$cameraXVersion"
+    implementation "androidx.camera:camera-lifecycle:$cameraXVersion"
+    implementation "androidx.camera:camera-view:$cameraXVersion"
+
+    // Pinned Google on-device runtime. Model weights are downloaded separately.
+    implementation 'com.google.ai.edge.litertlm:litertlm-android:0.16.1'
 
     implementation 'com.google.mlkit:face-detection:16.1.7'
     implementation 'com.google.mlkit:text-recognition:16.0.1'
     implementation 'com.google.mlkit:image-labeling:17.0.9'
     implementation 'com.google.mlkit:object-detection:17.0.2'
     implementation 'androidx.exifinterface:exifinterface:1.3.7'
+    implementation 'androidx.work:work-runtime-ktx:2.8.1'
     implementation 'com.google.zxing:core:3.5.3'
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation platform('androidx.compose:compose-bom:2024.06.00')
+    implementation 'androidx.activity:activity-compose:1.9.0'
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-graphics'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-core'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation platform('com.google.firebase:firebase-bom:33.1.2')
+    implementation 'com.google.firebase:firebase-firestore-ktx'
+    implementation 'com.google.firebase:firebase-auth-ktx'
+    implementation 'com.google.firebase:firebase-storage-ktx'
+    implementation 'com.google.firebase:firebase-messaging-ktx'
+    implementation 'com.google.firebase:firebase-functions-ktx'
+    implementation 'com.google.guava:guava:31.1-android'
+
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20180813'
+    testImplementation 'org.robolectric:robolectric:4.11.1'
+    testImplementation 'androidx.test:core:1.5.0'
+    testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3'
+}
+
+if (file('google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
 }

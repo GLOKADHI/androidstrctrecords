@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 /** Only due scheduled alarms can request the OS lock-screen presentation. */

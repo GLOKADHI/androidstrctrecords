@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.content.Context
@@ -519,5 +521,21 @@ object ExamPrebookingManager {
             excusedWindowsCount = excusedCount,
             isOfflineLocal = !serverSuccess
         )
+    }
+
+    fun endExamSession(context: Context, bookingId: String, onComplete: (Boolean) -> Unit) {
+        val io = java.util.concurrent.Executors.newSingleThreadExecutor()
+        io.execute {
+            try {
+                val res = PrebookingClient.request(context.applicationContext, "/api/prebooking/end_exam", JSONObject().put("booking_id", bookingId))
+                ExamProtectionManager.reconcile(context.applicationContext, "user_manual_end")
+                PrebookingClient.sync(context.applicationContext)
+                onComplete(res.optBoolean("success", true))
+            } catch (e: Exception) {
+                onComplete(false)
+            } finally {
+                io.shutdown()
+            }
+        }
     }
 }

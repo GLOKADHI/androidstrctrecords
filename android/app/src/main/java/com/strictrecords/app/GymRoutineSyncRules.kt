@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 /** Pure acceptance rules; a pending mutation is never a confirmed routine snapshot. */

@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.AlarmManager
@@ -17,6 +19,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import java.util.Locale
 import java.util.UUID
+import org.json.JSONArray
 
 /**
  * Coordinates Accessibility service interruption detection, the five-minute grace timer,
@@ -210,16 +213,17 @@ object AccessibilityGraceManager {
     }
 
     class DefaultServiceStatusChecker : ServiceStatusChecker {
-        override fun isAccessibilityStateKnown(context: Context): Boolean = runCatching {
-            Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED)
-            Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            true
-        }.getOrDefault(false)
+        override fun isAccessibilityStateKnown(context: Context): Boolean {
+            return StrictAccessibilityServiceDetector.inspectSystem(context).state !=
+                AccessibilityServiceOperationalState.UNKNOWN
+        }
         override fun isAccessibilityServiceEnabled(context: Context): Boolean {
-            return HardwareDeviceVerifier.isAccessibilityServiceEnabled(context, StrictAccessibilityService::class.java)
+            val state = StrictAccessibilityServiceDetector.inspectSystem(context).state
+            return state == AccessibilityServiceOperationalState.ENABLED ||
+                state == AccessibilityServiceOperationalState.ENABLED_BUT_NOT_OPERATIONAL
         }
         override fun isServiceConnected(): Boolean {
-            return StrictAccessibilityService.activeInstance != null
+            return StrictAccessibilityService.isBoundAndOperational()
         }
         override fun hasUsageStatsPermission(context: Context): Boolean {
             return HardwareDeviceVerifier.hasUsageStatsPermission(context)
@@ -258,17 +262,10 @@ object AccessibilityGraceManager {
             confirmedDurationMs: Long,
             points: Int
         ): Boolean {
-            val db = StrictRecordsLocalDb.getInstance(context)
-            return db.recordAccessibilityRestrictedAppPenalty(
-                date = date,
-                episodeId = episodeId,
-                minuteIndex = minuteIndex,
-                packageName = packageName,
-                intervalStartMs = intervalStartMs,
-                intervalEndMs = intervalEndMs,
-                confirmedDurationMs = confirmedDurationMs,
-                points = points
-            )
+            // Positive-Only Accessibility Policy: never generate negative points,
+            // deductions, or penalty transactions when Accessibility is disabled.
+            // Historical ledger records remain untouched for audit purposes.
+            return false
         }
 
         override fun hasScoreEvent(context: Context, eventId: String): Boolean {
@@ -360,6 +357,22 @@ object AccessibilityGraceManager {
         fun cancelInterruptionNotification(context: Context)
     }
 
+    fun canPostInterruptionNotifications(context: Context): Boolean {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !nm.areNotificationsEnabled()) {
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        return true
+    }
+
+    fun canDrawOverlay(context: Context): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+    }
+
     class SystemNotificationPoster : NotificationPoster {
         override fun postInterruptionNotification(
             context: Context,
@@ -372,6 +385,10 @@ object AccessibilityGraceManager {
         ) {
             try {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                if (!canPostInterruptionNotifications(context)) {
+                    Log.w(TAG, "Notification permission not granted; skipping interruption notification post")
+                    return
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     val channel = NotificationChannel(
                         CHANNEL_ID,
@@ -381,7 +398,7 @@ object AccessibilityGraceManager {
                         description = "Alerts when StrictRoutines Accessibility or Usage Access is disabled"
                         enableLights(true)
                         lightColor = Color.RED
-                        lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+                        lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                     }
                     nm.createNotificationChannel(channel)
                 }
@@ -424,7 +441,7 @@ object AccessibilityGraceManager {
                 val overdueSs = effectiveOverdueSec % 60L
                 val overdueStr = "-%02d:%02d".format(Locale.US, overdueMm, overdueSs)
 
-                val contentText = if (remainingMs > 0) {
+                val baseContentText = if (remainingMs > 0) {
                     when (missingAccessType) {
                         MISSING_TYPE_USAGE_ACCESS -> {
                             if (deadlineTimeStr.isNotBlank()) {
@@ -456,6 +473,26 @@ object AccessibilityGraceManager {
                     }
                 }
 
+                val canDrawOverlay = canDrawOverlay(context)
+                val overlayFallbackNote = if (!canDrawOverlay) {
+                    " Floating countdown unavailable: tap 'Allow Overlay' -> select StrictRecords -> turn ON 'Allow display over other apps'."
+                } else {
+                    ""
+                }
+                val contentText = baseContentText + overlayFallbackNote
+
+                val overlayPendingIntent = if (!canDrawOverlay) {
+                    val overlayIntent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:${context.packageName}")
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    PendingIntent.getActivity(context, 8004, overlayIntent, flags)
+                } else {
+                    null
+                }
+
                 val primaryPendingIntent = if (missingAccessType == MISSING_TYPE_USAGE_ACCESS) usagePendingIntent else accPendingIntent
 
                 val builder = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -463,11 +500,27 @@ object AccessibilityGraceManager {
                     .setContentTitle(title)
                     .setContentText(contentText)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
+                    .setCategory(if (remainingMs <= 0L) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
                     .setContentIntent(primaryPendingIntent)
+
+                if (remainingMs <= 0L && isLockScreenAlarmEnabled(context)) {
+                    val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                    val screenLockedOrOff = (km?.isKeyguardLocked == true) || (pm?.isInteractive == false)
+                    if (screenLockedOrOff) {
+                        val alarmActivityIntent = Intent(context, AccessibilityLockScreenAlarmActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            putExtra(AccessibilityLockScreenAlarmActivity.EXTRA_MISSING_TYPE, missingAccessType)
+                            putExtra(AccessibilityLockScreenAlarmActivity.EXTRA_DEADLINE_WALL_MS, effectiveDeadlineMs)
+                        }
+                        val fullScreenPi = PendingIntent.getActivity(context, 8005, alarmActivityIntent, flags)
+                        builder.setFullScreenIntent(fullScreenPi, true)
+                    }
+                }
 
                 when (missingAccessType) {
                     MISSING_TYPE_USAGE_ACCESS -> {
@@ -480,6 +533,9 @@ object AccessibilityGraceManager {
                     else -> {
                         builder.addAction(android.R.drawable.ic_menu_preferences, "OPEN SETTINGS", accPendingIntent)
                     }
+                }
+                if (overlayPendingIntent != null) {
+                    builder.addAction(android.R.drawable.ic_menu_view, "ALLOW OVERLAY", overlayPendingIntent)
                 }
 
                 if (remainingMs > 0) {
@@ -516,6 +572,7 @@ object AccessibilityGraceManager {
     @Volatile private var customAlarmScheduler: AlarmScheduler? = null
     @Volatile private var customNotificationPoster: NotificationPoster? = null
     @Volatile private var customSelectedPackages: Set<String>? = null
+    @Volatile private var customSessionSuspensionChecker: ((Context) -> Boolean)? = null
 
     fun setStoreForTesting(store: GraceStore?) { customStore = store }
     fun setClockForTesting(clock: Clock?) { customClock = clock }
@@ -525,6 +582,7 @@ object AccessibilityGraceManager {
     fun setAlarmSchedulerForTesting(scheduler: AlarmScheduler?) { customAlarmScheduler = scheduler }
     fun setNotificationPosterForTesting(poster: NotificationPoster?) { customNotificationPoster = poster }
     internal fun setSelectedPackagesForTesting(packages: Set<String>?) { customSelectedPackages = packages }
+    internal fun setSessionSuspensionCheckerForTesting(checker: ((Context) -> Boolean)?) { customSessionSuspensionChecker = checker }
 
     fun resetForTesting() {
         customStore?.clear()
@@ -536,6 +594,7 @@ object AccessibilityGraceManager {
         customAlarmScheduler = null
         customNotificationPoster = null
         customSelectedPackages = null
+        customSessionSuspensionChecker = null
     }
 
     private fun resolveStore(context: Context): GraceStore {
@@ -566,11 +625,30 @@ object AccessibilityGraceManager {
         return customNotificationPoster ?: SystemNotificationPoster()
     }
 
+    private fun isSessionSuspended(context: Context): Boolean {
+        val injectedChecker = customSessionSuspensionChecker
+        return injectedChecker?.invoke(context)
+            ?: (ExamProtectionManager.isSuspended(context) || FamilyModeManager.isFamilyModeActive(context))
+    }
+
+    fun isLockScreenAlarmEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean("lock_screen_accessibility_alarm_enabled", true)
+    }
+
+    fun setLockScreenAlarmEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("lock_screen_accessibility_alarm_enabled", enabled)
+            .apply()
+    }
+
     /**
      * Periodic or event-driven check for Accessibility and Usage Access state.
      * Starts grace timer when either required permission is disabled by user.
      */
-    fun checkAccessibilityState(context: Context): AccessibilityStatus {
+    fun checkAccessibilityState(context: Context, forceRescheduleAlarm: Boolean = false): AccessibilityStatus {
+        if (isSessionSuspended(context)) return getUiStatus(context)
         val checker = resolveServiceChecker()
         val clock = resolveClock()
         val store = resolveStore(context)
@@ -578,6 +656,15 @@ object AccessibilityGraceManager {
         try {
             val isFinancialPause = checker.isFinancialPauseActive(context)
             if (isFinancialPause) {
+                if (store.getBoolean(KEY_IS_INTERRUPTED, false) &&
+                    checker.isAccessibilityStateKnown(context) &&
+                    checker.isAccessibilityServiceEnabled(context) &&
+                    checker.isServiceConnected() &&
+                    checker.hasUsageStatsPermission(context)
+                ) {
+                    store.putLong("a11y_disconnected_since_ms", 0L)
+                    onAccessRestored(context, clock.currentTimeMillis(), clock.elapsedRealtime())
+                }
                 return getUiStatus(context)
             }
 
@@ -601,22 +688,37 @@ object AccessibilityGraceManager {
             val isUsageOk = hasUsage
 
             if (isAccOk && isUsageOk) {
+                store.putLong("a11y_disconnected_since_ms", 0L)
                 if (isInterrupted) {
                     onAccessRestored(context, clock.currentTimeMillis(), clock.elapsedRealtime())
                 } else {
-                    runCatching { FloatingAccessibilityCountdownOverlay.hide() }
+                    if (store.getLong(KEY_ALARM_SCHEDULED_MS, 0L) > 0L) {
+                        store.putLong(KEY_ALARM_SCHEDULED_MS, 0L)
+                        resolveAlarmScheduler().cancelAlarm(context)
+                        resolveNotificationPoster().cancelInterruptionNotification(context)
+                    }
+                    runCatching {
+                        FloatingAccessibilityCountdownOverlay.hide()
+                        FloatingAccessibilityFlashCardOverlay.hide()
+                        AccessibilityWarningOverlay.hide()
+                    }
                 }
             } else if (!isInterrupted) {
-                // If enabled in settings but not yet connected, and usage is ok:
-                // Transient rebind/startup grace — do not start false interruption
-                if (isEnabledInSettings && !isConnected && isUsageOk) {
+                // If Accessibility is enabled in Settings/AccessibilityManager and only the binder is
+                // restarting/unbound, NEVER start a false Accessibility interruption or deduct points.
+                if (isEnabledInSettings && !isConnected) {
+                    store.putLong("a11y_disconnected_since_ms", 0L)
+                    if (isUsageOk) {
+                        return getUiStatus(context)
+                    }
+                    onAccessMissing(context, MISSING_TYPE_USAGE_ACCESS, clock.currentTimeMillis(), clock.elapsedRealtime())
                     return getUiStatus(context)
                 }
 
-                // Genuine missing access!
+                // Confirmed missing access (Accessibility genuinely disabled by user or Usage Access missing)
                 val missingType = when {
-                    (!isEnabledInSettings || !isConnected) && !hasUsage -> MISSING_TYPE_BOTH
-                    (!isEnabledInSettings || !isConnected) -> MISSING_TYPE_ACCESSIBILITY
+                    !isEnabledInSettings && !hasUsage -> MISSING_TYPE_BOTH
+                    !isEnabledInSettings -> MISSING_TYPE_ACCESSIBILITY
                     else -> MISSING_TYPE_USAGE_ACCESS
                 }
                 onAccessMissing(context, missingType, clock.currentTimeMillis(), clock.elapsedRealtime())
@@ -644,7 +746,7 @@ object AccessibilityGraceManager {
                 }
 
                 // Reconcile/update countdown from stored state without resetting timer
-                reconcileInterruption(context, clock.currentTimeMillis())
+                reconcileInterruption(context, clock.currentTimeMillis(), forceRescheduleAlarm = forceRescheduleAlarm)
             }
 
             return getUiStatus(context)
@@ -728,10 +830,10 @@ object AccessibilityGraceManager {
             context, episodeId, GRACE_DURATION_MS, alarmWallMs, missingType, 0, 0L
         )
 
-        // Show floating countdown overlay if accessibility is missing and overlay permission is granted
-        if (missingType in setOf(MISSING_TYPE_ACCESSIBILITY, MISSING_TYPE_BOTH)) {
+        // Show floating countdown overlay ONLY when SYSTEM_ALERT_WINDOW is granted
+        if (missingType in setOf(MISSING_TYPE_ACCESSIBILITY, MISSING_TYPE_BOTH, MISSING_TYPE_USAGE_ACCESS)) {
             runCatching {
-                if (Settings.canDrawOverlays(context)) {
+                if (canDrawOverlay(context)) {
                     FloatingAccessibilityCountdownOverlay.showOrUpdate(context, GRACE_DURATION_MS)
                 }
             }
@@ -775,13 +877,23 @@ object AccessibilityGraceManager {
         FloatingDisciplineBotOverlay.hide()
         runCatching {
             FloatingAccessibilityCountdownOverlay.hide()
+            FloatingAccessibilityFlashCardOverlay.hide()
             AccessibilityWarningOverlay.hide()
             AccessibilityWarningOverlay.resetEntranceState()
         }
 
-        // Cancel pending alarm & notification
+        // Cancel pending alarm & notification and persist recovery event cleanly
+        store.putLong("last_recovery_wall_ms", nowWallMs)
+        store.putString("last_recovery_episode_id", store.getString(KEY_EPISODE_ID, ""))
         resolveAlarmScheduler().cancelAlarm(context)
         resolveNotificationPoster().cancelInterruptionNotification(context)
+        runCatching {
+            val recoveredEp = store.getString(KEY_EPISODE_ID, "")
+            if (recoveredEp.isNotBlank()) {
+                val db = StrictRecordsLocalDb.getInstance(context)
+                db.setConfigValue("acc_recovery_$recoveredEp", nowWallMs.toString(), syncToCloud = true)
+            }
+        }
 
         Log.i(TAG, "Access restored and reconciled at $nowWallMs")
     }
@@ -813,7 +925,8 @@ object AccessibilityGraceManager {
      */
     fun reconcileInterruption(
         context: Context,
-        evaluationTimeWallMs: Long = resolveClock().currentTimeMillis()
+        evaluationTimeWallMs: Long = resolveClock().currentTimeMillis(),
+        forceRescheduleAlarm: Boolean = false
     ): ReconcileResult {
         val store = resolveStore(context)
         val episodeId = store.getString(KEY_EPISODE_ID, "")
@@ -826,8 +939,16 @@ object AccessibilityGraceManager {
             return ReconcileResult(episodeId, 0, 0, 0, 0L, false)
         }
 
+        val checker = resolveServiceChecker()
         val isInterrupted = store.getBoolean(KEY_IS_INTERRUPTED, false)
         val reconnectedWallMs = store.getLong(KEY_RECONNECTED_WALL_MS, 0L)
+
+        // Never deduct points if telemetry/Settings.Secure check is unavailable or threw while unrecovered
+        if (reconnectedWallMs == 0L && !checker.isAccessibilityStateKnown(context)) {
+            val existingPenalty = store.getLong(KEY_TOTAL_PENALTY, 0L).toInt()
+            val existingUsageMs = store.getLong(KEY_TOTAL_CONFIRMED_USAGE_MS, 0L)
+            return ReconcileResult(episodeId, 0, 0, existingPenalty, existingUsageMs, isInterrupted)
+        }
 
         val upperTimeBound = if (reconnectedWallMs > 0L) {
             minOf(evaluationTimeWallMs, reconnectedWallMs)
@@ -850,7 +971,6 @@ object AccessibilityGraceManager {
         var totalConfirmedUsageMs = store.getLong(KEY_TOTAL_CONFIRMED_USAGE_MS, 0L)
         var newDeductions = 0
 
-        val checker = resolveServiceChecker()
         val hasUsagePermission = checker.hasUsageStatsPermission(context)
         val restrictedPackages = getRestrictedPackages(context)
         val financialPackages = FinancialSafePause.PROTECTED_FINANCIAL_PACKAGES
@@ -872,6 +992,13 @@ object AccessibilityGraceManager {
 
                 val blockStartMs = graceEndMs + (k - 1) * BLOCK_DURATION_MS
                 val blockEndMs = graceEndMs + k * BLOCK_DURATION_MS
+                val excludedKey="exam_excluded_blocks_$episodeId"
+                val excluded=runCatching {JSONArray(store.getString(excludedKey,"[]"))}.getOrDefault(JSONArray())
+                if ((0 until excluded.length()).any {excluded.optString(it)==blockKey}) continue
+                if (ExamProtectionRules.overlaps(ExamProtectionManager.snapshot(context),blockStartMs,blockEndMs)) {
+                    excluded.put(blockKey);store.putString(excludedKey,excluded.toString())
+                    continue // Authorized suspension is technical coverage metadata, never a deduction.
+                }
 
                 var primaryPkg: String? = null
                 if (hasUsagePermission) {
@@ -905,6 +1032,16 @@ object AccessibilityGraceManager {
             store.putLong(KEY_TOTAL_CONFIRMED_USAGE_MS, totalConfirmedUsageMs)
         }
 
+        // Record exact grace expiry transition idempotently when deadline elapses
+        if (upperTimeBound >= graceEndMs && !store.getBoolean("expiry_enforced_$episodeId", false)) {
+            store.putBoolean("expiry_enforced_$episodeId", true)
+            store.putLong("expiry_enforced_wall_ms_$episodeId", upperTimeBound)
+            runCatching {
+                val db = StrictRecordsLocalDb.getInstance(context)
+                db.setConfigValue("acc_expiry_$episodeId", upperTimeBound.toString(), syncToCloud = true)
+            }
+        }
+
         // If still interrupted, schedule next boundary check and update notification
         if (isInterrupted) {
             val nextAlarmWallMs = if (upperTimeBound < graceEndMs) {
@@ -913,11 +1050,11 @@ object AccessibilityGraceManager {
                 graceEndMs + (totalEligibleBlocks + 1) * BLOCK_DURATION_MS
             }
             val lastScheduledAlarm = store.getLong(KEY_ALARM_SCHEDULED_MS, 0L)
-            if (lastScheduledAlarm != nextAlarmWallMs) {
+            if (forceRescheduleAlarm || lastScheduledAlarm != nextAlarmWallMs) {
                 store.putLong(KEY_ALARM_SCHEDULED_MS, nextAlarmWallMs)
                 resolveAlarmScheduler().scheduleAlarm(context, nextAlarmWallMs, episodeId)
             }
-            if (upperTimeBound >= graceEndMs || newDeductions > 0) {
+            if (upperTimeBound >= graceEndMs || newDeductions > 0 || forceRescheduleAlarm) {
                 val remaining = (graceEndMs - upperTimeBound).coerceAtLeast(0)
                 resolveNotificationPoster().postInterruptionNotification(
                     context, episodeId, remaining, graceEndMs, missingType, totalPenalty, overdueSeconds
@@ -1034,6 +1171,38 @@ object AccessibilityGraceManager {
         )
     }
 
+    /** Clears persisted interruption penalty history & episode detection markers during an admin full reset. */
+    fun resetAllDetectionHistory(context: Context) {
+        val store = resolveStore(context)
+        val ep = store.getString(KEY_EPISODE_ID, "")
+        if (ep.isNotBlank()) {
+            store.putBoolean("expiry_enforced_$ep", false)
+            store.putLong("expiry_enforced_wall_ms_$ep", 0L)
+        }
+        store.putBoolean(KEY_IS_INTERRUPTED, false)
+        store.putLong(KEY_INTERRUPTED_WALL_MS, 0L)
+        store.putLong(KEY_INTERRUPTED_ELAPSED_MS, 0L)
+        store.putLong(KEY_GRACE_DEADLINE_WALL_MS, 0L)
+        store.putLong(KEY_ALARM_SCHEDULED_MS, 0L)
+        store.putLong(KEY_RECONNECTED_WALL_MS, 0L)
+        store.putString(KEY_EPISODE_ID, "")
+        store.putString(KEY_MISSING_ACCESS_TYPE, MISSING_TYPE_NONE)
+        store.putString(KEY_LAST_STATUS, "Reset cleared")
+        store.putStringSet(KEY_DEDUCTED_BLOCKS, emptySet())
+        store.putLong(KEY_TOTAL_PENALTY, 0L)
+        store.putLong(KEY_TOTAL_CONFIRMED_USAGE_MS, 0L)
+        store.putString("last_recovery_episode_id", "")
+        store.putLong("last_recovery_wall_ms", 0L)
+        store.putLong("a11y_disconnected_since_ms", 0L)
+        store.putString("centered_accessibility_clock", "-1|-1|-1|false")
+        runCatching { resolveAlarmScheduler().cancelAlarm(context) }
+        runCatching { resolveNotificationPoster().cancelInterruptionNotification(context) }
+        runCatching {
+            FloatingAccessibilityCountdownOverlay.hide()
+            FloatingAccessibilityFlashCardOverlay.hide()
+        }
+    }
+
     /**
      * Determines UI status according to the exact strings specified in Section 7.
      */
@@ -1075,6 +1244,24 @@ object AccessibilityGraceManager {
         val totalPenalty = store.getLong(KEY_TOTAL_PENALTY, 0L).toInt()
         val confirmedUsageMs = store.getLong(KEY_TOTAL_CONFIRMED_USAGE_MS, 0L)
         val episodeId = store.getString(KEY_EPISODE_ID, "")
+
+        if (!checker.isAccessibilityStateKnown(context)) {
+            return AccessibilityStatus(
+                statusText = "Monitoring status unknown — reconnecting",
+                isInterrupted = isInterrupted,
+                interruptedAtWallMs = if (isInterrupted) interruptedWallMs else 0L,
+                graceDeadlineWallMs = if (isInterrupted && interruptedWallMs > 0L) interruptedWallMs + GRACE_DURATION_MS else 0L,
+                remainingGraceMs = if (isInterrupted && interruptedWallMs > 0L) maxOf(0L, interruptedWallMs + GRACE_DURATION_MS - nowWallMs) else 0L,
+                confirmedUsageDurationMs = confirmedUsageMs,
+                recordedPenaltyPoints = totalPenalty,
+                canOpenAccessibilitySettings = true,
+                stateCode = STATE_MONITORING_STATUS_UNKNOWN,
+                episodeId = episodeId,
+                accessState = AccessState.ACCESS_CHECK_FAILED,
+                missingAccessType = storedMissingType,
+                canOpenUsageAccessSettings = true
+            )
+        }
 
         // 2. Both Connected & Active
         if (isEnabledInSettings && isConnected && hasUsage) {
@@ -1118,9 +1305,10 @@ object AccessibilityGraceManager {
         }
 
         // 4. Missing Access (Accessibility, Usage Access, or Both)
+        val a11yConfirmedDisabled = !isEnabledInSettings || (isInterrupted && !isConnected && storedMissingType != MISSING_TYPE_USAGE_ACCESS)
         val effectiveMissingType = when {
-            (!isEnabledInSettings || !isConnected) && !hasUsage -> MISSING_TYPE_BOTH
-            (!isEnabledInSettings || !isConnected) -> MISSING_TYPE_ACCESSIBILITY
+            a11yConfirmedDisabled && !hasUsage -> MISSING_TYPE_BOTH
+            a11yConfirmedDisabled -> MISSING_TYPE_ACCESSIBILITY
             !hasUsage -> MISSING_TYPE_USAGE_ACCESS
             storedMissingType != MISSING_TYPE_NONE -> storedMissingType
             else -> MISSING_TYPE_ACCESSIBILITY
@@ -1132,10 +1320,10 @@ object AccessibilityGraceManager {
             else -> AccessState.ACCESSIBILITY_MISSING
         }
 
-        val effectiveStart = if (interruptedWallMs > 0L) interruptedWallMs else nowWallMs
+        val effectiveStart = if (isInterrupted && interruptedWallMs > 0L) interruptedWallMs else nowWallMs
         val graceDeadline = effectiveStart + GRACE_DURATION_MS
 
-        val isSameBoot = interruptedElapsedMs > 0L && nowElapsedMs >= interruptedElapsedMs &&
+        val isSameBoot = isInterrupted && interruptedElapsedMs > 0L && nowElapsedMs >= interruptedElapsedMs &&
                 (nowElapsedMs - interruptedElapsedMs) <= (GRACE_DURATION_MS + 24 * 3600_000L)
         val remainingGrace = if (isSameBoot) {
             maxOf(0L, GRACE_DURATION_MS - (nowElapsedMs - interruptedElapsedMs))
@@ -1143,7 +1331,9 @@ object AccessibilityGraceManager {
             maxOf(0L, graceDeadline - nowWallMs)
         }
 
-        val elapsedWholeSeconds = if (isSameBoot) {
+        val elapsedWholeSeconds = if (!isInterrupted) {
+            0L
+        } else if (isSameBoot) {
             maxOf(0L, (nowElapsedMs - interruptedElapsedMs) / 1000L)
         } else {
             maxOf(0L, (nowWallMs - effectiveStart) / 1000L)

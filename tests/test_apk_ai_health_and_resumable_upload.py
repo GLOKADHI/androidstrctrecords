@@ -9,6 +9,8 @@ import os
 import sqlite3
 import tempfile
 import unittest
+import shutil
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from core.ai_health_coordinator import AiHealthCoordinator
@@ -17,7 +19,7 @@ from core.resumable_upload_service import ResumableUploadService
 
 class TestApkAiHealthMonitoring(unittest.TestCase):
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_dir = SimpleNamespace(name=tempfile.mkdtemp(prefix="strict_upload_test_"))
         self.db_path = os.path.join(self.temp_dir.name, "test_health.db")
         conn = sqlite3.connect(self.db_path)
         conn.execute("CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT)")
@@ -25,7 +27,7 @@ class TestApkAiHealthMonitoring(unittest.TestCase):
         conn.close()
 
     def tearDown(self):
-        self.temp_dir.cleanup()
+        shutil.rmtree(self.temp_dir.name)
 
     def _get_conn(self):
         c = sqlite3.connect(self.db_path)
@@ -131,13 +133,13 @@ class TestApkAiHealthMonitoring(unittest.TestCase):
 
 class TestApkResumableUploadService(unittest.TestCase):
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_dir = SimpleNamespace(name=tempfile.mkdtemp(prefix="strict_upload_test_"))
         self.db_path = os.path.join(self.temp_dir.name, "test_strict.db")
         self.upload_dir = os.path.join(self.temp_dir.name, "uploads")
         os.makedirs(self.upload_dir, exist_ok=True)
 
     def tearDown(self):
-        self.temp_dir.cleanup()
+        shutil.rmtree(self.temp_dir.name)
 
     def _get_conn(self):
         c = sqlite3.connect(self.db_path)
@@ -214,7 +216,9 @@ class TestApkResumableUploadService(unittest.TestCase):
             self.assertEqual(c3_res["upload_offset"], len(payload))
 
             # 5. Complete upload (async_validation=False to inspect immediate state)
-            comp_res = svc.complete_upload({"submission_id": sub_id}, async_validation=False)
+            # This test exercises transport, not a configured live AI provider.
+            with patch.object(svc, "_run_server_side_validation", return_value={}):
+                comp_res = svc.complete_upload({"submission_id": sub_id}, async_validation=False)
             self.assertTrue(comp_res["success"])
 
             # 6. Reconcile submissions from APK on unlock/reconnect

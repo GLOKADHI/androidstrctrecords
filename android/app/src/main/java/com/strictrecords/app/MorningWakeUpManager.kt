@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.NotificationChannel
@@ -77,6 +79,11 @@ object MorningWakeUpManager {
             cancelMorningNotification(context)
             return
         }
+
+        // Safely retry any preserved pending wake-up evidence uploads in background
+        Thread {
+            runCatching { WakeUpSubmissionCoordinator.retryPendingEvidenceUploads(context) }
+        }.start()
 
         val inMorningWindow = isWithinMorningWindow(nowMs, tz)
         val hasPromptedToday = db.hasMorningFlowPromptBeenShown(today)

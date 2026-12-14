@@ -416,6 +416,10 @@ class BrowserExtensionMonitor:
 
     @synchronized
     def check_state(self, now=None):
+        from core.exam_protection import suppress_routine
+        if self._get_db() and suppress_routine(self._get_db()):
+            self._pause_coverage('AUTHORIZED_EXAM_SUSPENSION')
+            return dict(self.get_ui_status(),message='Confirmed exam protection: monitoring and interruption timers paused.')
         current = self._clock() if now is None else now
         state, meta = self.detect_state()
         self._flush_outbox(current)
@@ -446,6 +450,15 @@ class BrowserExtensionMonitor:
             self.grace_duration_minutes, self.pending_grace_duration_minutes = self.pending_grace_duration_minutes, None
         self.episode_id = "ext_ep_" + uuid.uuid4().hex
         self.is_interrupted = True
+        try:
+            from core.youtube_anti_tampering_engine import YouTubeAntiTamperingEngine, STATUS_DISABLED
+            YouTubeAntiTamperingEngine.get_instance(self._get_db()).record_extension_tampering(
+                STATUS_DISABLED,
+                evidence={"disabled_at": now, "reason": reason, "episode_id": self.episode_id},
+                browser_name="Chrome",
+            )
+        except Exception as exc:
+            logger.warning("Error notifying YouTubeAntiTamperingEngine of extension disablement: %s", exc)
         self.disabled_start_time = now
         self.grace_deadline = now + self.grace_duration_sec
         self.reconnected_time = 0.0
@@ -548,6 +561,11 @@ class BrowserExtensionMonitor:
         self._save_state()
 
     def on_extension_restored(self, now):
+        try:
+            from core.youtube_anti_tampering_engine import YouTubeAntiTamperingEngine, STATUS_ENABLED
+            YouTubeAntiTamperingEngine.get_instance(self._get_db()).set_confirmed_extension_state(STATUS_ENABLED)
+        except Exception:
+            pass
         self.reconcile_penalties(now)
         self._flush_outbox(now, force=True)
         self.reconnected_time, self.is_interrupted = now, False

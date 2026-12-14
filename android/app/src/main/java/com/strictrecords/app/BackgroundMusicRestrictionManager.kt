@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.NotificationChannel
@@ -5,6 +7,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -136,6 +141,7 @@ object BackgroundMusicRestrictionManager {
     }
 
     private fun enforce(context: Context, controller: MediaController) {
+        if (ExamProtectionManager.isSuspended(context) || FamilyModeManager.isFamilyModeActive(context)) return
         val pkg = controller.packageName
         val token = controller.sessionToken
         rechecks.remove(token)?.let { worker.removeCallbacks(it) }
@@ -176,7 +182,30 @@ object BackgroundMusicRestrictionManager {
             } else if (result.status == "NOT_RESTRICTED") {
                 cancelNotification(context, pkg)
             }
-            result.recheckAfterMs?.let { delay ->
+            if (shouldBlock && (result.status == "STILL_PLAYING" || result.status == "PAUSE_REQUESTED" || result.status == "STOP_REQUESTED")) {
+                try {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                            .setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build()
+                            )
+                            .setAcceptsDelayedFocusGain(false)
+                            .build()
+                        am?.requestAudioFocus(req)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        am?.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    }
+                    am?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+                    am?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+                } catch (_: Throwable) {}
+            }
+            val nextDelay = result.recheckAfterMs ?: if (shouldBlock && result.status == "STILL_PLAYING") 1000L else null
+            nextDelay?.let { delay ->
                 val check = Runnable { rechecks.remove(token); enforce(context, controller) }
                 rechecks[token] = check
                 worker.postDelayed(check, delay)
@@ -200,34 +229,70 @@ object BackgroundMusicRestrictionManager {
         }
     }
 
-    /** At the popup boundary only; never from a remembered background package. */
-    fun pauseRestrictedPlayback(context: Context, packageName: String) {
-        if (!isMonitoredPlaybackPackage(packageName) || !mayControlPackageSession(context, packageName)) return
-        checkAndEnforceMusicRestrictions(context, "popup")
-        if (isMediaSessionControlAvailable(context)) return
-        if (WakeUpPlaybackService.isPlaybackActive() ||
-            StrictAccessibilityService.activeInstance?.confirmedForegroundTargetPackage() != packageName) return
+    /** Enforces deterministic audio/video pause across audio focus, active media sessions, and broadcasts. */
+    fun pauseRestrictedPlayback(context: Context, packageName: String = "") {
+        if (WakeUpPlaybackService.isPlaybackActive()) return
         val app = context.applicationContext
-        worker.post {
-            if (WakeUpPlaybackService.isPlaybackActive() || !mayControlPackageSession(app, packageName)) return@post
-            val now = SystemClock.elapsedRealtime()
-            val decision = evaluatePackageRestriction(app, packageName)
-            if (now - fallbackAt < 1000L || !decision.isRestricted) return@post
-            if (StrictAccessibilityService.activeInstance?.confirmedForegroundTargetPackage() != packageName) return@post
-            fallbackAt = now
+
+        // 1. Forcibly acquire audio focus and dispatch media pause key to silence audio across the OS
+        try {
+            val am = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(false)
+                    .build()
+                am?.requestAudioFocus(focusReq)
+            } else {
+                @Suppress("DEPRECATION")
+                am?.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            }
+            am?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            am?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+        } catch (_: Throwable) {}
+
+        // 2. Synchronously pause all active MediaControllers
+        try {
+            val controllers = StrictMediaNotificationListener.getActiveMediaControllers(app)
+            for (controller in controllers) {
+                val cPkg = controller.packageName
+                if (cPkg == app.packageName) continue
+                try {
+                    controller.transportControls.pause()
+                    controller.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+                    controller.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+                    if (((controller.playbackState?.actions ?: 0L) and PlaybackState.ACTION_STOP) != 0L) {
+                        controller.transportControls.stop()
+                    }
+                } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {}
+
+        // 3. Send media button broadcast fallback to targeted packages
+        val targetsToSend = if (packageName.isNotBlank()) {
+            setOf(packageName)
+        } else {
+            MONITORED_MUSIC_PACKAGES + MediaRestrictionPolicyEngine.VIDEO_AND_OTT_PACKAGES + MediaRestrictionPolicyEngine.MUSIC_PACKAGES
+        }
+        for (targetPkg in targetsToSend) {
             runCatching {
                 for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
                     app.sendBroadcast(
                         Intent(Intent.ACTION_MEDIA_BUTTON)
-                            .setPackage(packageName)
+                            .setPackage(targetPkg)
                             .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(action, KeyEvent.KEYCODE_MEDIA_PAUSE))
                     )
                 }
             }
-            val mediaPolicy = MediaRestrictionPolicyEngine.evaluateLivePackage(app, packageName, "FOREGROUND_BLOCKED")
-            MediaRestrictionPolicyEngine.recordAndReportMediaEvent(app, mediaPolicy, "MEDIA_BUTTON_PAUSE_FALLBACK")
-            report(app, decision, "MEDIA_ACCESS_REQUIRED")
         }
+
+        // 4. Trigger reconciliation in worker
+        checkAndEnforceMusicRestrictions(app, "popup_direct")
     }
 
     fun onTargetAppForegrounded(context: Context, foregroundPkg: String) {

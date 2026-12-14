@@ -2,5 +2,9 @@
     <string name="app_name">StrictRoutines</string>
     <string name="device_admin_description">StrictRoutines anti-uninstall lock during active discipline hours. Does not wipe device, reset passwords, or monitor logins.</string>
     <string name="accessibility_service_description">StrictRoutines uses Accessibility strictly to observe foreground package identities of selected target apps (YouTube, Instagram, Spotify, Samsung Music) for user-configured discipline routines. It cannot and does not read on-screen text, inspect window contents, access credentials, or monitor financial/banking applications.</string>
+    <string name="live_food_scan_option_title">3. Live Food Scan (Gemini AI)</string>
+    <string name="live_food_scan_option_desc">Scan your meal using the live camera. Gemini analyses food items, varieties and estimated portions in real time. Review nutrition details before saving.</string>
+    <string name="live_food_scan_screen_title">Live Food Scan</string>
+    <string name="live_food_scan_permission_rationale">Camera access is required to scan your food live from Top, Side, and Top-Side views for Gemini Vision analysis.</string>
 </resources>
 

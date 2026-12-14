@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.job.JobInfo
@@ -53,6 +55,8 @@ object AiServiceHealthManager {
     const val UI_STATUS_CHECKING = "AI STATUS: CHECKING"
     const val UI_STATUS_CONNECTED_TAUFA = "AI STATUS: CONNECTED – TAUFA AI"
     const val UI_STATUS_CONNECTED_OPENAI = "AI STATUS: CONNECTED – OPENAI FALLBACK"
+    const val UI_STATUS_CONNECTED_LOCAL = "AI STATUS: CONNECTED – LOCAL MODEL FALLBACK"
+    const val UI_STATUS_READY_OFFLINE = "AI STATUS: READY – OFFLINE GEMMA"
     const val UI_STATUS_DEGRADED = "AI STATUS: DEGRADED"
     const val UI_STATUS_UNAVAILABLE = "AI STATUS: UNAVAILABLE"
     const val UI_STATUS_OUTDATED = "AI STATUS: LAST CHECK OUTDATED"
@@ -116,10 +120,34 @@ object AiServiceHealthManager {
         val isChecking: Boolean = false,
         val configVersion: Int = 1,
         val profiles: List<OpenAiProfileSafe> = emptyList(),
-        val lastSyncTimestamp: String = ""
+        val lastSyncTimestamp: String = "",
+        val onDeviceStatus: String = "UNVERIFIED",
+        val onDeviceVerifiedAtMs: Long = 0L
     ) {
+        private val remoteAvailable: Boolean
+            get() = when (activeProvider) {
+                "TAUFA_AI" -> taufaStatus == "CONNECTED"
+                "OPENAI_FALLBACK" -> openaiStatus == "CONNECTED"
+                "LM_STUDIO_FALLBACK", "OLLAMA_FALLBACK" -> lastHealthCheckMs > 0L
+                else -> false
+            }
         val isAvailable: Boolean
-            get() = activeProvider == "TAUFA_AI" || activeProvider == "OPENAI_FALLBACK"
+            get() = remoteAvailable || (activeProvider == LocalAiFallbackPolicy.PROVIDER &&
+                onDeviceStatus == "VERIFIED" && onDeviceVerifiedAtMs > 0L)
+
+        /** PC/config responses describe remote providers, not this phone's native runtime. */
+        fun withOnDeviceRuntime(status: String, verifiedAtMs: Long): HealthRecord {
+            val verified = status == "VERIFIED" && verifiedAtMs > 0L
+            val active = when {
+                remoteAvailable -> activeProvider
+                verified -> LocalAiFallbackPolicy.PROVIDER
+                activeProvider in setOf(LocalAiFallbackPolicy.PROVIDER, "TAUFA_AI", "OPENAI_FALLBACK", "LM_STUDIO_FALLBACK", "OLLAMA_FALLBACK") -> "UNAVAILABLE"
+                else -> activeProvider
+            }
+            return copy(activeProvider = active, onDeviceStatus = status,
+                onDeviceVerifiedAtMs = if (verified) verifiedAtMs else 0L,
+                uiStatus = if (active == LocalAiFallbackPolicy.PROVIDER) UI_STATUS_READY_OFFLINE else uiStatus)
+        }
 
         fun isStale(nowMs: Long = System.currentTimeMillis()): Boolean {
             if (lastHealthCheckMs <= 0L) return true
@@ -127,11 +155,13 @@ object AiServiceHealthManager {
         }
 
         fun effectiveUiStatus(nowMs: Long = System.currentTimeMillis()): String {
-            if (isChecking) return UI_STATUS_CHECKING
+            if (isChecking && !isAvailable) return UI_STATUS_CHECKING
+            if (activeProvider == LocalAiFallbackPolicy.PROVIDER && onDeviceStatus == "VERIFIED") return UI_STATUS_READY_OFFLINE
             if (lastHealthCheckMs <= 0L) return UI_STATUS_OUTDATED
             return when {
-                activeProvider == "TAUFA_AI" -> UI_STATUS_CONNECTED_TAUFA
-                activeProvider == "OPENAI_FALLBACK" -> UI_STATUS_CONNECTED_OPENAI
+                activeProvider == "TAUFA_AI" && remoteAvailable -> UI_STATUS_CONNECTED_TAUFA
+                activeProvider == "OPENAI_FALLBACK" && remoteAvailable -> UI_STATUS_CONNECTED_OPENAI
+                activeProvider in setOf("LM_STUDIO_FALLBACK", "OLLAMA_FALLBACK") && remoteAvailable -> UI_STATUS_CONNECTED_LOCAL
                 taufaStatus == "DEGRADED" || openaiStatus == "DEGRADED" -> UI_STATUS_DEGRADED
                 isStale(nowMs) && !isAvailable -> UI_STATUS_OUTDATED
                 else -> UI_STATUS_UNAVAILABLE
@@ -154,6 +184,8 @@ object AiServiceHealthManager {
             put("is_checking", isChecking)
             put("config_version", configVersion)
             put("last_sync_timestamp", lastSyncTimestamp)
+            put("on_device_status", onDeviceStatus)
+            put("on_device_verified_at_ms", onDeviceVerifiedAtMs)
             val arr = JSONArray()
             for (p in profiles) arr.put(p.toJson())
             put("profiles", arr)
@@ -196,6 +228,7 @@ object AiServiceHealthManager {
                     when {
                         active == "TAUFA_AI" -> UI_STATUS_CONNECTED_TAUFA
                         active == "OPENAI_FALLBACK" -> UI_STATUS_CONNECTED_OPENAI
+                        active in setOf("LM_STUDIO_FALLBACK", "OLLAMA_FALLBACK", "ON_DEVICE_GEMMA") -> UI_STATUS_CONNECTED_LOCAL
                         taufa == "DEGRADED" || openai == "DEGRADED" -> UI_STATUS_DEGRADED
                         lastMs <= 0L -> UI_STATUS_OUTDATED
                         else -> UI_STATUS_UNAVAILABLE
@@ -217,7 +250,9 @@ object AiServiceHealthManager {
                     isChecking = json.optBoolean("is_checking", false),
                     configVersion = ver,
                     profiles = profList,
-                    lastSyncTimestamp = syncTs
+                    lastSyncTimestamp = syncTs,
+                    onDeviceStatus = json.optString("on_device_status", "UNVERIFIED"),
+                    onDeviceVerifiedAtMs = json.optLong("on_device_verified_at_ms", 0L)
                 )
             }
         }
@@ -228,6 +263,12 @@ object AiServiceHealthManager {
     }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val checkInFlight = AtomicBoolean(false)
+    private val configSyncInFlight = AtomicBoolean(false)
+    private const val CONFIG_SYNC_COOLDOWN_MS = 60_000L
+    @Volatile
+    private var lastConfigSyncMs: Long = 0L
+    private val pendingHealthCallbacks = CopyOnWriteArrayList<(HealthRecord) -> Unit>()
+    private val pendingConfigCallbacks = CopyOnWriteArrayList<(HealthRecord) -> Unit>()
     private val listeners = CopyOnWriteArrayList<(HealthRecord) -> Unit>()
 
     @Volatile
@@ -266,9 +307,9 @@ object AiServiceHealthManager {
      * Reads the persistent AI health record from local storage without making ANY network call.
      */
     fun getCachedHealthRecord(context: Context): HealthRecord {
-        memoryCache?.let { return it }
+        memoryCache?.let { return withLocalRuntime(context, it) }
         synchronized(this) {
-            memoryCache?.let { return it }
+            memoryCache?.let { return withLocalRuntime(context, it) }
             val app = context.applicationContext
             val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             var raw = prefs.getString(KEY_HEALTH_RECORD, null)
@@ -283,8 +324,20 @@ object AiServiceHealthManager {
                 HealthRecord()
             }
             memoryCache = loaded
-            return loaded
+            return withLocalRuntime(app, loaded)
         }
+    }
+
+    private fun withLocalRuntime(context: Context, record: HealthRecord): HealthRecord {
+        val verifiedAt = OnDeviceAiFallback.verifiedAt(context)
+        val status = when {
+            !OnDeviceModelStore.enabled(context) -> "DISABLED"
+            verifiedAt > 0L -> "VERIFIED"
+            OnDeviceAiFallback.runtimeFailed(context) -> "FAILED"
+            OnDeviceModelStore.isReady(context) -> "UNVERIFIED"
+            else -> "NOT_INSTALLED"
+        }
+        return record.withOnDeviceRuntime(status, verifiedAt)
     }
 
     /**
@@ -303,7 +356,7 @@ object AiServiceHealthManager {
                 StrictRecordsLocalDb.getInstance(app).setConfigValue(KEY_HEALTH_RECORD, raw)
             }
         }
-        notifyListeners(record)
+        notifyListeners(withLocalRuntime(app, record))
     }
 
     /**
@@ -367,8 +420,9 @@ object AiServiceHealthManager {
             onComplete?.let { cb -> mainHandler.post { cb(cached) } }
             return
         }
+        onComplete?.let { pendingHealthCallbacks.add(it) }
         if (!checkInFlight.compareAndSet(false, true)) {
-            onComplete?.let { cb -> mainHandler.post { cb(getCachedHealthRecord(app)) } }
+            // Coalesced onto the active in-flight check so caller receives the real fresh result.
             return
         }
 
@@ -377,12 +431,21 @@ object AiServiceHealthManager {
         notifyListeners(checkingState)
 
         worker.execute {
+            var completedRecord = cached
             try {
-                val updated = performBlockingHealthCheck(app, force = force, reason = reason)
-                saveHealthRecord(app, updated)
-                onComplete?.let { cb -> mainHandler.post { cb(updated) } }
+                completedRecord = performBlockingHealthCheck(app, force = force, reason = reason)
+                saveHealthRecord(app, completedRecord)
             } finally {
                 checkInFlight.set(false)
+                val callbacks = ArrayList(pendingHealthCallbacks)
+                pendingHealthCallbacks.clear()
+                if (callbacks.isNotEmpty()) {
+                    mainHandler.post {
+                        for (cb in callbacks) {
+                            runCatching { cb(completedRecord) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -443,7 +506,7 @@ object AiServiceHealthManager {
                     val json = JSONObject(bodyText)
                     val parsed = HealthRecord.fromJson(json)
                     val finalMs = if (parsed.lastHealthCheckMs > 0L) parsed.lastHealthCheckMs else System.currentTimeMillis()
-                    return parsed.copy(
+                    return withLocalRuntime(app, parsed.copy(
                         lastHealthCheck = parsed.lastHealthCheck.ifBlank { formatIso(finalMs) },
                         lastHealthCheckMs = finalMs,
                         nextHealthCheck = parsed.nextHealthCheck.ifBlank { formatIso(finalMs + HEALTH_CHECK_INTERVAL_MS) },
@@ -451,7 +514,7 @@ object AiServiceHealthManager {
                         responseLatencyMs = if (parsed.responseLatencyMs > 0) parsed.responseLatencyMs else measuredLatency,
                         healthCheckRequestId = parsed.healthCheckRequestId.ifBlank { requestId },
                         isChecking = false
-                    )
+                    ))
                 } else {
                     lastError = "Backend AI health endpoint returned HTTP $code"
                 }
@@ -464,7 +527,7 @@ object AiServiceHealthManager {
 
         val completedMs = System.currentTimeMillis()
         val measuredLatency = (completedMs - startElapsed).toInt().coerceAtLeast(1)
-        return HealthRecord(
+        return withLocalRuntime(app, HealthRecord(
             lastHealthCheck = formatIso(completedMs),
             lastHealthCheckMs = completedMs,
             nextHealthCheck = formatIso(completedMs + HEALTH_CHECK_INTERVAL_MS),
@@ -478,7 +541,7 @@ object AiServiceHealthManager {
             healthCheckRequestId = requestId,
             uiStatus = UI_STATUS_UNAVAILABLE,
             isChecking = false
-        )
+        ))
     }
 
     /**
@@ -495,6 +558,14 @@ object AiServiceHealthManager {
         val nowMs = System.currentTimeMillis()
         val normProvider = provider.uppercase(Locale.US)
         val updated = when {
+            success && normProvider in setOf("LM_STUDIO_FALLBACK", "OLLAMA_FALLBACK", "ON_DEVICE_GEMMA") -> current.copy(
+                lastHealthCheck = formatIso(nowMs), lastHealthCheckMs = nowMs,
+                nextHealthCheck = formatIso(nowMs + HEALTH_CHECK_INTERVAL_MS),
+                nextHealthCheckMs = nowMs + HEALTH_CHECK_INTERVAL_MS,
+                activeProvider = normProvider, lastSuccessfulProvider = normProvider,
+                responseLatencyMs = if (latencyMs > 0) latencyMs else current.responseLatencyMs,
+                lastError = "", uiStatus = UI_STATUS_CONNECTED_LOCAL, isChecking = false
+            )
             success && normProvider.contains("OPENAI") -> current.copy(
                 lastHealthCheck = formatIso(nowMs),
                 lastHealthCheckMs = nowMs,
@@ -521,6 +592,15 @@ object AiServiceHealthManager {
                 uiStatus = UI_STATUS_CONNECTED_TAUFA,
                 isChecking = false
             )
+            normProvider == "UNAVAILABLE" -> current.copy(
+                activeProvider = "UNAVAILABLE", taufaStatus = "UNAVAILABLE", openaiStatus = "UNAVAILABLE",
+                lastError = errorReason.ifBlank { current.lastError }, isChecking = false
+            )
+            normProvider == "TAUFA_AI" -> current.copy(
+                taufaStatus = "UNAVAILABLE",
+                activeProvider = if (current.activeProvider == "TAUFA_AI") "UNAVAILABLE" else current.activeProvider,
+                lastError = errorReason.ifBlank { current.lastError }, isChecking = false
+            )
             else -> current.copy(
                 lastError = errorReason.ifBlank { current.lastError },
                 isChecking = false
@@ -539,12 +619,22 @@ object AiServiceHealthManager {
         onComplete: ((HealthRecord) -> Unit)? = null
     ) {
         val app = context.applicationContext
+        val now = System.currentTimeMillis()
+        if (!force && lastConfigSyncMs > 0L && (now - lastConfigSyncMs) < CONFIG_SYNC_COOLDOWN_MS) {
+            onComplete?.let { cb -> mainHandler.post { cb(getCachedHealthRecord(app)) } }
+            return
+        }
+        onComplete?.let { pendingConfigCallbacks.add(it) }
+        if (!configSyncInFlight.compareAndSet(false, true)) {
+            return
+        }
+
         worker.execute {
+            var updated = getCachedHealthRecord(app)
             try {
                 val db = StrictRecordsLocalDb.getInstance(app)
                 val reg = db.getDeviceRegistration()
                 val candidateEndpoints = TaufaPcBridge.getCandidateEndpoints(app)
-                var updated = getCachedHealthRecord(app)
 
                 for (endpointBase in candidateEndpoints) {
                     var conn: HttpURLConnection? = null
@@ -571,15 +661,14 @@ object AiServiceHealthManager {
                                         if (obj != null) profs.add(OpenAiProfileSafe.fromJson(obj))
                                     }
                                 }
-                                val active = json.optString("active_provider", updated.activeProvider)
                                 val nowIso = formatIso(System.currentTimeMillis())
                                 updated = updated.copy(
                                     configVersion = serverVer,
                                     profiles = if (profs.isNotEmpty()) profs else updated.profiles,
-                                    activeProvider = if (active.isNotBlank()) active else updated.activeProvider,
                                     lastSyncTimestamp = nowIso
                                 )
                                 saveHealthRecord(app, updated)
+                                lastConfigSyncMs = System.currentTimeMillis()
                                 TaufaPcBridge.lastWorkingEndpoint = endpointBase
                                 break
                             }
@@ -590,10 +679,20 @@ object AiServiceHealthManager {
                         runCatching { conn?.disconnect() }
                     }
                 }
-                mainHandler.post { onComplete?.invoke(updated) }
             } catch (e: Exception) {
                 Log.w(TAG, "synchronizeConfigWithBackend failed: ${e.message}")
-                mainHandler.post { onComplete?.invoke(getCachedHealthRecord(app)) }
+                updated = getCachedHealthRecord(app)
+            } finally {
+                configSyncInFlight.set(false)
+                val callbacks = ArrayList(pendingConfigCallbacks)
+                pendingConfigCallbacks.clear()
+                if (callbacks.isNotEmpty()) {
+                    mainHandler.post {
+                        for (cb in callbacks) {
+                            runCatching { cb(updated) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -601,267 +700,293 @@ object AiServiceHealthManager {
 
 /**
  * AI Services & Validation Status Card for Settings (Section 4).
- * Displays Taufa AI primary and all 5 OpenAI fallback profiles with synchronized metadata.
+ * Displays primary-provider health and this phone's verified offline runtime.
  */
 object AiHealthSettingsCard {
     fun create(context: Context, onRefresh: () -> Unit): View {
+        val p = EverydayTropicalTheme.palette(context)
         val density = context.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
-        fun cardBg(fillHex: String, radiusDp: Int, strokeHex: String, strokeDp: Int = 1): GradientDrawable {
-            return GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(radiusDp).toFloat()
-                setColor(Color.parseColor(fillHex))
-                setStroke(dp(strokeDp), Color.parseColor(strokeHex))
-            }
-        }
 
         val health = AiServiceHealthManager.getCachedHealthRecord(context)
         val uiStatus = health.effectiveUiStatus()
-        val accentHex = when (uiStatus) {
+        val tone = when (uiStatus) {
             AiServiceHealthManager.UI_STATUS_CONNECTED_TAUFA,
-            AiServiceHealthManager.UI_STATUS_CONNECTED_OPENAI -> "#10B981"
-            AiServiceHealthManager.UI_STATUS_CHECKING -> "#06B6D4"
+            AiServiceHealthManager.UI_STATUS_CONNECTED_LOCAL,
+            AiServiceHealthManager.UI_STATUS_READY_OFFLINE,
+            AiServiceHealthManager.UI_STATUS_CONNECTED_OPENAI -> TropicalDesignComponents.BadgeTone.SUCCESS
+            AiServiceHealthManager.UI_STATUS_CHECKING -> TropicalDesignComponents.BadgeTone.GOLD
             AiServiceHealthManager.UI_STATUS_DEGRADED,
-            AiServiceHealthManager.UI_STATUS_OUTDATED -> "#F59E0B"
-            else -> "#EF4444"
+            AiServiceHealthManager.UI_STATUS_OUTDATED -> TropicalDesignComponents.BadgeTone.WARNING
+            else -> TropicalDesignComponents.BadgeTone.ERROR
         }
 
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = cardBg("#111726", 18, accentHex, 1)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(14) }
-        }
+        val root = TropicalDesignComponents.standardCard(
+            context = context,
+            paddingDp = EverydayTropicalTheme.Spacing.CARD_PADDING_DP,
+            cornerDp = EverydayTropicalTheme.Spacing.CORNER_CARD_DP,
+            accentGoldBorder = tone == TropicalDesignComponents.BadgeTone.GOLD,
+            bottomMarginDp = 14f
+        )
 
         // Section Title & Version Header
         val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
-            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
         }
 
         val titleCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val titleRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        titleRow.addView(TextView(context).apply {
-            text = "AI SERVICES & VALIDATION STATUS"
-            textSize = 12.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#F8FAFC"))
-        })
-
-        titleRow.addView(TextView(context).apply {
-            text = " v${health.configVersion}"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#60A5FA"))
-            setPadding(dp(6), dp(2), dp(6), dp(2))
-            background = cardBg("#1E293B", 6, "#3B82F6", 1)
-            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = dp(6)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
             }
-            layoutParams = lp
-        })
-        titleCol.addView(titleRow)
-
+        }
         titleCol.addView(TextView(context).apply {
-            text = "Authoritative Centralized AI Validation Chain"
-            textSize = 9.5f
-            setTextColor(Color.parseColor("#94A3B8"))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2)
-            }
+            text = "AI Services & Validation"
+            textSize = EverydayTropicalTheme.Typography.CARD_TITLE_SP
+            typeface = EverydayTropicalTheme.serifBold(context)
+            tag = "editorial_serif"
+            setTextColor(Color.parseColor(p.textPrimary))
+        })
+        titleCol.addView(TextView(context).apply {
+            text = "Config v${health.configVersion} · Centralized validation chain"
+            textSize = EverydayTropicalTheme.Typography.METADATA_SP
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(p.textSecondary))
+            setPadding(0, dp(2), 0, 0)
         })
         headerRow.addView(titleCol)
 
-        val retryBtn = TextView(context).apply {
-            text = if (health.isChecking) "Syncing…" else "Retry & Sync"
-            textSize = 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            setPadding(dp(12), dp(7), dp(12), dp(7))
-            background = cardBg("#1E293B", 8, "#3B82F6", 1)
-            setOnClickListener {
-                text = "Syncing…"
-                isEnabled = false
-                AiServiceHealthManager.retryAiConnectionNow(context) {
-                    AiServiceHealthManager.synchronizeConfigWithBackend(context, force = true) {
-                        onRefresh()
-                    }
-                }
-            }
+        val statusSummaryLabel = when {
+            health.activeProvider == LocalAiFallbackPolicy.PROVIDER -> "Offline Ready"
+            health.isAvailable -> "Connected"
+            health.isChecking -> "Checking"
+            else -> "Attention"
         }
-        headerRow.addView(retryBtn)
+        headerRow.addView(TropicalDesignComponents.statusIndicator(context, statusSummaryLabel, tone))
         root.addView(headerRow)
 
-        // PRIMARY PROVIDER CARD
-        val taufaRow = LinearLayout(context).apply {
+        val statusBannerText = when {
+            health.activeProvider == LocalAiFallbackPolicy.PROVIDER ->
+                "Ready · Offline Gemma active on this phone. Image validation runs without PC or internet."
+            else -> health.effectiveUiStatus().removePrefix("AI STATUS: ")
+        }
+        root.addView(TextView(context).apply {
+            text = statusBannerText
+            textSize = EverydayTropicalTheme.Typography.SECONDARY_SP
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.textPrimary))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = TropicalDesignComponents.cardDrawable(
+                context = context,
+                fillHex = when (tone) {
+                    TropicalDesignComponents.BadgeTone.SUCCESS -> p.greenSoft
+                    TropicalDesignComponents.BadgeTone.GOLD -> p.accentGoldSoft
+                    TropicalDesignComponents.BadgeTone.WARNING -> p.amberSoft
+                    TropicalDesignComponents.BadgeTone.ERROR -> p.errorSoft
+                    TropicalDesignComponents.BadgeTone.NEUTRAL -> p.surfaceAlt
+                },
+                strokeHex = p.border,
+                cornerDp = 12f
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        })
+
+        // On-device model configuration
+        val modelPanel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = TropicalDesignComponents.cardDrawable(
+                context = context,
+                fillHex = p.surfaceAlt,
+                strokeHex = p.border,
+                cornerDp = 12f
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        modelPanel.addView(TextView(context).apply {
+            text = "Gemma 4 E2B (On-device)"
+            textSize = EverydayTropicalTheme.Typography.SECONDARY_SP
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.textPrimary))
+        })
+        modelPanel.addView(TextView(context).apply {
+            text = OnDeviceModelStore.status(context)
+            textSize = EverydayTropicalTheme.Typography.METADATA_SP
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(p.textSecondary))
+            setPadding(0, dp(3), 0, dp(8))
+        })
+        modelPanel.addView(android.widget.Switch(context).apply {
+            text = "Use offline fallback"
+            textSize = EverydayTropicalTheme.Typography.SECONDARY_SP
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.textPrimary))
+            minimumHeight = dp(48)
+            contentDescription = "Toggle offline AI validation fallback"
+            isChecked = OnDeviceModelStore.enabled(context)
+            setOnCheckedChangeListener { _, enabled ->
+                OnDeviceModelStore.setEnabled(context, enabled)
+                onRefresh()
+            }
+        })
+
+        val offlineTestReady = OnDeviceModelStore.isReady(context)
+        val offlineTestBtn = TropicalDesignComponents.secondaryButton(
+            context = context,
+            label = "Test Offline AI (No Points Impact)",
+            accentGold = false
+        ) {
+            if (!offlineTestReady) return@secondaryButton
+            android.widget.Toast.makeText(context, "Testing image locally…", android.widget.Toast.LENGTH_SHORT).show()
+            Thread({
+                val message = runCatching { OnDeviceAiFallback.test(context.applicationContext) }
+                    .getOrElse { "Offline test failed; proof stays pending. ${it.javaClass.simpleName}" }
+                Handler(Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+                    onRefresh()
+                }
+            }, "StrictRecords-OfflineAiTest").apply { isDaemon = true }.start()
+        }.apply {
+            isEnabled = offlineTestReady
+            alpha = if (offlineTestReady) 1f else 0.55f
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        modelPanel.addView(offlineTestBtn)
+
+        if (!OnDeviceModelStore.modelFile(context).isFile || (!OnDeviceModelStore.isReady(context) && OnDeviceModelStore.enabled(context))) {
+            modelPanel.addView(
+                TropicalDesignComponents.secondaryButton(
+                    context = context,
+                    label = "Download or Repair Model (2.59 GB · Wi-Fi / Mobile Data)",
+                    accentGold = true
+                ) {
+                    TropicalDesignComponents.confirmationDialog(
+                        context = context,
+                        title = "Download Offline Model?",
+                        message = "Download the official 2.59 GB Gemma model over Wi-Fi or Mobile Data? At least 3.1 GB of free storage is required. Existing proofs and points are preserved.",
+                        confirmLabel = "Download (Wi-Fi / Data)"
+                    ) {
+                        runCatching {
+                            OnDeviceModelStore.download(
+                                context.applicationContext,
+                                allowMeteredWifi = true,
+                                allowMobileData = true
+                            )
+                        }
+                            .onFailure { error ->
+                                android.widget.Toast.makeText(context, error.message, android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        onRefresh()
+                    }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(8) }
+                }
+            )
+        }
+        root.addView(modelPanel)
+
+        // Primary provider row + Sync action
+        val taufaCheckTime = if (health.lastHealthCheck.length >= 19) health.lastHealthCheck.substring(11, 19) else "Not checked yet"
+        val taufaLatency = if (health.responseLatencyMs > 0) " · ${health.responseLatencyMs} ms" else ""
+        val taufaConnected = health.taufaStatus == "CONNECTED"
+        val providerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = cardBg("#0F172A", 10, "#1E293B", 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
-            }
+            background = TropicalDesignComponents.cardDrawable(context, fillHex = p.surfaceAlt, strokeHex = p.border, cornerDp = 12f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
         }
         val taufaTextCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            }
         }
         taufaTextCol.addView(TextView(context).apply {
-            text = "PRIMARY PROVIDER: Taufa AI"
-            textSize = 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#E2E8F0"))
+            text = "Primary Provider: Taufa AI"
+            textSize = EverydayTropicalTheme.Typography.SECONDARY_SP
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.textPrimary))
         })
-        val taufaCheckTime = if (health.lastHealthCheck.length >= 19) health.lastHealthCheck.substring(11, 19) else "Not checked yet"
-        val taufaLatency = if (health.responseLatencyMs > 0) " • ${health.responseLatencyMs}ms" else ""
         taufaTextCol.addView(TextView(context).apply {
-            text = "Last checked: $taufaCheckTime$taufaLatency"
-            textSize = 9.5f
-            setTextColor(Color.parseColor("#94A3B8"))
+            text = if (health.activeProvider == LocalAiFallbackPolicy.PROVIDER && !taufaConnected) {
+                "PC/cloud route unavailable · offline fallback ready"
+            } else {
+                "Last checked: $taufaCheckTime$taufaLatency"
+            }
+            textSize = EverydayTropicalTheme.Typography.METADATA_SP
+            typeface = EverydayTropicalTheme.monoRegular(context)
+            tag = "telemetry_type"
+            setTextColor(Color.parseColor(p.textSecondary))
+            setPadding(0, dp(2), 0, 0)
         })
-        taufaRow.addView(taufaTextCol)
-
-        val taufaStatusPill = TextView(context).apply {
-            val isConnected = health.taufaStatus == "CONNECTED"
-            text = health.taufaStatus
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(if (isConnected) "#10B981" else "#EF4444"))
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            background = cardBg(
-                if (isConnected) "#064E3B" else "#450A0A",
-                8,
-                if (isConnected) "#10B981" else "#EF4444",
-                1
+        providerRow.addView(taufaTextCol)
+        providerRow.addView(
+            TropicalDesignComponents.connectionStatusIndicator(
+                context = context,
+                label = if (taufaConnected) "Connected" else health.taufaStatus.lowercase().replaceFirstChar(Char::titlecase),
+                tone = if (taufaConnected) TropicalDesignComponents.BadgeTone.SUCCESS else TropicalDesignComponents.BadgeTone.WARNING
             )
-        }
-        taufaRow.addView(taufaStatusPill)
-        root.addView(taufaRow)
+        )
+        root.addView(providerRow)
 
-        // OPENAI FALLBACK PROFILES HEADER
-        root.addView(TextView(context).apply {
-            text = "OPENAI FALLBACK PROFILES"
-            textSize = 10.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#94A3B8"))
-            letterSpacing = 0.05f
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
-            }
-        })
-
-        // PROFILES CONTAINER
-        val profList = if (health.profiles.isNotEmpty()) health.profiles else (1..5).map { i ->
-            AiServiceHealthManager.OpenAiProfileSafe(
-                profileId = "openai_$i",
-                name = "OpenAI API $i",
-                priority = i,
-                model = "gpt-4o-mini",
-                enabled = (i == 1),
-                status = if (i == 1 && health.openaiStatus == "CONNECTED") "CONNECTED" else "NOT_CONFIGURED"
-            )
-        }
-
-        for (p in profList.sortedBy { it.priority }.take(5)) {
-            val pRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                background = cardBg("#0F172A", 8, "#1E293B", 1)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(4)
-                }
-            }
-
-            // Priority badge
-            pRow.addView(TextView(context).apply {
-                text = "#${p.priority}"
-                textSize = 10f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor("#38BDF8"))
-                setPadding(dp(6), dp(2), dp(6), dp(2))
-                background = cardBg("#0C4A6E", 4, "#0284C7", 1)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    rightMargin = dp(8)
-                }
-            })
-
-            // Name & Model
-            val nameCol = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            nameCol.addView(TextView(context).apply {
-                text = p.name.ifBlank { "OpenAI API ${p.priority}" }
-                textSize = 10.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor("#E2E8F0"))
-            })
-            val modelText = "${p.model}" + (if (p.latencyMs > 0) " • ${p.latencyMs}ms" else "")
-            nameCol.addView(TextView(context).apply {
-                text = modelText
-                textSize = 9f
-                setTextColor(Color.parseColor("#64748B"))
-            })
-            pRow.addView(nameCol)
-
-            // Status pill
-            val (stColor, stBg, stBorder) = when {
-                !p.enabled -> Triple("#64748B", "#1E293B", "#334155")
-                p.status == "CONNECTED" -> Triple("#10B981", "#064E3B", "#10B981")
-                p.status == "DEGRADED" -> Triple("#F59E0B", "#451A03", "#F59E0B")
-                p.status == "UNAVAILABLE" -> Triple("#EF4444", "#450A0A", "#EF4444")
-                else -> Triple("#94A3B8", "#1E293B", "#334155")
-            }
-
-            pRow.addView(TextView(context).apply {
-                text = if (!p.enabled) "DISABLED" else p.status
-                textSize = 9f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(stColor))
-                setPadding(dp(6), dp(3), dp(6), dp(3))
-                background = cardBg(stBg, 6, stBorder, 1)
-            })
-
-            root.addView(pRow)
-        }
-
-        // FOOTER / SYNC INFO
         val pendingUploads = runCatching {
             PersistentUploadQueueManager.getPendingRecords(context).size
         }.getOrDefault(0)
-
+        val syncTime = if (health.lastSyncTimestamp.length >= 19) health.lastSyncTimestamp.substring(11, 19) else "Not synced"
         val footerText = buildString {
             append("Active: ${health.activeProvider.replace('_', ' ')}")
-            val syncTime = if (health.lastSyncTimestamp.length >= 19) health.lastSyncTimestamp.substring(11, 19) else "Auto-synced"
-            append(" • Synced: $syncTime")
+            append(" · Synced: $syncTime")
             if (pendingUploads > 0) {
-                append(" • Uploads: $pendingUploads pending")
+                append(" · Uploads: $pendingUploads pending")
             }
         }
         root.addView(TextView(context).apply {
             text = footerText
-            textSize = 9.5f
-            setTextColor(Color.parseColor("#64748B"))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(6)
-            }
+            textSize = EverydayTropicalTheme.Typography.METADATA_SP
+            typeface = EverydayTropicalTheme.monoRegular(context)
+            tag = "telemetry_type"
+            setTextColor(Color.parseColor(p.textDim))
+            setPadding(0, 0, 0, dp(10))
         })
+
+        var retryBtnRef: TextView? = null
+        retryBtnRef = TropicalDesignComponents.primaryButton(
+            context = context,
+            label = if (health.isChecking) "Syncing AI Service…" else "Retry & Sync AI Config",
+            useGold = false,
+            enabled = !health.isChecking
+        ) {
+            retryBtnRef?.text = "Syncing AI Service…"
+            retryBtnRef?.isEnabled = false
+            AiServiceHealthManager.retryAiConnectionNow(context) {
+                AiServiceHealthManager.synchronizeConfigWithBackend(context, force = true) {
+                    onRefresh()
+                }
+            }
+        }
+        root.addView(retryBtnRef)
 
         return root
     }

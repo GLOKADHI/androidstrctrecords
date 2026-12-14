@@ -150,6 +150,51 @@ def test_offer_and_connected_signaling_never_claim_video(receiver):
     asyncio.run(run())
 
 
+def test_in_place_renegotiation_keeps_one_peer_and_one_handler_set(receiver):
+    async def run():
+        await receiver.offer(CREDENTIAL, SDP, connection_id='same-peer')
+        peer = Peer.peers[-1]
+        handlers = dict(peer.handlers)
+        await receiver.offer(CREDENTIAL, SDP, connection_id='same-peer', renegotiate=True)
+        assert len(Peer.peers) == 1 and peer.handlers == handlers
+        assert not peer.closed
+        await receiver.close()
+    asyncio.run(run())
+
+
+def test_screen_stall_keeps_one_pending_recv_and_does_not_stop_camera(receiver, monkeypatch):
+    from unittest.mock import Mock
+    monitor, proctor = Mock(), Mock()
+    monkeypatch.setattr('windows.strict_ipad_screen_monitor.IPadScreenShareMonitor.get_instance', lambda: monitor)
+    monkeypatch.setattr('windows.strict_dual_camera_proctor.StrictDualCameraProctor.get_instance', lambda: proctor)
+    async def run():
+        receiver.stall_seconds = .01
+        await receiver.offer(CREDENTIAL, SDP, connection_id='camera')
+        camera = Peer.peers[-1]
+        await receiver.offer(CREDENTIAL, SDP, connection_id='screen', source_id='IOS_FULL_SCREEN_SHARE')
+        screen = Peer.peers[-1]
+        class CountedTrack(Track):
+            calls = 0
+            async def recv(self):
+                self.calls += 1
+                return await super().recv()
+        track = CountedTrack()
+        screen.handlers['track'](track)
+        await asyncio.sleep(.06)
+        assert track.calls == 1
+        class ScreenFrame(Frame):
+            def reformat(self, width, height):
+                self.output_size = (width, height)
+                return self
+        await track.queue.put(ScreenFrame())
+        await settle(lambda: bool(monitor.process_frame.called))
+        assert receiver._screen_peers['cam1'].screen_frames_received_count == 1
+        assert not camera.closed
+        await receiver.close()
+        monitor.stop_track.assert_called_with(reason='MEDIA_TRACK_ENDED', user_initiated=False)
+    asyncio.run(run())
+
+
 def test_decoded_video_only_marks_streaming_and_delivers_bounded_memory_frame(receiver):
     async def run():
         delivered = []

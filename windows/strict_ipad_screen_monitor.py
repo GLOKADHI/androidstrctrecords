@@ -421,7 +421,7 @@ class IPadScreenShareMonitor:
                 from windows.strict_ios_media_health import IOSMediaHealthManager, SOURCE_SCREEN_SHARE
                 IOSMediaHealthManager.get_instance().record_explicit_stop(
                     SOURCE_SCREEN_SHARE,
-                    {"reason": reason or "iPad full-screen sharing stopped", "event_id": kwargs.get("event_id"), "user_initiated": kwargs.get("user_initiated", True)}
+                    {"reason": "iPad screen monitor reset", "user_initiated": False}
                 )
             except Exception:
                 pass
@@ -639,9 +639,7 @@ class IPadScreenShareMonitor:
 
             self._recovery_start_mono = None
 
-            if self._last_frame_mono is not None:
-
-                self._last_frame_mono = now_m
+            # Activation retains the actual capture timestamp; never refresh stale frames.
 
             logger.info(f"iPad Full-Screen Share active session monitoring started for session {session_id}")
 

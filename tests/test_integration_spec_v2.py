@@ -57,9 +57,11 @@ class TestIntegrationSpecV2(unittest.TestCase):
         acts = self.tw.ensure_activities_in_db(self.today, wakeup_time="08:30", reference_now=ref_0730)
         wake_act = next(a for a in acts if "WAKEUP" in a["activity_id"])
         
-        # The restored morning proof period closes at 09:30.
+        # Holiday / default morning proof period closes at 09:00; college day closes at 11:00.
         self.assertEqual(wake_act["window_start"], f"{self.today}T07:00:00+05:30")
-        self.assertEqual(wake_act["window_end"], f"{self.today}T09:30:00+05:30")
+        self.assertEqual(wake_act["window_end"], f"{self.today}T09:00:00+05:30")
+        college_win = self.tw.calculate_wakeup_activity_window(self.today, "08:30", attends_college=True)
+        self.assertEqual(college_win["window_end"], f"{self.today}T11:00:00+05:30")
         details = json.loads(wake_act.get("details_json") or "{}")
         self.assertTrue(details.get("early_completion_permitted"))
 

@@ -29,8 +29,36 @@
     return false;
   }
 
-  // Sun NXT is explicitly permitted under user policy — never hook or restrict Sun NXT!
-  if (isSunNxt()) {
+  function isXTwitter() {
+    try {
+      const h = (window.location.hostname || '').toLowerCase();
+      if (h === 'x.com' || h.endsWith('.x.com') || h === 'twitter.com' || h.endsWith('.twitter.com') || h === 't.co' || h.endsWith('.t.co')) return true;
+      const href = (window.location.href || '').toLowerCase();
+      if (href.includes('x.com/') || href.includes('twitter.com/') || href.includes('t.co/')) return true;
+      if (window.location.ancestorOrigins) {
+        for (let i = 0; i < window.location.ancestorOrigins.length; i++) {
+          const origin = (window.location.ancestorOrigins[i] || '').toLowerCase();
+          if (origin.includes('x.com') || origin.includes('twitter.com') || origin.includes('t.co')) return true;
+        }
+      }
+      if (document.referrer) {
+        const ref = document.referrer.toLowerCase();
+        if (ref.includes('x.com') || ref.includes('twitter.com') || ref.includes('t.co')) return true;
+      }
+      try {
+        if (window.top !== window && window.top.location) {
+          const topH = (window.top.location.hostname || '').toLowerCase();
+          if (topH === 'x.com' || topH.endsWith('.x.com') || topH === 'twitter.com' || topH.endsWith('.twitter.com') || topH === 't.co' || topH.endsWith('.t.co')) return true;
+          const topHref = (window.top.location.href || '').toLowerCase();
+          if (topHref.includes('x.com/') || topHref.includes('twitter.com/') || topHref.includes('t.co/')) return true;
+        }
+      } catch (_) {}
+    } catch (_) {}
+    return false;
+  }
+
+  // Sun NXT & X (Twitter) are explicitly permitted under user policy — never hook or restrict!
+  if (isSunNxt() || isXTwitter()) {
     try {
       document.documentElement.classList.remove('strictrecords-playback-restricted', 'strictrecords-video-restricted', 'strictrecords-restricted', 'strictrecords-yt-restricted');
       if (document.body) {
@@ -44,7 +72,7 @@
 
   function isPlaybackRestricted() {
     if (playbackExplicitlyAllowed) return false;
-    if (isSunNxt()) return false;
+    if (isSunNxt() || isXTwitter()) return false;
     const el = document.documentElement;
     return !!(el && (
       el.classList.contains('strictrecords-yt-restricted') ||
@@ -75,7 +103,7 @@
 
   function isPlaybackRestrictedForMedia(media) {
     if (playbackExplicitlyAllowed) return false;
-    if (isSunNxt()) return false;
+    if (isSunNxt() || isXTwitter()) return false;
 
     // Distinguish Audio vs Video:
     // Pure <audio> playback (Spotify, Apple Music, JioSaavn, etc.) is governed by the music policy
@@ -106,7 +134,7 @@
     // 1. Intercept HTMLMediaElement.prototype.play
     const origPlay = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function() {
-      if (isSunNxt()) {
+      if (isSunNxt() || isXTwitter()) {
         return origPlay.apply(this, arguments);
       }
 
@@ -145,7 +173,7 @@
     if (origAutoplay && origAutoplay.set) {
       Object.defineProperty(HTMLMediaElement.prototype, 'autoplay', {
         set(val) {
-          if (!isSunNxt() && isPlaybackRestrictedForMedia(this)) {
+          if (!isSunNxt() && !isXTwitter() && isPlaybackRestrictedForMedia(this)) {
             return origAutoplay.set.call(this, false);
           }
           return origAutoplay.set.call(this, val);
@@ -163,7 +191,7 @@
       const origResume = AudioCtx.prototype.resume;
       if (origResume) {
         AudioCtx.prototype.resume = function() {
-          if (!isSunNxt() && isPlaybackRestricted()) {
+          if (!isSunNxt() && !isXTwitter() && isPlaybackRestricted()) {
             try { this.suspend().catch(() => {}); } catch (_) {}
             return observePlaybackOutcome(Promise.reject(new DOMException('AudioContext playback restricted by StrictRecords', 'NotAllowedError')));
           }
@@ -207,7 +235,7 @@
 
     // 5. Watch for restriction class additions and immediately silence active media
     const observer = new MutationObserver(() => {
-      if (isSunNxt()) return;
+      if (isSunNxt() || isXTwitter()) return;
       try {
         document.querySelectorAll('audio,video').forEach(m => {
           if (isPlaybackRestrictedForMedia(m)) {

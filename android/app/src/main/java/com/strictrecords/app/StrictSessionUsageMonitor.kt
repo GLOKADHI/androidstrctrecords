@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.AppOpsManager
@@ -40,6 +42,15 @@ object StrictSessionUsageMonitor {
     private const val PREFS_NAME = "strict_usage_monitor_prefs"
     private const val KEY_LAST_CURSOR_MS = "last_event_cursor_ms"
 
+    // UsageEvents Event Type constants for keyguard and screen states (matching Android platform APIs)
+    const val USAGE_EVENT_SCREEN_INTERACTIVE = 15
+    const val USAGE_EVENT_SCREEN_NON_INTERACTIVE = 16
+    const val USAGE_EVENT_KEYGUARD_SHOWN = 18
+    const val USAGE_EVENT_KEYGUARD_HIDDEN = 17
+    const val USAGE_EVENT_ACTIVITY_RESUMED = 1
+    const val USAGE_EVENT_ACTIVITY_PAUSED = 2
+    const val USAGE_EVENT_ACTIVITY_STOPPED = 23
+
     @Volatile
     var lastUnauthorizedPackage: String = ""
 
@@ -48,6 +59,163 @@ object StrictSessionUsageMonitor {
 
     @Volatile
     private var lastRecordedForegroundStartMs: Long = 0L
+
+    // Phone lock and screen lifecycle state variables (Section 3 & 4)
+    @Volatile
+    var phoneLockStatus: String = "UNLOCKED" // "LOCKED" | "UNLOCKED"
+
+    @Volatile
+    var screenInteractiveState: String = "INTERACTIVE" // "INTERACTIVE" | "NON_INTERACTIVE"
+
+    @Volatile
+    var lastLockTimestampMs: Long = 0L
+
+    @Volatile
+    var lastUnlockTimestampMs: Long = 0L
+
+    @Volatile
+    var lastLockDurationSeconds: Long = 0L
+
+    @Volatile
+    var lastForegroundAppAfterUnlock: String = ""
+
+    @Volatile
+    var lastActivityPackage: String = ""
+
+    @Volatile
+    var lastActivityLabel: String = ""
+
+    @Volatile
+    var lastUnlockTimeDisplay: String = "None"
+
+    @Volatile
+    var lastSyncTimestampIso: String = ""
+
+    private val eventSequenceCounter = java.util.concurrent.atomic.AtomicInteger(1)
+
+    fun nextSequenceNumber(): Int = eventSequenceCounter.getAndIncrement()
+
+    data class PhoneLifecycleEvent(
+        val eventId: String,
+        val eventType: String, // "PHONE_LOCKED", "PHONE_UNLOCKED", "PHONE_SCREEN_ON", "PHONE_SCREEN_OFF"
+        val sequenceNumber: Int,
+        val eventTimestamp: String,
+        val lockDurationSeconds: Long = 0L,
+        val screenInteractive: Boolean = true,
+        val currentAppAfterUnlock: String = "",
+        val currentAppLabel: String = "",
+        val sessionId: String = "",
+        val deviceId: String = ""
+    ) {
+        fun toJsonObject(): JSONObject = JSONObject().apply {
+            put("event_id", eventId)
+            put("event_type", eventType)
+            put("sequence_number", sequenceNumber)
+            put("event_timestamp", eventTimestamp)
+            put("timestamp", eventTimestamp)
+            put("lock_duration_seconds", lockDurationSeconds)
+            put("screen_interactive", screenInteractive)
+            put("current_app", currentAppAfterUnlock)
+            put("current_app_label", currentAppLabel)
+            put("session_id", sessionId)
+            put("device_id", deviceId)
+        }
+    }
+
+    fun recordLockEvent(
+        context: Context,
+        sessionId: String,
+        deviceId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): PhoneLifecycleEvent {
+        phoneLockStatus = "LOCKED"
+        screenInteractiveState = "NON_INTERACTIVE"
+        lastLockTimestampMs = nowMs
+        val seq = nextSequenceNumber()
+        val iso = formatIso(nowMs)
+        val eventId = "phone_lock_" + UUID.randomUUID().toString().replace("-", "").take(16)
+        Log.i(TAG, "Recorded PHONE_LOCKED at $iso (seq=$seq)")
+        return PhoneLifecycleEvent(
+            eventId = eventId,
+            eventType = "PHONE_LOCKED",
+            sequenceNumber = seq,
+            eventTimestamp = iso,
+            lockDurationSeconds = 0L,
+            screenInteractive = false,
+            sessionId = sessionId,
+            deviceId = deviceId
+        )
+    }
+
+    fun recordUnlockEvent(
+        context: Context,
+        sessionId: String,
+        deviceId: String,
+        currentApp: String = "",
+        currentAppLabel: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ): PhoneLifecycleEvent {
+        phoneLockStatus = "UNLOCKED"
+        screenInteractiveState = "INTERACTIVE"
+        val lockDurationSec = if (lastLockTimestampMs > 0L && nowMs >= lastLockTimestampMs) {
+            ((nowMs - lastLockTimestampMs) / 1000L).coerceAtLeast(0L)
+        } else 0L
+        lastUnlockTimestampMs = nowMs
+        lastLockDurationSeconds = lockDurationSec
+        lastUnlockTimeDisplay = SimpleDateFormat("h:mm a", Locale.US).format(Date(nowMs))
+        lastForegroundAppAfterUnlock = currentApp
+        if (currentApp.isNotBlank()) {
+            lastActivityPackage = currentApp
+            lastActivityLabel = currentAppLabel
+        }
+        val seq = nextSequenceNumber()
+        val iso = formatIso(nowMs)
+        val eventId = "phone_unlock_" + UUID.randomUUID().toString().replace("-", "").take(16)
+        Log.i(TAG, "Recorded PHONE_UNLOCKED at $iso (lockDuration=${lockDurationSec}s, app=$currentApp, seq=$seq)")
+        return PhoneLifecycleEvent(
+            eventId = eventId,
+            eventType = "PHONE_UNLOCKED",
+            sequenceNumber = seq,
+            eventTimestamp = iso,
+            lockDurationSeconds = lockDurationSec,
+            screenInteractive = true,
+            currentAppAfterUnlock = currentApp,
+            currentAppLabel = currentAppLabel,
+            sessionId = sessionId,
+            deviceId = deviceId
+        )
+    }
+
+    fun recordScreenEvent(
+        isScreenOn: Boolean,
+        isKeyguardLocked: Boolean,
+        sessionId: String,
+        deviceId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): PhoneLifecycleEvent {
+        screenInteractiveState = if (isScreenOn) "INTERACTIVE" else "NON_INTERACTIVE"
+        if (!isScreenOn) {
+            phoneLockStatus = "LOCKED"
+            if (lastLockTimestampMs <= 0L) lastLockTimestampMs = nowMs
+        } else if (!isKeyguardLocked) {
+            phoneLockStatus = "UNLOCKED"
+        }
+        val seq = nextSequenceNumber()
+        val iso = formatIso(nowMs)
+        val eventType = if (isScreenOn) "PHONE_SCREEN_ON" else "PHONE_SCREEN_OFF"
+        val eventId = "phone_screen_" + UUID.randomUUID().toString().replace("-", "").take(16)
+        Log.i(TAG, "Recorded $eventType at $iso (keyguardLocked=$isKeyguardLocked, seq=$seq)")
+        return PhoneLifecycleEvent(
+            eventId = eventId,
+            eventType = eventType,
+            sequenceNumber = seq,
+            eventTimestamp = iso,
+            lockDurationSeconds = if (!isScreenOn && lastLockTimestampMs > 0L) ((nowMs - lastLockTimestampMs) / 1000L).coerceAtLeast(0L) else 0L,
+            screenInteractive = isScreenOn,
+            sessionId = sessionId,
+            deviceId = deviceId
+        )
+    }
 
     data class AppTransition(
         val packageName: String,
@@ -372,8 +540,48 @@ object StrictSessionUsageMonitor {
 
                 val pkg = event.packageName ?: continue
 
-                // Check foreground application transitions
-                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                // 1. Screen & Keyguard Lifecycle Events from UsageEvents (Section 3)
+                when (event.eventType) {
+                    USAGE_EVENT_KEYGUARD_SHOWN -> {
+                        phoneLockStatus = "LOCKED"
+                        if (lastLockTimestampMs <= 0L) lastLockTimestampMs = eventTime
+                        Log.d(TAG, "UsageEvents: KEYGUARD_SHOWN detected at $eventTime")
+                    }
+                    USAGE_EVENT_KEYGUARD_HIDDEN -> {
+                        phoneLockStatus = "UNLOCKED"
+                        lastUnlockTimestampMs = eventTime
+                        lastUnlockTimeDisplay = SimpleDateFormat("h:mm a", Locale.US).format(Date(eventTime))
+                        Log.d(TAG, "UsageEvents: KEYGUARD_HIDDEN detected at $eventTime")
+                    }
+                    USAGE_EVENT_SCREEN_INTERACTIVE -> {
+                        screenInteractiveState = "INTERACTIVE"
+                        Log.d(TAG, "UsageEvents: SCREEN_INTERACTIVE detected at $eventTime")
+                    }
+                    USAGE_EVENT_SCREEN_NON_INTERACTIVE -> {
+                        screenInteractiveState = "NON_INTERACTIVE"
+                        phoneLockStatus = "LOCKED"
+                        if (lastLockTimestampMs <= 0L) lastLockTimestampMs = eventTime
+                        Log.d(TAG, "UsageEvents: SCREEN_NON_INTERACTIVE detected at $eventTime")
+                    }
+                }
+
+                // 2. Check foreground application transitions
+                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED || event.eventType == USAGE_EVENT_ACTIVITY_RESUMED) {
+                    val appLabel = getAppLabel(context, pkg)
+                    val category = getAppCategory(context, pkg)
+                    lastActivityPackage = pkg
+                    lastActivityLabel = appLabel
+
+                    // Reconcile keyguard unlock state on resumed activity
+                    val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+                    if (km != null && !km.isKeyguardLocked && phoneLockStatus == "LOCKED") {
+                        phoneLockStatus = "UNLOCKED"
+                        screenInteractiveState = "INTERACTIVE"
+                        lastUnlockTimestampMs = eventTime
+                        lastUnlockTimeDisplay = SimpleDateFormat("h:mm a", Locale.US).format(Date(eventTime))
+                        lastForegroundAppAfterUnlock = pkg
+                    }
+
                     // Log previous transition if package changed
                     if (lastRecordedForegroundPackage.isNotBlank() && lastRecordedForegroundPackage != pkg && lastRecordedForegroundStartMs > 0L && eventTime >= lastRecordedForegroundStartMs) {
                         val durationSec = ((eventTime - lastRecordedForegroundStartMs) / 1000L).coerceAtLeast(1L)
@@ -400,8 +608,6 @@ object StrictSessionUsageMonitor {
                                 continue
                             }
                             lastUnauthorizedPackage = pkg
-                            val appLabel = getAppLabel(context, pkg)
-                            val category = getAppCategory(context, pkg)
                             val violation = UsageViolation(
                                 eventId = "phone_violation_" + UUID.randomUUID().toString().replace("-", "").take(16),
                                 sessionId = sessionId,

@@ -88,7 +88,8 @@ class NativeStrictFocus:
         return bool(self.api._window and getattr(self.api._window, 'native', None))
 
     def owns_foreground(self, pid):
-        return pid == os.getpid()
+        from windows.strict_focus_process import owns_focus_process
+        return owns_focus_process(pid)
 
     def focus(self):
         if not self.ready:

@@ -241,7 +241,7 @@ class StrictStudyWorkflow:
                 self.s['ipad_connection_message'] = ipad_stat.get('reason', '')
 
             # Mandatory continuous iPad camera stream evaluation (15-second interruption policy)
-            if self.s.get('state') in FOCUS and self.s.get('ios_required', True):
+            if self.s.get('state') in FOCUS and self.s.get('ios_required', False):
                 try:
                     from windows.strict_ipad_camera_monitor import IPadCameraStreamMonitor
                     cam_monitor = IPadCameraStreamMonitor.get_instance(self.db)

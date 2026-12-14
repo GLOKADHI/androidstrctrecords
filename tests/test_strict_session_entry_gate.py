@@ -45,8 +45,9 @@ class DummyGateway:
         }
 
 
-def test_session_start_strictly_blocked_when_ios_stream_not_confirmed(tmp_path):
-    """Session start must fail if Windows EXE has not confirmed live video feed from iOS."""
+def test_session_start_strictly_blocked_when_ios_stream_not_confirmed(tmp_path, monkeypatch):
+    """Session start must fail if STRICTRECORDS_IOS_REQUIRED=1 and Windows EXE has not confirmed live video feed from iOS."""
+    monkeypatch.setenv("STRICTRECORDS_IOS_REQUIRED", "1")
     db = StrictRecordsDB(str(tmp_path / "test_entry_gate.db"))
     manager = StrictSessionManager(db=db, data_dir=str(tmp_path))
 

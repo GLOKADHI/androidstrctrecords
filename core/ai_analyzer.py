@@ -9,12 +9,16 @@ or when no API key is configured in environment variables.
 
 import json
 import os
+import re
+import hashlib
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List
 
 
 class AIDailyAnalyzer:
+    _ANALYSIS_CACHE: Dict[str, Dict[str, Any]] = {}
+
     @staticmethod
     def build_privacy_safe_payload(
         daily_record: Dict[str, Any],
@@ -70,23 +74,53 @@ class AIDailyAnalyzer:
         hourly_records: List[Dict[str, Any]],
         score_events: List[Dict[str, Any]],
         settings: Dict[str, Any],
+        allow_llm: bool = True,
     ) -> Dict[str, Any]:
         structured_payload = cls.build_privacy_safe_payload(
             daily_record, hourly_records, score_events
         )
+        payload_digest = hashlib.sha256(
+            json.dumps(structured_payload, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()
+        cached = cls._ANALYSIS_CACHE.get(payload_digest)
+        if isinstance(cached, dict):
+            return dict(cached)
+
+        if not allow_llm:
+            return cls._deterministic_analysis(structured_payload)
+
+        prompt = (
+            "You are the StrictRecords Discipline Analyst. Analyze this structured daily record JSON. "
+            "Do NOT invent scores; use the exact final_score provided. "
+            "Return JSON with keys: verdict, strongest_part, points_lost_reason, "
+            "peak_productivity_window, recommendation, narrative_summary.\n\n"
+            f"DATA:\n{json.dumps(structured_payload)}"
+        )
+
+        # 1. Try local LM Studio Gemma model first (offline, no API key required)
+        try:
+            from core.lmstudio_validator import LMStudioValidator, configuration as lms_config, is_offline_only
+            lms = LMStudioValidator()
+            if settings.get("ai_enabled", True) and lms.probe().get("ok"):
+                _, lms_model, _ = lms_config()
+                parsed = lms.infer_json(prompt=prompt, max_tokens=500, timeout=45, temperature=0.2)
+                if isinstance(parsed, dict):
+                    parsed["source"] = "LM_STUDIO_LOCAL"
+                    parsed["model"] = lms_model
+                    cls._ANALYSIS_CACHE[payload_digest] = dict(parsed)
+                    if len(cls._ANALYSIS_CACHE) > 32:
+                        cls._ANALYSIS_CACHE.pop(next(iter(cls._ANALYSIS_CACHE)))
+                    return parsed
+        except Exception:
+            is_offline_only = None  # resolved below
+
+        from core.lmstudio_validator import is_offline_only as _is_offline_only
         api_key = os.environ.get("STRICTRECORDS_AI_API_KEY") or os.environ.get("OPENAI_API_KEY")
         base_url = settings.get("ai_api_base_url", "https://api.openai.com/v1").rstrip("/")
         model = settings.get("ai_model", "gpt-4o-mini")
 
-        if api_key and settings.get("ai_enabled", True):
+        if not _is_offline_only() and api_key and settings.get("ai_enabled", True):
             try:
-                prompt = (
-                    "You are the StrictRecords Discipline Analyst. Analyze this structured daily record JSON. "
-                    "Do NOT invent scores; use the exact final_score provided. "
-                    "Return JSON with keys: verdict, strongest_part, points_lost_reason, "
-                    "peak_productivity_window, recommendation, narrative_summary.\n\n"
-                    f"DATA:\n{json.dumps(structured_payload)}"
-                )
                 req_body = json.dumps(
                     {
                         "model": model,
@@ -283,19 +317,48 @@ class AIProofAnalyzer:
                 "message": "Proof registered as remote client reference.",
             })
 
-        # Check API integration if configured
+        prompt = (
+            f"Evaluate discipline proof submission for task '{task_code}' ({task_title}) "
+            f"originating from {platform} client ({device_id}) at {timestamp}. "
+            "Return JSON with: verdict (APPROVED, NEEDS_REVIEW, REJECTED), "
+            "confidence (HIGH, MEDIUM, LOW), confidence_score (0.0 to 1.0), "
+            "task_alignment, authenticity_assessment, reasoning, suggested_points (integer 0-5)."
+        )
+
+        # 1. Try local LM Studio Gemma model first (offline, no API key required)
+        if settings.get("ai_enabled", True) and not is_tampered:
+            try:
+                import base64
+                from core.lmstudio_validator import LMStudioValidator, configuration as lms_config
+                lms = LMStudioValidator()
+                if lms.probe().get("ok"):
+                    _, lms_model, _ = lms_config()
+                    imgs = None
+                    if image_base64:
+                        raw_b64 = image_base64.split(",", 1)[1] if "," in image_base64[:64] else image_base64
+                        imgs = [base64.b64decode(raw_b64)]
+                    parsed = lms.infer_json(prompt=prompt, images=imgs, max_tokens=500, timeout=45, temperature=0.1)
+                    if isinstance(parsed, dict) and "verdict" in parsed:
+                        parsed["source"] = "LM_STUDIO_LOCAL"
+                        parsed["model"] = lms_model
+                        parsed["evidence_id"] = evidence_id
+                        parsed["anti_cheat_signals"] = anti_cheat_signals
+                        parsed["auto_approved"] = (
+                            parsed.get("verdict") == "APPROVED"
+                            and parsed.get("confidence") == "HIGH"
+                            and not anti_cheat_signals
+                        )
+                        return parsed
+            except Exception:
+                pass
+
+        # 2. Check OpenAI API integration only if not in offline-only mode
+        from core.lmstudio_validator import is_offline_only as _is_offline_only
         api_key = os.environ.get("STRICTRECORDS_AI_API_KEY") or os.environ.get("OPENAI_API_KEY")
-        if api_key and settings.get("ai_enabled", True) and not is_tampered:
+        if not _is_offline_only() and api_key and settings.get("ai_enabled", True) and not is_tampered:
             try:
                 base_url = settings.get("ai_api_base_url", "https://api.openai.com/v1").rstrip("/")
                 model = settings.get("ai_model", "gpt-4o-mini")
-                prompt = (
-                    f"Evaluate discipline proof submission for task '{task_code}' ({task_title}) "
-                    f"originating from {platform} client ({device_id}) at {timestamp}. "
-                    "Return JSON with: verdict (APPROVED, NEEDS_REVIEW, REJECTED), "
-                    "confidence (HIGH, MEDIUM, LOW), confidence_score (0.0 to 1.0), "
-                    "task_alignment, authenticity_assessment, reasoning, suggested_points (integer 0-5)."
-                )
                 req_body = json.dumps({
                     "model": model,
                     "messages": [
@@ -395,4 +458,173 @@ class AIProofAnalyzer:
             "authenticity_assessment": "No task-authenticity decision is available from the local object classifier.",
             "task_alignment": "Task-specific checks or authorized review required.",
             "anti_cheat_signals": anti_cheat_signals, "neural_analysis": vlm_res,
+        }
+
+    @classmethod
+    def evaluate_study_notes(
+        cls,
+        session_id: str,
+        hourly_slot_id: str,
+        note_id: str,
+        revision_id: int,
+        title: str,
+        subject: str,
+        content_md: str,
+        previous_slot_content: Optional[str] = None,
+        task_code: Optional[str] = None,
+        settings: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Evaluates a submitted Strict Session study note snapshot as supplementary evidence.
+        Returns a structured evaluation according to Section 6 specification:
+        {
+          "session_id": "",
+          "hourly_slot_id": "",
+          "note_id": "",
+          "revision_id": "",
+          "evaluation_status": "ACCEPTED | REJECTED | NEEDS_REVIEW",
+          "subject_relevance": "HIGH | MEDIUM | LOW",
+          "meaningful_content": true,
+          "progress_observed": true,
+          "summary": "",
+          "concerns": [],
+          "confidence": "HIGH | MEDIUM | LOW"
+        }
+        Notes are supplementary evidence and never award points solely for text existence.
+        """
+        content_strip = (content_md or "").strip()
+        words = re.findall(r"\b\w+\b", content_strip)
+        word_count = len(words)
+        concerns: List[str] = []
+
+        # 1. Check for empty or trivial length
+        if word_count < 5:
+            concerns.append("Notes content is empty or trivially brief (< 5 words).")
+            return {
+                "session_id": session_id,
+                "hourly_slot_id": hourly_slot_id,
+                "note_id": note_id,
+                "revision_id": revision_id,
+                "evaluation_status": "REJECTED",
+                "subject_relevance": "LOW",
+                "meaningful_content": False,
+                "progress_observed": False,
+                "summary": "Study notes are empty or contain insufficient content for evaluation.",
+                "concerns": concerns,
+                "confidence": "HIGH",
+            }
+
+        # 2. Check for repetitive spam or gibberish
+        if words:
+            word_lower = [w.lower() for w in words]
+            most_common_word, max_count = None, 0
+            from collections import Counter
+            counts = Counter(word_lower)
+            most_common_word, max_count = counts.most_common(1)[0]
+            if max_count / word_count > 0.6 and word_count >= 10:
+                concerns.append(f"Excessive repetition of token '{most_common_word}' detected (>60% of document).")
+                return {
+                    "session_id": session_id,
+                    "hourly_slot_id": hourly_slot_id,
+                    "note_id": note_id,
+                    "revision_id": revision_id,
+                    "evaluation_status": "REJECTED",
+                    "subject_relevance": "LOW",
+                    "meaningful_content": False,
+                    "progress_observed": False,
+                    "summary": "Notes contain repetitive filler or low lexical diversity.",
+                    "concerns": concerns,
+                    "confidence": "HIGH",
+                }
+
+        # 3. Subject and Task Relevance
+        subject_str = f"{subject} {title} {task_code or ''}".lower()
+        subject_tokens = set(re.findall(r"\b[a-zA-Z]{3,}\b", subject_str))
+        # Filter out common stop words
+        stop_words = {"the", "and", "for", "with", "study", "session", "notes", "untitled", "general"}
+        subject_keywords = subject_tokens - stop_words
+
+        matched_keywords = []
+        if subject_keywords:
+            content_lower = content_strip.lower()
+            for kw in subject_keywords:
+                if kw in content_lower:
+                    matched_keywords.append(kw)
+
+        if len(matched_keywords) >= 2 or (len(subject_keywords) == 1 and len(matched_keywords) == 1):
+            subject_relevance = "HIGH"
+        elif len(matched_keywords) == 1 or len(subject_keywords) == 0:
+            subject_relevance = "MEDIUM"
+        else:
+            # If word count is high with structured notes, keep MEDIUM; else LOW
+            subject_relevance = "MEDIUM" if word_count >= 30 else "LOW"
+            if subject_relevance == "LOW":
+                concerns.append(f"Subject relevance is low: notes do not reference key terms from subject '{subject}'.")
+
+        # 4. Meaningful Content Indicators
+        # Structure markers: Markdown headings, bullet points, numbered items, code blocks
+        has_headings = bool(re.search(r"^#{1,6}\s+\S+", content_strip, re.MULTILINE))
+        has_bullets = bool(re.search(r"^\s*[-*+]\s+\S+", content_strip, re.MULTILINE))
+        has_numbers = bool(re.search(r"^\s*\d+\.\s+\S+", content_strip, re.MULTILINE))
+        has_code_blocks = "```" in content_strip or bool(re.search(r"def |function |class |SELECT |import ", content_strip))
+
+        meaningful_content = (word_count >= 8) and (has_headings or has_bullets or has_numbers or has_code_blocks or word_count >= 30)
+
+        # 5. Progress observed across slots
+        progress_observed = True
+        if previous_slot_content:
+            prev_strip = previous_slot_content.strip()
+            if prev_strip:
+                if prev_strip == content_strip:
+                    progress_observed = False
+                    concerns.append("Note content is identical to the previous hourly slot with zero incremental progression.")
+                else:
+                    # Check new words introduced
+                    prev_words = set(re.findall(r"\b\w+\b", prev_strip.lower()))
+                    curr_words = set(re.findall(r"\b\w+\b", content_strip.lower()))
+                    new_words = curr_words - prev_words
+                    if len(new_words) < 3 and len(content_strip) <= len(prev_strip):
+                        progress_observed = False
+                        concerns.append("Minimal incremental notes added compared to the previous hourly slot.")
+                    else:
+                        progress_observed = True
+
+        # 6. Evaluation Status & Confidence
+        if not meaningful_content:
+            evaluation_status = "NEEDS_REVIEW" if word_count >= 10 else "REJECTED"
+            confidence = "MEDIUM"
+            summary = f"Study notes contain basic notes ({word_count} words) but lack sufficient academic structure."
+        elif subject_relevance == "LOW":
+            evaluation_status = "NEEDS_REVIEW"
+            confidence = "MEDIUM"
+            summary = f"Study notes are structured ({word_count} words) but alignment with subject '{subject}' is low."
+        elif not progress_observed:
+            evaluation_status = "NEEDS_REVIEW"
+            confidence = "HIGH"
+            summary = f"Study notes present ({word_count} words) but duplicate or show minimal progression from previous slot."
+        else:
+            evaluation_status = "ACCEPTED"
+            confidence = "HIGH"
+            features = []
+            if has_code_blocks:
+                features.append("code blocks/syntax")
+            if has_headings:
+                features.append("structured headings")
+            if has_bullets or has_numbers:
+                features.append("itemized points")
+            feat_desc = f" including {', '.join(features)}" if features else ""
+            summary = f"Valid study notes ({word_count} words) aligned with '{subject}'{feat_desc}."
+
+        return {
+            "session_id": str(session_id),
+            "hourly_slot_id": str(hourly_slot_id),
+            "note_id": str(note_id),
+            "revision_id": str(revision_id),
+            "evaluation_status": evaluation_status,
+            "subject_relevance": subject_relevance,
+            "meaningful_content": bool(meaningful_content),
+            "progress_observed": bool(progress_observed),
+            "summary": summary,
+            "concerns": concerns,
+            "confidence": confidence,
         }

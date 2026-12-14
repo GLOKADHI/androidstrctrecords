@@ -34,6 +34,8 @@ class IOSMediaHealthClassification(str, Enum):
     IOS_SHARING_ACTIVE_AND_RECEIVING = "IOS_SHARING_ACTIVE_AND_RECEIVING"
     IOS_SHARING_ACTIVE_BUT_NOT_TRANSMITTING = "IOS_SHARING_ACTIVE_BUT_NOT_TRANSMITTING"
     IOS_TRANSMITTING_BUT_WINDOWS_NOT_RECEIVING = "IOS_TRANSMITTING_BUT_WINDOWS_NOT_RECEIVING"
+    WINDOWS_RECEIVING_BUT_NOT_DECODING = "WINDOWS_RECEIVING_BUT_NOT_DECODING"
+    WINDOWS_RENDERING_STALLED = "WINDOWS_RENDERING_STALLED"
     WINDOWS_DECODER_STALLED = "WINDOWS_DECODER_STALLED"
     WINDOWS_PROCESSING_STALLED = "WINDOWS_PROCESSING_STALLED"
     IOS_SHARING_STOPPED_BY_USER = "IOS_SHARING_STOPPED_BY_USER"
@@ -201,6 +203,10 @@ class IOSMediaHealthManager:
             SOURCE_FRONT_CAMERA: WindowsReceiverSnapshot(SOURCE_FRONT_CAMERA),
             SOURCE_SCREEN_SHARE: WindowsReceiverSnapshot(SOURCE_SCREEN_SHARE),
         }
+        self._transport = {}
+        self._rendered = {}
+        self._control = {}
+        self._episodes = {}
         self._explicit_stops: Dict[str, Dict[str, Any]] = {}
         self._control_channel_connected: bool = False
         self._last_control_channel_activity: Optional[float] = None
@@ -212,6 +218,65 @@ class IOSMediaHealthManager:
             self._active_session_id = session_id
             if device_id:
                 self._device_id = device_id
+
+    def record_control(self, identity, payload, channel):
+        """Called only after gateway authentication; never store bearer credentials."""
+        now = time.time()
+        seq = int(payload.get('heartbeat_seq', 0))
+        if seq < 1:
+            raise ValueError('Positive heartbeat sequence required')
+        device = identity['camera_id']
+        generation = int(payload.get('connection_generation', 0))
+        with self._lock:
+            old = self._control
+            if old and old.get('device_id') != device:
+                self._heartbeats.clear()
+                self._prev_heartbeats.clear()
+                self._explicit_stops.clear()
+                self._transport.clear()
+                self._rendered.clear()
+                self._episodes.clear()
+                self._receiver_stats = {src: WindowsReceiverSnapshot(src) for src in ALL_SOURCES}
+            if old.get('device_id') == device:
+                if generation < old.get('generation', 0) or (
+                        generation == old.get('generation', 0) and seq <= old.get('sequence', -1)):
+                    raise ValueError('Stale control heartbeat')
+            self._control = dict(device_id=device, session_id=identity['session_id'],
+                generation=generation, sequence=seq, received_at=now, channel=channel,
+                client_timestamp=payload.get('timestamp'),
+                rtt_ms=payload.get('heartbeat_rtt_ms'),
+                last_client_ack_sequence=payload.get('last_ack_sequence'))
+            return dict(type='IOS_MEDIA_HEARTBEAT_ACK', success=True,
+                        heartbeat_seq=seq, timestamp=now, device_id=device,
+                        session_id=identity['session_id'], status='ACKNOWLEDGED')
+
+    def control_status(self):
+        with self._lock:
+            c = dict(self._control)
+        age = time.time() - c['received_at'] if c else None
+        c.update(state='UNKNOWN' if age is None else 'CONNECTED' if age < 15 else
+                 'SUSPECT' if age < 30 else 'DISCONNECTED', age_seconds=age,
+                 consecutive_missed_heartbeats=int(age // 5) if age is not None else None)
+        return c
+
+    def record_transport(self, source_id, values):
+        with self._lock:
+            previous = self._transport.get(source_id, {})
+            stamp = previous.get('last_packet_at')
+            if values.get('packetsReceived', 0) > previous.get('packetsReceived', 0):
+                stamp = time.time()
+            self._transport[source_id] = dict(values, last_packet_at=stamp)
+
+    def record_rendered(self, source_id, frame_timestamp):
+        if source_id not in ALL_SOURCES:
+            return
+        with self._lock:
+            prev_count = int(self._rendered.get(source_id, {}).get("rendered_frames_count", 0))
+            self._rendered[source_id] = dict(
+                timestamp=time.time(),
+                frame_timestamp=frame_timestamp,
+                rendered_frames_count=prev_count + 1,
+            )
 
     def record_heartbeat(
         self,
@@ -232,6 +297,12 @@ class IOSMediaHealthManager:
             self._control_channel_connected = True
             self._last_control_channel_activity = rx_time
 
+            previous = self._heartbeats.get(source_id)
+            generation = int(data.get("connection_generation", 1))
+            sequence = int(data.get("heartbeat_seq", data.get("heartbeat_sequence_number", 0)))
+            if previous and sequence > 0 and previous.heartbeat_seq > 0 and (generation < previous.connection_generation or
+                    (generation == previous.connection_generation and sequence <= previous.heartbeat_seq)):
+                return self.classify_source(source_id, now_epoch=rx_time)[0]
             # Archive previous heartbeat for delta calculations
             if source_id in self._heartbeats:
                 self._prev_heartbeats[source_id] = self._heartbeats[source_id]
@@ -251,8 +322,8 @@ class IOSMediaHealthManager:
                 video_track_muted=bool(data.get("video_track_muted", data.get("video_track_muted_state", False))),
                 captured_frames=int(data.get("captured_frames", data.get("actual_local_captured_frame_counter", 0))),
                 last_captured_timestamp=float(data.get("last_captured_timestamp", data.get("last_captured_frame_timestamp", 0.0))),
-                encoded_frames=int(data.get("encoded_frames", data.get("actual_encoded_frame_counter", 0))),
-                transmitted_frames=int(data.get("transmitted_frames", data.get("actual_transmitted_frame_counter", 0))),
+                encoded_frames=int(data.get("encoded_frames", data.get("actual_encoded_frame_counter", 0)) or 0),
+                transmitted_frames=int(data.get("transmitted_frames", data.get("actual_transmitted_frame_counter", 0)) or 0),
                 explicit_user_stop=data.get("explicit_user_stop", data.get("explicit_user_stop_event")),
                 capture_error=data.get("capture_error"),
                 channel=channel,
@@ -261,8 +332,9 @@ class IOSMediaHealthManager:
             self._heartbeats[source_id] = hb
 
             # If heartbeat reports explicit user stop, record it
-            if hb.explicit_user_stop:
-                self._explicit_stops[source_id] = copy.deepcopy(hb.explicit_user_stop)
+            if hb.explicit_user_stop and hb.explicit_user_stop.get('user_initiated') is True:
+                self._explicit_stops[source_id] = {key: hb.explicit_user_stop[key] for key in
+                    ('event_id', 'reason', 'timestamp', 'user_initiated') if key in hb.explicit_user_stop}
             elif not hb.user_sharing_enabled and data.get("stopped_by_user"):
                 self._explicit_stops[source_id] = {
                     "reason": "USER_STOPPED",
@@ -314,12 +386,15 @@ class IOSMediaHealthManager:
             source_id = SOURCE_FRONT_CAMERA
 
         with self._lock:
-            evt = dict(stop_event)
+            evt = {key: stop_event[key] for key in ('event_id', 'reason', 'timestamp', 'user_initiated')
+                   if key in stop_event}
             if "reason" not in evt:
                 evt["reason"] = "USER_STOPPED"
             if "timestamp" not in evt:
                 evt["timestamp"] = time.time()
-            evt["user_initiated"] = bool(evt.get("user_initiated", True))
+            evt["user_initiated"] = evt.get("user_initiated") is True
+            if not evt['user_initiated']:
+                return
             self._explicit_stops[source_id] = evt
 
             # Update existing heartbeat's sharing state if present
@@ -384,6 +459,8 @@ class IOSMediaHealthManager:
             hb = self._heartbeats.get(source_id)
             rx = self._receiver_stats.get(source_id) or WindowsReceiverSnapshot(source_id)
             explicit_stop = self._explicit_stops.get(source_id)
+            if hb is not None and now - hb.received_at > self.HEARTBEAT_TIMEOUT_SEC:
+                hb = None  # Stale capture/permission reports do not establish current intent.
 
             # 1. EXPLICIT STOP BY USER
             if explicit_stop is not None:
@@ -394,21 +471,12 @@ class IOSMediaHealthManager:
                         f"Sharing intentionally stopped by user ({reason})",
                     )
 
-            if hb is not None and hb.explicit_user_stop:
+            if hb is not None and hb.explicit_user_stop and hb.explicit_user_stop.get('user_initiated') is True:
                 stop_reason = hb.explicit_user_stop.get("reason", "USER_STOPPED")
                 return (
                     IOSMediaHealthClassification.IOS_SHARING_STOPPED_BY_USER,
                     f"Sharing intentionally stopped by user ({stop_reason})",
                 )
-
-            # If user explicitly disabled sharing in UI
-            if hb is not None and not hb.user_sharing_enabled and hb.heartbeat_seq > 0:
-                # If explicit stop event was received or state is inactive
-                if hb.capture_session_status in ("inactive", "stopped") or hb.video_track_ready_state in ("none", "ended"):
-                    return (
-                        IOSMediaHealthClassification.IOS_SHARING_STOPPED_BY_USER,
-                        "Sharing is disabled by user in iOS companion",
-                    )
 
             # 2. PERMISSION UNAVAILABLE
             if hb is not None and hb.permission_status in ("denied", "revoked"):
@@ -435,62 +503,31 @@ class IOSMediaHealthManager:
                         "iOS video track ended unexpectedly while sharing was enabled",
                     )
 
-            # 4. CONTROL CHANNEL DISCONNECTED / HEARTBEAT TIMED OUT
-            heartbeat_age = (now - hb.received_at) if hb else float("inf")
-            heartbeat_stale = heartbeat_age > self.HEARTBEAT_TIMEOUT_SEC
-
-            if heartbeat_stale:
-                # If Windows is still receiving active frames despite heartbeat timeout:
-                if rx.rx_fps > 0.0 or (rx.last_rx_epoch and (now - rx.last_rx_epoch) < self.FRAME_STALL_THRESHOLD_SEC):
-                    # Check decoder and processing on Windows
-                    if rx.decoded_fps == 0.0 and rx.rx_frames_count > 3:
-                        return (
-                            IOSMediaHealthClassification.WINDOWS_DECODER_STALLED,
-                            "Windows receiving RTP packets but video decoder output stalled",
-                        )
-                    if (rx.decoded_fps > 0.0 or rx.rx_fps > 0.0) and rx.processing_fps == 0.0 and rx.rx_frames_count > 3:
-                        return (
-                            IOSMediaHealthClassification.WINDOWS_PROCESSING_STALLED,
-                            "Windows receiving and decoding frames but inference processing stalled",
-                        )
-                    return (
-                        IOSMediaHealthClassification.IOS_SHARING_ACTIVE_AND_RECEIVING,
-                        f"Frames receiving ({rx.rx_fps:.1f} FPS), but control heartbeat is stale ({heartbeat_age:.1f}s)",
-                    )
-                else:
-                    # Both heartbeat and media frames are absent
-                    if hb is not None or self._control_channel_connected:
-                        return (
-                            IOSMediaHealthClassification.IOS_CONTROL_CHANNEL_DISCONNECTED,
-                            f"iOS control heartbeat lost ({heartbeat_age:.1f}s ago) and no media frames arriving",
-                        )
-                    return (
-                        IOSMediaHealthClassification.IOS_STATUS_UNKNOWN,
-                        "Awaiting initial iOS media heartbeat and video frames",
-                    )
-
-            # From here on, heartbeat is FRESH and user_sharing_enabled is True
-            # 5. WINDOWS DECODER STALLED
-            if rx.rx_fps > 0.0 and rx.decoded_fps == 0.0 and rx.rx_frames_count > 3:
-                return (
-                    IOSMediaHealthClassification.WINDOWS_DECODER_STALLED,
-                    f"Windows receiving RTP packets ({rx.rx_fps:.1f} FPS) but video decoder stalled",
-                )
-
-            # 6. WINDOWS PROCESSING STALLED
-            if (rx.decoded_fps > 0.0 or rx.rx_fps > 0.0) and rx.processing_fps == 0.0 and rx.rx_frames_count > 3:
-                return (
-                    IOSMediaHealthClassification.WINDOWS_PROCESSING_STALLED,
-                    f"Windows decoded frames ({rx.decoded_fps:.1f} FPS) but proctoring processing stalled",
-                )
-
-            # 7. ACTIVE AND RECEIVING
-            # If frames are actively received, decoded, and processed
-            if rx.rx_fps > 0.0 and (rx.decoded_fps > 0.0 or rx.decoded_frames_count > 0):
-                return (
-                    IOSMediaHealthClassification.IOS_SHARING_ACTIVE_AND_RECEIVING,
-                    f"Active: Rx {rx.rx_fps:.1f} FPS, Dec {rx.decoded_fps:.1f} FPS, Proc {rx.processing_fps:.1f} FPS",
-                )
+            # Rate snapshots expire independently; historical FPS is never liveness evidence.
+            fresh = lambda stamp: stamp is not None and 0 <= now - stamp < self.FRAME_STALL_THRESHOLD_SEC
+            receiving = fresh(rx.last_rx_epoch)
+            decoding = fresh(rx.last_decoded_epoch)
+            processing = fresh(rx.last_processed_epoch)
+            if not receiving and fresh(self._transport.get(source_id, {}).get('last_packet_at')):
+                return (IOSMediaHealthClassification.WINDOWS_RECEIVING_BUT_NOT_DECODING,
+                        'RTP packet count advances but no decoded video frames are available')
+            if receiving:
+                if not decoding and rx.rx_frames_count > 3:
+                    return (IOSMediaHealthClassification.WINDOWS_DECODER_STALLED,
+                            "Windows receiving media but decoder stalled; no current decoded output")
+                if decoding and not processing and rx.rx_frames_count > 3:
+                    return (IOSMediaHealthClassification.WINDOWS_PROCESSING_STALLED,
+                            "Windows decoded media but processing stalled")
+                rendered = self._rendered.get(source_id)
+                if rendered and now - rendered['timestamp'] > self.FRAME_STALL_THRESHOLD_SEC:
+                    return (IOSMediaHealthClassification.WINDOWS_RENDERING_STALLED,
+                            "Decoded frames are current but the active preview has not rendered")
+                return (IOSMediaHealthClassification.IOS_SHARING_ACTIVE_AND_RECEIVING,
+                        f"Active, receiving current frames: {rx.rx_fps:.1f} FPS")
+            heartbeat_age = now - hb.received_at if hb else float('inf')
+            if heartbeat_age > self.HEARTBEAT_TIMEOUT_SEC:
+                return (IOSMediaHealthClassification.IOS_STATUS_UNKNOWN,
+                        "No current media or authenticated status; user intent is unknown")
 
             # 8. IOS SHARING ACTIVE BUT NOT TRANSMITTING
             # iOS user enabled sharing, but track is muted, captured frames = 0, or capture stalled
@@ -519,7 +556,7 @@ class IOSMediaHealthManager:
             if hb.user_sharing_enabled:
                 if hb.transmitted_frames > 0 or hb.captured_frames > 0:
                     prev_hb = self._prev_heartbeats.get(source_id)
-                    tx_advancing = (prev_hb and (hb.transmitted_frames > prev_hb.transmitted_frames or hb.captured_frames > prev_hb.captured_frames)) or (not prev_hb and hb.transmitted_frames > 0)
+                    tx_advancing = (prev_hb and (hb.transmitted_frames > prev_hb.transmitted_frames))
                     if tx_advancing and rx.rx_fps == 0.0:
                         return (
                             IOSMediaHealthClassification.IOS_TRANSMITTING_BUT_WINDOWS_NOT_RECEIVING,
@@ -545,6 +582,33 @@ class IOSMediaHealthManager:
             rx = self._receiver_stats.get(source_id) or WindowsReceiverSnapshot(source_id)
             explicit_stop = self._explicit_stops.get(source_id)
 
+            now = time.time()
+            receiving = classification == IOSMediaHealthClassification.IOS_SHARING_ACTIVE_AND_RECEIVING
+            episode = self._episodes.setdefault(source_id, dict(incident_count=0, outage=False, stable_since=None, recovery_start_count=0))
+            if receiving:
+                if episode['stable_since'] is None:
+                    episode['stable_since'] = now
+                    episode['recovery_start_count'] = rx.rx_frames_count
+                if episode['outage'] and (now - episode['stable_since'] < 3 or
+                        rx.rx_frames_count - episode['recovery_start_count'] < 3):
+                    classification = IOSMediaHealthClassification.IOS_STATUS_UNKNOWN
+                    reason = 'Receiving again; confirming three seconds of stable frames'
+                else:
+                    episode['outage'] = False
+            else:
+                episode['stable_since'] = None
+                if rx.rx_frames_count > 0 and not episode['outage']:
+                    episode['incident_count'] += 1
+                    episode['outage'] = True
+            rx_view = rx.to_dict()
+            for rate, stamp in (('rx_fps', rx.last_rx_epoch), ('decoded_fps', rx.last_decoded_epoch),
+                                ('processing_fps', rx.last_processed_epoch)):
+                if stamp is None or now - stamp > self.FRAME_STALL_THRESHOLD_SEC:
+                    rx_view[rate] = 0.0
+
+            rendered_info = dict(self._rendered.get(source_id, {}))
+            rendered_count = int(rendered_info.get("rendered_frames_count", 0))
+            rx_view["rendered_frames_count"] = rendered_count
             return {
                 "source_id": source_id,
                 "classification": classification.value,
@@ -560,7 +624,10 @@ class IOSMediaHealthManager:
                     if hb else None
                 ),
                 "heartbeat_channel": hb.channel if hb else None,
-                "receiver_stats": rx.to_dict(),
+                "receiver_stats": dict(rx_view, **self._transport.get(source_id, {})),
+                "rendering": rendered_info,
+                "rendered_frames": rendered_count,
+                "incident": dict(episode),
                 "explicit_stop": copy.deepcopy(explicit_stop),
                 "user_sharing_enabled": hb.user_sharing_enabled if hb else False,
                 "permission_status": hb.permission_status if hb else "unknown",
@@ -579,7 +646,7 @@ class IOSMediaHealthManager:
             # Overall summary classification
             if (
                 cam_cls == IOSMediaHealthClassification.IOS_SHARING_ACTIVE_AND_RECEIVING.value
-                or scr_cls == IOSMediaHealthClassification.IOS_SHARING_ACTIVE_AND_RECEIVING.value
+                and scr_cls == IOSMediaHealthClassification.IOS_SHARING_ACTIVE_AND_RECEIVING.value
             ):
                 summary_cls = IOSMediaHealthClassification.IOS_SHARING_ACTIVE_AND_RECEIVING.value
                 summary_label = "iOS Media: Active & Streaming"
@@ -616,6 +683,9 @@ class IOSMediaHealthManager:
             else:
                 summary_cls = cam_cls if cam_cls != IOSMediaHealthClassification.IOS_STATUS_UNKNOWN.value else scr_cls
                 summary_label = f"iOS Media: {summary_cls}"
+                if summary_cls == IOSMediaHealthClassification.IOS_SHARING_ACTIVE_AND_RECEIVING.value:
+                    summary_cls = IOSMediaHealthClassification.IOS_STATUS_UNKNOWN.value
+                    summary_label = 'iOS Media: Partial reception; check both sources'
 
             # Most recent heartbeat timestamp across sources
             cam_ts = cam_diag["last_heartbeat_timestamp"] or 0.0
@@ -634,7 +704,8 @@ class IOSMediaHealthManager:
                 "camera_label": cam_diag["classification_reason"],
                 "screen_classification": scr_cls,
                 "screen_label": scr_diag["classification_reason"],
-                "control_channel_connected": self._control_channel_connected,
+                "control_channel_connected": self.control_status()["state"] == "CONNECTED",
+                "control": self.control_status(),
                 "expandable_diagnostics": {
                     SOURCE_FRONT_CAMERA: cam_diag,
                     SOURCE_SCREEN_SHARE: scr_diag,

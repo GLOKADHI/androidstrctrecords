@@ -9,48 +9,48 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="application-name" content="StrictRoutines">
-<title>StrictRoutines &bull; Desktop Application</title>
+<meta name="application-name" content="StrictRecords">
+<title>StrictRecords · Home</title>
 <link rel="icon" type="image/x-icon" href="/favicon.ico">
 <link rel="shortcut icon" type="image/x-icon" href="/favicon.ico">
 <link rel="apple-touch-icon" href="/favicon.png">
 <style>
   :root {
     /* DARK MODE TOKENS (Google Stitch & StrictFocus Centralized Spec) */
-    --bg: #0A0D10;
-    --background: #0A0D10;
-    --surface: #101419;
-    --surface-raised: #161C24;
-    --surface-alt: #1F2633;
+    --bg: #090D0C;
+    --background: #090D0C;
+    --surface: #111917;
+    --surface-raised: #151F1B;
+    --surface-alt: #1A2620;
     --surface-hover: #262A30;
-    --border: #243042;
-    --border-subtle: #18222E;
-    --border-hover: #334155;
-    --border-focus: #00E599;
-    --primary: #00E599;
-    --primary-hover: #6DFFBA;
-    --primary-soft: rgba(0, 229, 153, 0.12);
-    --primary-glow: rgba(0, 229, 153, 0.32);
-    --accent: #00E599;
-    --accent-mint: #00E599;
+    --border: #26372F;
+    --border-subtle: #1A2620;
+    --border-hover: #3C5448;
+    --border-focus: #35D979;
+    --primary: #35D979;
+    --primary-hover: #19B85D;
+    --primary-soft: rgba(53, 217, 121, 0.12);
+    --primary-glow: rgba(53, 217, 121, 0.24);
+    --accent: #35D979;
+    --accent-mint: #35D979;
     --accent-cyan: #00D2FF;
     --accent-soft: rgba(0, 229, 153, 0.14);
-    --amber: #F59E0B;
-    --crimson: #E11D48;
+    --amber: #F2B84B;
+    --crimson: #F36A70;
     --cyan: #06B6D4;
     --gold: #F59E0B;
     --gold-soft: rgba(245, 158, 11, 0.14);
-    --warning: #F59E0B;
-    --danger: #EF4444;
-    --red: #EF4444;
-    --green: #00E599;
-    --green-soft: rgba(0, 229, 153, 0.14);
+    --warning: #F2B84B;
+    --danger: #F36A70;
+    --red: #F36A70;
+    --green: #38D987;
+    --green-soft: rgba(53, 217, 121, 0.14);
     --blue: #00D2FF;
     --blue-soft: rgba(0, 210, 255, 0.14);
-    --text: #F8FAFC;
-    --text-primary: #F8FAFC;
-    --text-secondary: #94A3B8;
-    --text-muted: #94A3B8;
+    --text: #F1F6F2;
+    --text-primary: #F1F6F2;
+    --text-secondary: #9AAEA2;
+    --text-muted: #82968A;
     --shadow-subtle: 0 1px 3px rgba(0, 0, 0, 0.55);
     --shadow-card: 0 4px 18px rgba(0, 0, 0, 0.65);
     --shadow-glow: 0 0 24px rgba(0, 229, 153, 0.28);
@@ -185,6 +185,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     align-items: center;
     gap: 10px;
     user-select: none;
+    flex: 0 0 auto;
+    white-space: nowrap;
   }
   .brand-icon {
     width: 26px;
@@ -202,12 +204,16 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     font-weight: 800;
     letter-spacing: 0.6px;
     color: var(--text);
+    white-space: nowrap;
+    flex: 0 0 auto;
   }
 
   .topbar-center-status {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex: 0 0 auto;
+    white-space: nowrap;
   }
   .status-pill {
     display: inline-flex;
@@ -220,6 +226,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     font-size: 0.72rem;
     font-weight: 600;
     color: var(--text-secondary);
+    flex: 0 0 auto;
+    white-space: nowrap;
   }
   .status-dot {
     width: 6px;
@@ -239,6 +247,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     display: flex;
     align-items: center;
     gap: 10px;
+    flex: 0 0 auto;
+    white-space: nowrap;
   }
   .theme-toggle-btn {
     background: transparent;
@@ -957,7 +967,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .restriction-browser-state { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 12px; padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); color: var(--text-secondary); font-size: 0.75rem; line-height: 1.4; overflow-wrap: anywhere; }
   .restriction-browser-state[data-state="connected"] { border-color: rgba(16,185,129,0.36); color: var(--green); }
   .restriction-browser-state[data-state="disconnected"] { border-color: rgba(245,158,11,0.38); color: var(--warning); }
-  .restriction-connect-link { display: inline-flex; margin: 2px 0 12px; color: var(--text-secondary); font-size: 0.78rem; text-decoration-color: rgba(148,163,184,0.45); text-underline-offset: 3px; }
+  .restriction-connect-link { display: inline-flex; margin: 2px 0 12px; padding:0; border:0; color: var(--text-secondary); background:transparent; font:inherit; font-size: 0.78rem; text-decoration:underline; text-decoration-color: rgba(148,163,184,0.45); text-underline-offset: 3px; cursor:pointer; }
   .restriction-connect-link:hover { color: var(--text); text-decoration-color: var(--green); }
   .restriction-target-heading { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; margin: 0 0 9px; color: var(--text-secondary); font: 650 0.7rem "Segoe UI", Tahoma, sans-serif; letter-spacing: 0.3px; text-transform: uppercase; }
   .restriction-target-count { color: var(--text-muted); font-weight: 500; text-transform: none; letter-spacing: 0; }
@@ -2061,6 +2071,154 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     .gym-routine-dialog { padding:17px; }
   }
   /* GYM_ROUTINE_END */
+
+  /* StrictRoutines three-section application shell */
+  body:not(.light-mode) { background:radial-gradient(900px 520px at 72% -12%,rgba(53,217,121,.07),transparent 65%),linear-gradient(150deg,var(--bg),#0A100D 55%,var(--bg)); }
+  .app-sidebar { width:240px; padding:16px 12px 12px; background:var(--surface); border-right-color:var(--border); }
+  .sidebar-main { display:flex; flex-direction:column; gap:20px; min-height:0; }
+  .sidebar-brand { display:flex; align-items:center; gap:10px; padding:5px 8px 13px; border-bottom:1px solid var(--border); }
+  .sidebar-brand img { width:36px; height:36px; object-fit:contain; flex:none; }
+  .sidebar-brand strong { display:block; color:var(--text); font-size:.92rem; letter-spacing:.01em; }
+  .sidebar-brand strong span { color:var(--primary); }
+  .sidebar-brand small { display:block; margin-top:3px; color:var(--text-muted); font-size:.58rem; letter-spacing:.12em; }
+  .primary-section-nav { display:grid; gap:5px; }
+  .primary-section-item { min-height:44px; width:100%; display:flex; align-items:center; gap:12px; padding:0 12px; border:1px solid transparent; border-radius:10px; color:#9AAEA2; background:transparent; font-family:inherit; font-size:.85rem; font-weight:600; text-align:left; transition:background-color 150ms ease,color 150ms ease,border-color 150ms ease; }
+  .primary-section-item:hover { color:var(--text); background:var(--surface-hover); }
+  .primary-section-item.is-active { color:var(--text); background:var(--primary-soft); border-color:var(--border-focus); box-shadow:inset 3px 0 0 var(--primary); }
+  .primary-section-icon { display:grid; place-items:center; width:21px; font-size:1.2rem; line-height:1; color:var(--primary); }
+  .sidebar-route-groups { display:block; overflow-y:auto; }
+  .secondary-route-group[hidden] { display:none!important; }
+  .secondary-route-heading { padding:0 12px 8px; color:var(--text-muted); font-size:.61rem; font-weight:800; letter-spacing:.13em; }
+  .secondary-route-item { display:flex; justify-content:space-between; align-items:center; gap:8px; width:100%; min-height:38px; margin:2px 0; padding:7px 12px; border:1px solid transparent; border-radius:8px; color:var(--text-secondary); background:transparent; font-family:inherit; font-size:.79rem; font-weight:500; text-align:left; cursor:pointer; transition:background-color 140ms ease,color 140ms ease,border-color 140ms ease; }
+  .secondary-route-item:hover { background:var(--surface-hover); color:var(--text); }
+  .secondary-route-item.is-active { color:var(--primary); background:var(--primary-soft); border-color:var(--border-focus); }
+  .route-lock { color:var(--text-muted); font-size:.62rem; }
+  .legacy-route-aliases { display:none!important; }
+  .sidebar-bottom { padding-top:12px; border-color:var(--border); }
+  .profile-chip { background:var(--surface-raised); border-color:var(--border); }
+  .profile-avatar { width:28px; height:28px; display:grid; place-items:center; border-radius:50%; background:#20352A; }
+  .profile-name { color:var(--text); font-size:.73rem; font-weight:700; }
+  .profile-role { color:var(--text-secondary); font-size:.64rem; }
+  .app-status-row { color:var(--text-muted); }
+  .app-main { background:radial-gradient(800px 420px at 72% 0%,rgba(53,217,121,.035),transparent 68%),var(--bg); }
+  .content-container { max-width:1480px; }
+  .tablet-sidebar-toggle { display:none; width:34px; height:32px; border:1px solid var(--border); border-radius:9px; color:var(--text-secondary); background:var(--surface); cursor:pointer; }
+  .tablet-sidebar-toggle:hover { color:var(--primary); border-color:var(--border-hover); }
+  .home-points-summary { display:grid; grid-template-columns:minmax(170px,1fr) minmax(270px,1.4fr) auto; align-items:center; gap:18px; margin:0 0 18px; padding:17px 19px; border:1px solid var(--border-focus); border-radius:14px; background:linear-gradient(115deg,var(--primary-soft),var(--surface) 46%); box-shadow:0 10px 28px rgba(0,0,0,.18); }
+  .home-points-eyebrow { display:flex; align-items:center; gap:10px; color:var(--text-secondary); font-size:.64rem; font-weight:800; letter-spacing:.12em; }
+  .home-points-eyebrow span { color:var(--primary); letter-spacing:.06em; }
+  .home-points-number { display:flex; align-items:baseline; gap:8px; margin-top:6px; }
+  .home-points-number strong { color:var(--text); font-size:2.1rem; line-height:1; letter-spacing:-.04em; }
+  .home-points-number span { color:var(--text-secondary); font-size:.8rem; }
+  .home-points-status { margin-top:5px; color:var(--text-secondary); font-size:.68rem; }
+  .home-points-metrics { display:grid; grid-template-columns:repeat(3,minmax(65px,1fr)); gap:9px; }
+  .home-points-metrics > div { min-width:0; padding:10px 12px; border:1px solid var(--border); border-radius:10px; background:var(--surface-raised); }
+  .home-points-metrics small { display:block; color:var(--text-secondary); font-size:.64rem; }
+  .home-points-metrics strong { display:block; margin-top:3px; color:var(--text); font-size:.92rem; }
+  .home-points-summary > .btn { white-space:nowrap; }
+  .home-activity-card { margin:0 0 18px; padding:16px 18px; }
+  .home-activity-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:10px; }
+  .home-activity-heading h2 { color:var(--text); font-size:.95rem; font-weight:800; }
+  .home-activity-heading p { margin-top:3px; color:var(--text-secondary); font-size:.7rem; }
+  .home-activity-list { display:grid; gap:6px; }
+  .home-activity-item { display:grid; grid-template-columns:30px minmax(0,1fr) auto; align-items:center; gap:10px; width:100%; padding:9px 10px; border:1px solid var(--border); border-radius:10px; background:var(--surface-raised); color:var(--text); text-align:left; cursor:pointer; }
+  .home-activity-item:hover,.home-activity-item:focus-visible { border-color:var(--border-focus); outline:none; }
+  .home-activity-icon { display:grid; place-items:center; width:28px; height:28px; border-radius:8px; background:var(--primary-soft); color:var(--primary); }
+  .home-activity-copy { min-width:0; }
+  .home-activity-copy strong,.home-activity-copy small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .home-activity-copy strong { font-size:.74rem; }
+  .home-activity-copy small,.home-activity-time { color:var(--text-secondary); font-size:.65rem; }
+  .home-activity-empty { padding:12px 4px; color:var(--text-secondary); font-size:.72rem; }
+  .header-device-status { display:flex; align-items:center; gap:6px; }
+  .header-device-status .status-pill { font-size:.66rem; padding:3px 8px; }
+  .global-search { position:relative; flex:1 1 300px; min-width:150px; max-width:330px; }
+  .global-search-field { display:flex; align-items:center; gap:8px; min-height:34px; padding:0 9px; border:1px solid var(--border); border-radius:10px; background:var(--surface-raised); color:var(--text-secondary); }
+  .global-search-field:focus-within { border-color:var(--primary); box-shadow:0 0 0 3px rgba(53,217,121,.1); }
+  .global-search-field > span { font-size:1.2rem; line-height:1; }
+  .global-search-field input { width:100%; min-width:0; padding:0; border:0; outline:0; color:var(--text); background:transparent; font-family:inherit; font-size:.76rem; font-weight:500; }
+  .global-search-field input::placeholder { color:var(--text-muted); }
+  .global-search-field kbd { flex:none; padding:2px 5px; border:1px solid var(--border-hover); border-radius:5px; color:var(--text-muted); font-family:inherit; font-size:.6rem; font-weight:500; }
+  .global-search-suggestions { position:absolute; z-index:180; top:calc(100% + 7px); left:0; right:0; max-height:min(360px,60vh); overflow:auto; padding:6px; border:1px solid var(--border); border-radius:12px; background:var(--surface); box-shadow:0 18px 45px #0009; }
+  .global-search-suggestions[hidden] { display:none!important; }
+  .global-search-option { display:block; width:100%; padding:10px 11px; border:0; border-radius:8px; color:var(--text); background:transparent; text-align:left; cursor:pointer; }
+  .global-search-option:hover,.global-search-option:focus-visible { background:var(--surface-hover); outline:none; }
+  .global-search-option strong { display:block; font-size:.77rem; }
+  .global-search-option small { display:block; margin-top:3px; color:var(--text-secondary); font-size:.67rem; }
+  .global-search-empty { padding:11px; color:var(--text-secondary); font-size:.72rem; line-height:1.5; }
+  .mobile-primary-nav,.mobile-route-nav { display:none; }
+  .mobile-route-item { flex:none; min-height:32px; padding:6px 11px; border:1px solid var(--border); border-radius:999px; color:var(--text-secondary); background:var(--surface); font-family:inherit; font-size:.71rem; font-weight:600; white-space:nowrap; }
+  .mobile-route-item.is-active { color:var(--primary); border-color:var(--border-focus); background:var(--primary-soft); }
+  .accessibility-status-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); gap:10px; margin:13px 0; }
+  .accessibility-status-cell { padding:12px; border:1px solid var(--border); border-radius:10px; background:var(--surface); }
+  .accessibility-status-cell small { display:block; color:var(--text-secondary); font-size:.67rem; }
+  .accessibility-status-cell strong { display:block; margin-top:5px; color:var(--text); font-size:.84rem; }
+  .accessibility-history-empty { padding:14px; border:1px dashed var(--border-hover); border-radius:10px; color:var(--text-secondary); font-size:.76rem; line-height:1.55; }
+  @media (min-width:641px) and (max-width:1100px) {
+    .app-sidebar { width:216px!important; padding:14px 9px!important; }
+    .tablet-sidebar-toggle { display:grid; place-items:center; flex:none; }
+    .app-sidebar { transition:width 160ms ease; }
+    .app-sidebar.is-collapsed { width:68px!important; padding:14px 7px!important; }
+    .app-sidebar.is-collapsed .sidebar-brand { justify-content:center; padding-inline:0; }
+    .app-sidebar.is-collapsed .sidebar-brand > div,.app-sidebar.is-collapsed .sidebar-route-groups,.app-sidebar.is-collapsed .profile-name,.app-sidebar.is-collapsed .profile-role,.app-sidebar.is-collapsed .app-status-row { display:none!important; }
+    .app-sidebar.is-collapsed .primary-section-item { justify-content:center; padding:0; }
+    .app-sidebar.is-collapsed .primary-section-item > span:not(.primary-section-icon) { display:none; }
+    .app-sidebar.is-collapsed .profile-chip { justify-content:center; padding:6px; }
+    .app-main { padding:18px 18px!important; }
+    .global-search { flex-basis:230px; }
+    .header-device-status { display:none; }
+    .home-points-summary { grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr); gap:12px; padding:14px; }
+    .home-points-summary > .btn { grid-column:1 / -1; justify-self:end; }
+    .home-points-main,.home-points-metrics { min-width:0; }
+    .home-points-metrics { grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+    .home-points-metrics > div { padding:8px; }
+  }
+  @media (max-width:860px) { .global-search { flex:0 1 230px; min-width:120px; } }
+  @media (max-width:640px) {
+    .tablet-sidebar-toggle { display:none!important; }
+    .app-sidebar { display:none!important; }
+    .app-shell { display:block; width:100%; height:calc(100dvh - 48px); }
+    .app-main { height:100%; padding:58px 12px calc(86px + env(safe-area-inset-bottom))!important; }
+    #headerStatusPills { width:100%!important; flex:1 1 100%; flex-wrap:wrap!important; max-width:100%; justify-content:flex-start; }
+    #headerStatusPills .status-pill { font-size:.64rem; padding:3px 8px; }
+    .mobile-route-nav { position:fixed; z-index:80; top:48px; left:0; right:0; display:flex; align-items:center; gap:7px; height:44px; padding:5px 12px; overflow-x:auto; overscroll-behavior-x:contain; border-bottom:1px solid var(--border); background:var(--bg); backdrop-filter:blur(14px); }
+    .mobile-primary-nav { position:fixed; z-index:120; left:0; right:0; bottom:0; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:5px 10px max(5px,env(safe-area-inset-bottom)); border-top:1px solid var(--border); background:var(--surface); backdrop-filter:blur(16px); }
+    .mobile-primary-item { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; min-height:48px; border:0; border-radius:10px; color:var(--text-muted); background:transparent; cursor:pointer; }
+    .mobile-primary-item > span { font-size:1.2rem; line-height:1; }
+    .mobile-primary-item small { font-family:inherit; font-size:.64rem; font-weight:600; }
+    .mobile-primary-item.is-active { color:var(--primary); background:var(--primary-soft); }
+    .pc-topbar { padding:0 8px; }
+    .brand-group { gap:5px; }
+    .global-search { flex:1 1 110px; min-width:76px; max-width:125px; }
+    .global-search-field { min-height:30px; padding:0 7px; gap:5px; }
+    .global-search-field input { font-size:.68rem; }
+    .global-search-field kbd { display:none; }
+    .pc-topbar { gap:5px; }
+    .brand-title { font-size:.76rem; }
+    .brand-icon { width:23px; }
+    .topbar-center-status { display:none!important; }
+    .topbar-right-controls { gap:4px; }
+    #strictbotOpenButton > span,#notifCenterBtn > span:not(#notifUnreadBadge),#themeToggleBtn > span:not(#themeBtnIcon) { display:none; }
+    #strictbotOpenButton,#notifCenterBtn,#themeToggleBtn { justify-content:center; width:30px; height:30px; padding:4px!important; }
+    .theme-toggle-btn { padding:4px 6px!important; }
+    .window-controls-group { margin-left:1px!important; padding-left:2px!important; }
+    .win-btn-exit { display:none; }
+    .win-btn { width:25px!important; }
+    .home-points-summary { grid-template-columns:1fr; gap:12px; padding:14px; }
+    .home-points-summary > .btn { justify-self:start; }
+    .home-points-number strong { font-size:1.8rem; }
+    .home-activity-heading { align-items:flex-start; flex-direction:column; }
+    .home-activity-item { grid-template-columns:30px minmax(0,1fr); }
+    .home-activity-time { grid-column:2; }
+  }
+  @media (max-width:390px) {
+    .global-search { flex:1 1 80px; min-width:65px; max-width:100px; }
+    .global-search-field > span { display:none; }
+    .brand-title { font-size:.69rem; }
+    .window-controls-group .win-btn-min,.window-controls-group .win-btn-max { display:none; }
+  }
+  @media(prefers-reduced-motion:reduce) {
+    .primary-section-item,.secondary-route-item,.mobile-primary-item,.mobile-route-item { transition:none; }
+  }
 </style>
 </head>
 <body>
@@ -2071,8 +2229,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div class="brand-icon" style="background:transparent; box-shadow:none;">
       <img src="/app_logo.png?v=windows-20261102" alt="StrictRecords" onerror="this.onerror=null;this.src='/favicon.ico'" style="display:block;width:28px;height:28px;object-fit:contain;flex-shrink:0;border-radius:7px;">
     </div>
-    <div class="brand-title">Strict<span style="color:var(--accent);">Routines</span></div>
+    <div class="brand-title">Strict<span style="color:var(--accent);">Records</span></div>
   </div>
+
+  <button type="button" class="tablet-sidebar-toggle" id="tabletSidebarToggle" onclick="toggleTabletSidebar()" aria-controls="mainSidebar" aria-expanded="true" aria-label="Collapse section menu" title="Collapse section menu">☰</button>
 
   <div class="topbar-center-status">
     <div class="status-pill">
@@ -2082,9 +2242,21 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div class="status-pill" id="clockPill">
       <span id="currentTimeDisplay">--:--:--</span>
     </div>
+    <div class="header-device-status" aria-label="Connected device and synchronization status">
+      <div class="status-pill" id="topbarAndroidStatus"><span class="status-dot" id="topbarAndroidDot" style="background:var(--text-muted);"></span><span id="topbarAndroidText">Android: Checking</span></div>
+      <div class="status-pill" id="topbarWindowsStatus"><span class="status-dot" id="topbarWindowsDot" style="background:var(--text-muted);"></span><span id="topbarWindowsText">Windows: Checking</span></div>
+      <div class="status-pill" id="topbarSyncStatus"><span class="status-dot" id="topbarSyncDot" style="background:var(--text-muted);"></span><span id="topbarSyncText">Sync: Checking</span></div>
+    </div>
     
   </div>
 
+  <form class="global-search" id="globalSearch" role="search" onsubmit="runGlobalSearch(event)" onmousedown="event.stopPropagation()">
+    <label class="global-search-field"><span aria-hidden="true">⌕</span>
+      <input id="globalSearchInput" type="search" autocomplete="off" placeholder="Search StrictRecords" aria-label="Search StrictRecords" oninput="renderGlobalSearchSuggestions(this.value)" onfocus="renderGlobalSearchSuggestions(this.value)" onkeydown="handleGlobalSearchKeydown(event)">
+      <kbd>Enter</kbd>
+    </label>
+    <div class="global-search-suggestions" id="globalSearchSuggestions" role="listbox" aria-label="Search suggestions" hidden></div>
+  </form>
   <div class="topbar-right-controls">
     <button class="theme-toggle-btn" onclick="openStrictBotChat()" id="strictbotOpenButton" aria-controls="strictbotChatPanel" aria-expanded="false" title="Open StrictBot conversation">
       <svg class="strictbot-toolbar-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -2141,6 +2313,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   </div>
 </header>
 
+<nav class="mobile-primary-nav" aria-label="Primary sections">
+  <button type="button" class="mobile-primary-item is-active" data-primary-section="home" aria-current="page" onclick="switchPrimarySection('home')"><span aria-hidden="true">⌂</span><small>Home</small></button>
+  <button type="button" class="mobile-primary-item" data-primary-section="focus" aria-current="false" onclick="switchPrimarySection('focus')"><span aria-hidden="true">◷</span><small>Focus Session</small></button>
+  <button type="button" class="mobile-primary-item" data-primary-section="settings" aria-current="false" onclick="switchPrimarySection('settings')"><span aria-hidden="true">⚙</span><small>Settings</small></button>
+</nav>
+
 <!-- WINDOWS NOTIFICATION CENTER DRAWER (Section 1C) -->
 <div id="notifCenterDrawer" class="notif-drawer" style="display:none;" role="region" aria-label="Notification center" aria-hidden="true">
   <div class="notif-drawer__header">
@@ -2185,162 +2363,73 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <!-- APPLICATION DESKTOP SHELL (Section 6) -->
 <div class="app-shell">
 
-  <!-- LEFT SIDEBAR (Section 7 & 8) -->
+  <!-- THREE-SECTION PRIMARY NAVIGATION -->
   <aside class="app-sidebar" id="mainSidebar">
-    <nav class="sidebar-nav-list">
-      <button class="nav-item active" id="nav-item-dashboard" title="Dashboard" onclick="navAppPage('dashboard')">
-        <span class="nav-item-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>
-          </svg>
-        </span>
-        <span>Dashboard</span>
-      </button>
-
-      <button class="nav-item" id="nav-item-cockpit" title="Cockpit" onclick="navAppPage('cockpit')">
-        <span class="nav-item-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
-          </svg>
-        </span>
-        <span>Cockpit</span>
-      </button>
-
-      <!-- Backward-compatible hidden aliases for consolidated sections -->
-      <span id="nav-item-tasks" style="display:none;" aria-hidden="true"></span>
-      <span id="nav-item-score" style="display:none;" aria-hidden="true"></span>
-      <span id="nav-item-privileges" style="display:none;" aria-hidden="true"></span>
-      <span id="nav-item-reports" style="display:none;" aria-hidden="true"></span>
-      <span id="privBadge" style="display:none;" aria-hidden="true">LOCK</span>
-
-      <button class="nav-item" id="nav-item-devices" title="Devices" onclick="navAppPage('devices')">
-        <span class="nav-item-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
-          </svg>
-        </span>
-        <span>Devices</span>
-      </button>
-
-      <button class="nav-item" id="nav-item-history" title="Points History" onclick="navAppPage('history')">
-        <span class="nav-item-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="4" width="20" height="16" rx="2"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>
-          </svg>
-        </span>
-        <span>Points History</span>
-      </button>
-
-      <button class="nav-item" id="nav-item-controls" title="Controls" onclick="navAppPage('controls')">
-        <span class="nav-item-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
-          </svg>
-        </span>
-        <span>Controls</span>
-      </button>
-
-      <button class="nav-item" id="nav-item-admin" title="Admin Console" onclick="navAppPage('admin')">
-        <span class="nav-item-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-          </svg>
-        </span>
-        <span>Admin Console</span>
-      </button>
-
-      <button class="nav-item" id="nav-item-focus" title="Focus Center" onclick="navAppPage('focus')" style="display:none;" aria-hidden="true">
-        <span class="nav-item-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
-          </svg>
-        </span>
-        <span>Focus Center</span>
-        <span class="nav-badge" id="focusNavBadge" style="background:rgba(139,92,246,0.15); color:#a855f7;">IDLE</span>
-      </button>
-
-      <button class="nav-item" id="nav-item-events" title="Official Events" onclick="navAppPage('events')">
-        <span class="nav-item-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/>
-            <line x1="16" y1="2" x2="16" y2="6"/>
-            <line x1="8" y1="2" x2="8" y2="6"/>
-            <line x1="3" y1="10" x2="21" y2="10"/>
-          </svg>
-        </span>
-        <span>Official Events</span>
-      </button>
-
-      <button class="nav-item" id="nav-item-strict-session" title="Strict Session" onclick="navAppPage('strict-session')">
-        <span class="nav-item-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-          </svg>
-        </span>
-        <span>Strict Session</span>
-        <span class="nav-badge" id="strictNavBadge" style="background:rgba(220,38,38,0.15); color:#ef4444;">IDLE</span>
-      </button>
-
-      <!-- RESTRICTIONS COMPACT SUMMARY (Links directly to Controls) -->
-      <div class="sidebar-restrictions-box" id="sidebarRestrictionsBox" style="margin: 8px 0 4px 0; padding: 6px 8px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: rgba(255,255,255,0.02); border-radius: 6px;">
-        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; padding: 0 2px;">
-          <span style="font-size: 0.65rem; font-weight: 800; letter-spacing: 1px; color: var(--text-muted); text-transform: uppercase;">PC ACCESS</span>
-          <span id="sidebarRestrictionsBadge" class="nav-badge" style="font-size: 0.60rem; padding: 1px 5px; color: #94a3b8; border-color: rgba(148,163,184,0.4); background: rgba(148,163,184,0.1);">CHECKING</span>
-        </div>
-        <div style="display: flex; gap: 6px; align-items: center;">
-          <button type="button" onclick="navAppPage('controls')" id="sidebarYtChip" style="flex: 1; display: flex; align-items: center; justify-content: center; gap: 4px; padding: 4px 6px; font-size: 0.68rem; font-weight: 700; background: rgba(148,163,184,0.12); color: #94a3b8; border: 1px solid rgba(148,163,184,0.3); border-radius: 4px; cursor: pointer;" title="Checking Windows YouTube policy · Click for Controls">
-            <span>▶</span> <span id="sidebarYtChipLabel">YT: CHECKING</span>
-          </button>
-          <button type="button" onclick="navAppPage('controls')" id="sidebarIgChip" style="flex: 1; display: flex; align-items: center; justify-content: center; gap: 4px; padding: 4px 6px; font-size: 0.68rem; font-weight: 700; background: rgba(148,163,184,0.12); color: #94a3b8; border: 1px solid rgba(148,163,184,0.3); border-radius: 4px; cursor: pointer;" title="Checking Windows Instagram policy · Click for Controls">
-            <span>◎</span> <span id="sidebarIgChipLabel">IG: CHECKING</span>
-          </button>
-        </div>
-        <div id="sidebarRestrictionsFreshness" role="status" style="font-size:0.62rem;line-height:1.4;color:var(--text-muted);margin-top:5px;">Checking Windows access…</div>
-        <!-- Hidden fallbacks so legacy JS references never fail -->
-        <div style="display:none;" aria-hidden="true">
-          <label id="sidebarYtToggleLabel"><input type="checkbox" id="sidebarYtSwitch" checked></label>
-          <span id="sidebarYtRestrLabel">ON</span>
-          <span id="sidebarYtAccessBadge">BLOCKED</span>
-          <span id="sidebarYtStatusLabel">Applied</span>
-          <button id="sidebarYtRetryBtn"></button>
-          <div id="sidebarYtAndroidSyncLabel"></div>
-          <div id="sidebarYtReasonLabel"></div>
-          <label id="sidebarIgToggleLabel"><input type="checkbox" id="sidebarIgSwitch" checked></label>
-          <span id="sidebarIgRestrLabel">ON</span>
-          <span id="sidebarIgAccessBadge">BLOCKED</span>
-          <span id="sidebarIgStatusLabel">Applied</span>
-          <button id="sidebarIgRetryBtn"></button>
-          <div id="sidebarIgAndroidSyncLabel"></div>
-          <div id="sidebarIgReasonLabel"></div>
-        </div>
+    <div class="sidebar-main">
+      <div class="sidebar-brand">
+        <img src="/app_logo.png?v=windows-20261210" alt="" onerror="this.onerror=null;this.src='/favicon.ico'">
+        <div><strong>Strict<span>Routines</span></strong><small>PRODUCTIVITY WORKSPACE</small></div>
       </div>
-
-      <button class="nav-item" id="nav-item-settings" title="Settings" onclick="navAppPage('settings')">
-        <span class="nav-item-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-          </svg>
-        </span>
-        <span>Settings</span>
-      </button>
-    </nav>
-
-    <div class="sidebar-bottom">
-      <div class="profile-chip">
-        <span style="font-size:1rem;" id="userAvatarIcon">👤</span>
-        <div>
-          <div style="font-weight:700; color:var(--text); line-height:1.2;" id="profileChipName">LOK ADHITHYA G</div>
-          <div style="font-size:0.68rem; color:var(--text-muted);" id="profileChipRole">Primary Administrator</div>
-        </div>
+      <nav class="primary-section-nav" aria-label="Primary sections">
+        <button type="button" class="primary-section-item is-active" data-primary-section="home" aria-current="page" onclick="switchPrimarySection('home')"><span class="primary-section-icon" aria-hidden="true">⌂</span><span>Home</span></button>
+        <button type="button" class="primary-section-item" data-primary-section="focus" aria-current="false" onclick="switchPrimarySection('focus')"><span class="primary-section-icon" aria-hidden="true">◷</span><span>Focus Session</span></button>
+        <button type="button" class="primary-section-item" data-primary-section="settings" aria-current="false" onclick="switchPrimarySection('settings')"><span class="primary-section-icon" aria-hidden="true">⚙</span><span>Settings</span></button>
+      </nav>
+      <div class="sidebar-route-groups" id="sidebarRouteGroups">
+        <section class="secondary-route-group" data-section="home" aria-label="Home pages">
+          <div class="secondary-route-heading">HOME</div>
+          <button type="button" class="secondary-route-item" data-route-id="dashboard" onclick="navAppPage('dashboard')"><span>Overview</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="tasks" onclick="navAppPage('tasks')"><span>Tasks &amp; routines</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="score" onclick="navAppPage('score')"><span>Daily score</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="privileges" onclick="navAppPage('privileges')"><span>Rewards &amp; privileges</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="history" onclick="navAppPage('history')"><span>Points history</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="reports" onclick="navAppPage('reports')"><span>Statistics &amp; reports</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="health" onclick="navAppPage('health')"><span>Diet &amp; health</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="events" onclick="navAppPage('events')"><span>Official events</span></button>
+        </section>
+        <section class="secondary-route-group" data-section="focus" aria-label="Focus session pages" hidden>
+          <div class="secondary-route-heading">FOCUS SESSION</div>
+          <button type="button" class="secondary-route-item" data-route-id="focus" onclick="navAppPage('focus')"><span>Session overview</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="strict-session" onclick="navAppPage('strict-session')"><span>Strict Session readiness</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="family" onclick="navAppPage('family')"><span>Family Mode</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="controls" onclick="navAppPage('controls')"><span>App &amp; website controls</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="focus-history" onclick="openFocusSessionHistory()"><span>Session history</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="notepad" onclick="openStrictSessionNotes()"><span>Session notes</span></button>
+        </section>
+        <section class="secondary-route-group" data-section="settings" aria-label="Settings pages" hidden>
+          <div class="secondary-route-heading">SETTINGS</div>
+          <button type="button" class="secondary-route-item" data-route-id="settings" onclick="navAppPage('settings')"><span>Preferences &amp; routines</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="devices" onclick="navAppPage('devices')"><span>Connected devices</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="accessibility" onclick="openAccessibilityMonitoring()"><span>Accessibility monitoring</span></button>
+          <button type="button" class="secondary-route-item" data-route-id="admin" onclick="navAppPage('admin')"><span>Admin console</span><span class="route-lock">Protected</span></button>
+        </section>
       </div>
-      <div class="app-status-row">
-        <span class="status-dot"></span>
-        <span>v2.5.0 &bull; StrictRoutines</span>
+      <div class="legacy-route-aliases" aria-hidden="true" hidden>
+        <span id="nav-item-dashboard" class="nav-item"></span><span id="nav-item-cockpit" class="nav-item"></span>
+        <span id="nav-item-devices" class="nav-item"></span><span id="nav-item-history" class="nav-item"></span>
+        <span id="nav-item-controls" class="nav-item"></span><span id="nav-item-admin" class="nav-item"></span>
+        <span id="nav-item-focus" class="nav-item"></span><span id="nav-item-health" class="nav-item"></span>
+        <span id="nav-item-events" class="nav-item"></span><span id="nav-item-strict-session" class="nav-item"></span>
+        <span id="nav-item-settings" class="nav-item"></span><span id="nav-item-tasks" class="nav-item"></span>
+        <span id="nav-item-score" class="nav-item"></span><span id="nav-item-privileges" class="nav-item"></span>
+        <span id="nav-item-reports" class="nav-item"></span><span id="privBadge">LOCK</span>
+        <label id="sidebarYtToggleLabel"><input type="checkbox" id="sidebarYtSwitch"></label><span id="sidebarYtRestrLabel"></span>
+        <span id="sidebarYtAccessBadge"></span><span id="sidebarYtStatusLabel"></span><button id="sidebarYtRetryBtn"></button>
+        <div id="sidebarYtAndroidSyncLabel"></div><div id="sidebarYtReasonLabel"></div>
+        <label id="sidebarIgToggleLabel"><input type="checkbox" id="sidebarIgSwitch"></label><span id="sidebarIgRestrLabel"></span>
+        <span id="sidebarIgAccessBadge"></span><span id="sidebarIgStatusLabel"></span><button id="sidebarIgRetryBtn"></button>
+        <div id="sidebarIgAndroidSyncLabel"></div><div id="sidebarIgReasonLabel"></div>
       </div>
     </div>
+    <div class="sidebar-bottom">
+      <div class="profile-chip">
+        <span class="profile-avatar" id="userAvatarIcon">👤</span>
+        <div><div class="profile-name" id="profileChipName">LOK ADHITHYA G</div><div class="profile-role" id="profileChipRole">Primary Administrator</div></div>
+      </div>
+      <div class="app-status-row"><span class="status-dot"></span><span>StrictRoutines workspace</span></div>
+    </div>
   </aside>
-
+  <nav class="mobile-route-nav" id="mobileRouteNav" aria-label="Current section pages"></nav>
   <!-- MAIN VIEWPORT -->
   <main class="app-main">
     <div class="content-container">
@@ -2352,7 +2441,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:20px; flex-wrap:wrap; gap:12px;">
           <div>
             <h1 style="font-size:1.55rem; font-weight:800; color:var(--text); letter-spacing:-0.3px; margin-bottom:4px;" id="dashboardGreeting">Good morning, LOK ADHITHYA G</h1>
-            <div style="font-size:0.84rem; color:var(--text-secondary);" id="dynamicDateDisplay">--</div>
+            <div style="font-size:0.84rem; color:var(--text-secondary);" id="dynamicDateDisplay">Today’s routine at a glance</div>
           </div>
           <div style="display:flex; gap:8px; align-items:center;" id="headerStatusPills">
             <div class="status-pill" id="pillProfile">
@@ -2369,6 +2458,20 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             </div>
           </div>
         </div>
+
+        <section class="home-points-summary" data-state="unverified" aria-label="Authoritative points balance">
+          <div class="home-points-main">
+            <div class="home-points-eyebrow">POINTS BALANCE <span id="homePointsVerification">AWAITING VERIFICATION</span></div>
+            <div class="home-points-number"><strong id="homePointsBalance">Balance unavailable</strong><span id="homePointsUnit" hidden>points</span></div>
+            <div id="homePointsStatus" class="home-points-status">Waiting for verified ledger data.</div>
+          </div>
+          <div class="home-points-metrics" aria-live="polite">
+            <div><small>Earned</small><strong id="homePointsEarned">Unavailable</strong></div>
+            <div><small>Deducted</small><strong id="homePointsDeducted">Unavailable</strong></div>
+            <div><small>Pending</small><strong id="homePointsPending">Unavailable</strong></div>
+          </div>
+          <button type="button" class="btn btn-outline btn-sm" onclick="navAppPage('history')">Points history <span aria-hidden="true">→</span></button>
+        </section>
 
         <!-- COMPACT HOURLY SUBMISSION & AI REVIEW BANNER (Section 6, 18) -->
         <div id="hourlyDashboardBanner" style="display:none; background:linear-gradient(135deg, rgba(139,92,246,0.12), rgba(16,185,129,0.08)); border:1px solid rgba(139,92,246,0.35); border-radius:8px; padding:12px 16px; margin-bottom:18px; align-items:center; justify-content:space-between; gap:12px; box-shadow:0 4px 16px rgba(0,0,0,0.25);">
@@ -2394,6 +2497,31 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           </div>
         </div>
 
+        <!-- GLOBAL HEALTH & WEARABLES QUICK SUMMARY BANNER -->
+        <div id="dashboardHealthQuickSummaryBanner" style="background:var(--surface); border:1px solid var(--border); border-left:4px solid #10b981; border-radius:8px; padding:12px 16px; margin-bottom:18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+          <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+            <div style="background:rgba(16,185,129,0.15); border:1px solid #10b981; border-radius:8px; width:38px; height:38px; display:flex; align-items:center; justify-content:center; font-size:1.2rem; flex-shrink:0;">
+              ⌚
+            </div>
+            <div>
+              <div style="font-size:0.86rem; font-weight:800; color:var(--text); display:flex; align-items:center; gap:8px;">
+                <span>HEALTH &amp; WEARABLE EVIDENCE</span>
+                <span class="badge" id="quickHealthBadge" style="background:rgba(16,185,129,0.15); color:#10b981; font-size:0.65rem;">SYNCHRONIZED</span>
+              </div>
+              <div style="display:flex; gap:16px; font-size:0.78rem; color:var(--text-secondary); margin-top:3px; flex-wrap:wrap;">
+                <span>🌙 Sleep: <strong id="quickHealthSleep" style="color:#8b5cf6;">--</strong></span>
+                <span>❤️ Resting HR: <strong id="quickHealthRestingHr" style="color:#ef4444;">-- bpm</strong></span>
+                <span>👟 Steps: <strong id="quickHealthSteps" style="color:#0ea5e9;">-- steps</strong></span>
+                <span>🪙 Sweatcoin: <strong id="quickHealthSweatcoin" style="color:#10b981;">--</strong></span>
+                <span>🥗 Intake: <strong id="quickHealthIntake" style="color:#10b981;">-- kcal</strong></span>
+              </div>
+            </div>
+          </div>
+          <div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="navAppPage('health')" style="font-size:0.76rem; padding:5px 12px; font-weight:700;">View Diet &amp; Health &rarr;</button>
+          </div>
+        </div>
+
         <!-- DASHBOARD METRICS (Score, Restriction Status) -->
         <div class="metrics-tri-grid">
           
@@ -2401,7 +2529,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <div class="card" id="dashboardScoreCard">
             <div class="card-header">
               <span class="card-title">Today's Score</span>
-              <span class="badge" id="gradeBadge" style="background:var(--primary-soft); color:var(--primary); font-weight:700; font-size:0.70rem; padding:2px 8px; border-radius:var(--radius-pill); border:1px solid var(--primary);">GRADE F</span>
+              <span class="badge" id="gradeBadge" data-score-state="calculating" style="background:var(--surface-alt); color:var(--text-secondary); font-weight:700; font-size:0.70rem; padding:2px 8px; border-radius:var(--radius-pill); border:1px solid var(--border);">CALCULATING</span>
             </div>
             <div class="score-card-body">
               <div class="score-ring-wrap">
@@ -2410,16 +2538,16 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                   <circle class="score-ring-fill" id="scoreArc" cx="43" cy="43" r="35" fill="none" stroke-dasharray="219.9" stroke-dashoffset="219.9"/>
                 </svg>
                 <div class="score-center-val">
-                  <span id="scoreVal">0</span>
-                  <small>/ 100</small>
+                  <span id="scoreVal">—</span>
+                  <small id="scoreScale" hidden>/ 100</small>
                 </div>
               </div>
               <div class="score-breakdown-list">
-                <div class="breakdown-row"><span>Wake-up</span><span id="bdWakeup">+0</span></div>
-                <div class="breakdown-row"><span>Bath</span><span id="bdBath">+0</span></div>
-                <div class="breakdown-row"><span>Hourly</span><span id="bdHourly">+0</span></div>
-                <div class="breakdown-row"><span>Gym</span><span id="bdGym">+0</span></div>
-                <div class="breakdown-row"><span>Evidence</span><span id="bdEvidence">+0</span></div>
+                <div class="breakdown-row"><span>Wake-up</span><span id="bdWakeup">—</span></div>
+                <div class="breakdown-row"><span>Bath</span><span id="bdBath">—</span></div>
+                <div class="breakdown-row"><span>Hourly</span><span id="bdHourly">—</span></div>
+                <div class="breakdown-row"><span>Gym</span><span id="bdGym">—</span></div>
+                <div class="breakdown-row"><span>Evidence</span><span id="bdEvidence">—</span></div>
               </div>
             </div>
           </div>
@@ -2428,7 +2556,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <div class="card restriction-status-card" aria-labelledby="restrictionShieldHeading">
             <div class="card-header">
               <span class="card-title" id="restrictionShieldHeading">🛡 StrictBot Shield</span>
-              <span class="lock-badge" id="strictModeBadge" aria-label="Restriction status">● LOCKED</span>
+              <span class="restriction-unknown-badge" id="strictModeBadge" aria-label="Restriction status">● STATUS UNKNOWN</span>
             </div>
             <div class="restriction-overview" aria-label="Current score and unlock threshold">
               <div class="restriction-overview-tile">
@@ -2449,7 +2577,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <div id="browserExtensionStatus" class="restriction-browser-state" data-state="unknown" role="status" aria-live="polite">
               <span aria-hidden="true">◉</span><span>Browser connection status unavailable.</span>
             </div>
-            <a href="/connect" class="restriction-connect-link">Connect to StrictRoutines</a>
+            <button type="button" class="restriction-connect-link" onclick="navAppPage('controls')">Manage browser rules</button>
             <details class="restriction-target-disclosure" style="margin-top:8px;">
               <summary style="font-size:0.75rem; font-weight:700; color:var(--text-secondary); cursor:pointer; padding:4px 0; user-select:none;">
                 <span>Configured targets</span> <span class="restriction-target-count" id="restrictionTargetCount">Waiting for target status</span>
@@ -2500,15 +2628,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <div class="task-top">
               <div class="task-header-info">
                 <div class="task-title">⏰ Wake-up Challenge</div>
-                <div class="task-target">Target 07:00 AM (Cutoff 09:30)</div>
+                <div class="task-target" id="overviewWakeupTarget">Checking today’s wake-up window</div>
               </div>
-              <span class="task-status-badge pending" id="taskWakeupStatus">PENDING</span>
+              <span class="task-status-badge pending" id="taskWakeupStatus">CHECKING WINDOW</span>
             </div>
             <div class="task-body">
               <div class="task-reward-pill">★ +45 pts reward</div>
               <div class="task-info-line">3-step challenge (math, steps, camera face verification)</div>
             </div>
-            <button class="btn btn-outline btn-sm" id="overviewWakeupActionBtn" onclick="openWakeupModal()">Upload Proof</button>
+            <button class="btn btn-outline btn-sm" id="overviewWakeupActionBtn" type="button" disabled onclick="openWakeupModal()">Checking window…</button>
           </div>
 
           <div class="task-card" id="overviewHourlyCard">
@@ -2629,6 +2757,111 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             </div>
           </div>
 
+          <!-- GLOBAL LOCATION & VERIFIED PLACES CARD (Overview / Home — Shared across APK, Windows EXE & Web) -->
+          <div class="card" id="overviewGlobalPlacesCard" style="border-color:rgba(16,185,129,0.34);">
+            <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <div>
+                <span class="card-title">📍 Location Management &amp; Interactive Geofence Map</span>
+                <div style="font-size:0.72rem; color:var(--text-muted); margin-top:2px;">
+                  Shared registry &amp; Gemma location evidence across Android APK, Windows EXE &amp; Web
+                </div>
+              </div>
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                <span class="badge" id="overviewLiveGpsStatusChip" style="background:rgba(245,158,11,0.16); color:#f59e0b;">GPS READY</span>
+                <span class="badge" id="overviewPlacesCountBadge" style="background:rgba(16,185,129,0.16); color:#10b981;">0 Places</span>
+                <button type="button" class="btn btn-outline btn-sm" onclick="loadGlobalVerifiedPlaces()" style="padding:3px 8px; font-size:0.70rem;">↻ Sync</button>
+                <button type="button" class="btn btn-primary btn-sm" onclick="toggleWebPlaceEditor()" style="padding:3px 9px; font-size:0.70rem;">+ Register / Edit Place</button>
+              </div>
+            </div>
+
+            <div id="overviewPlacesSummaryLine" style="font-size:0.76rem; color:var(--text-secondary); margin-bottom:8px;">
+              Loading global verified places…
+            </div>
+
+            <!-- Map Toolbar -->
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+              <div style="display:flex; gap:4px; align-items:center;">
+                <button type="button" class="btn btn-outline btn-sm" id="webMapLayerDark" onclick="setWebPlacesMapLayer('dark')" style="padding:2px 8px; font-size:0.68rem; border-color:#10b981; color:#10b981;">Dark</button>
+                <button type="button" class="btn btn-outline btn-sm" id="webMapLayerStreet" onclick="setWebPlacesMapLayer('street')" style="padding:2px 8px; font-size:0.68rem;">Street</button>
+                <button type="button" class="btn btn-outline btn-sm" id="webMapLayerSatellite" onclick="setWebPlacesMapLayer('satellite')" style="padding:2px 8px; font-size:0.68rem;">Satellite</button>
+              </div>
+              <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+                <button type="button" class="btn btn-outline btn-sm" onclick="acquireWebBrowserGps(false)" style="padding:2px 8px; font-size:0.68rem; color:#38bdf8; border-color:rgba(56,189,248,0.45);">📍 My GPS</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="searchWebPlacesThisArea()" style="padding:2px 8px; font-size:0.68rem; color:#f59e0b; border-color:rgba(245,158,11,0.45);">🔎 Search This Area</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="fitAllWebPlaceMarkers()" style="padding:2px 8px; font-size:0.68rem; color:#10b981; border-color:rgba(16,185,129,0.45);">🗺 Fit All Markers</button>
+              </div>
+            </div>
+
+            <!-- Interactive Map Canvas -->
+            <div id="overviewPlacesMapContainer" style="height:285px; width:100%; border-radius:10px; border:1px solid rgba(16,185,129,0.35); background:#06150f; position:relative; overflow:hidden; margin-bottom:8px;">
+              <div id="overviewPlacesMapFallback" style="padding:16px; font-size:0.75rem; color:#a7f3d0;">Initializing interactive geofence map…</div>
+            </div>
+
+            <div id="overviewMapTelemetryBar" style="font-size:0.73rem; color:#a7f3d0; background:rgba(6,24,17,0.75); border:1px solid rgba(16,185,129,0.22); border-radius:7px; padding:6px 10px; margin-bottom:8px;">
+              Distance: -- · Current GPS Accuracy: -- · Click any marker or use My GPS to measure geofence distance.
+            </div>
+
+            <!-- Place Registration & Search Drawer -->
+            <div id="overviewPlaceEditor" style="display:none; background:rgba(6,22,16,0.82); border:1px solid rgba(16,185,129,0.32); border-radius:9px; padding:11px; margin-bottom:10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+                <div id="webPlaceEditorHeading" style="font-size:0.80rem; font-weight:700; color:#10b981;">Register Location (Confirm Map Pin Required)</div>
+                <button type="button" class="btn btn-outline btn-sm" onclick="prefillSuggestedSathyabamaSearch()" style="padding:2px 8px; font-size:0.67rem; color:#f59e0b; border-color:rgba(245,158,11,0.45);">Suggested: Search Sathyabama Campus</button>
+              </div>
+
+              <!-- Accessible Geocoding Search Bar -->
+              <div style="display:flex; gap:6px; align-items:center; margin-bottom:6px;">
+                <label for="webPlaceSearchInput" style="position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0);">Search place or campus name</label>
+                <input id="webPlaceSearchInput" type="search" placeholder="Search campus, office, gym or address (e.g. Sathyabama, Semmencheri)" style="flex:1; padding:7px 9px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text); font-size:0.76rem;">
+                <button type="button" id="webPlaceSearchBtn" class="btn btn-outline btn-sm" onclick="runWebPlaceGeocodingSearch()" style="padding:6px 10px; font-size:0.73rem; color:#f59e0b; border-color:rgba(245,158,11,0.5);">🔍 Search Map</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="acquireWebBrowserGps(true)" style="padding:6px 9px; font-size:0.72rem; color:#38bdf8; border-color:rgba(56,189,248,0.45);">📌 Pin = My GPS</button>
+              </div>
+
+              <div id="webPlaceSearchResults" style="display:none; flex-direction:column; gap:5px; max-height:175px; overflow-y:auto; margin-bottom:8px; padding:4px; border-radius:6px; background:rgba(3,12,9,0.75); border:1px solid var(--border);"></div>
+
+              <input type="hidden" id="webEditingPlaceId" value="">
+              <input type="hidden" id="webEditingPlaceVersion" value="">
+              <input type="hidden" id="webPlaceExternalId" value="">
+
+              <div style="display:grid; grid-template-columns:1.3fr 1fr; gap:6px; margin-bottom:6px;">
+                <input id="webPlaceName" aria-label="Confirmed place name" placeholder="Place name (e.g. Sathyabama Institute)" style="padding:6px 8px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text); font-size:0.76rem;">
+                <select id="webPlaceCategory" aria-label="Place category" style="padding:6px 8px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text); font-size:0.76rem;">
+                  <option value="HOME">Home</option>
+                  <option value="COLLEGE" selected>College</option>
+                  <option value="OFFICE">Office</option>
+                  <option value="GYM">Gym</option>
+                  <option value="TRAVEL">Travel</option>
+                  <option value="CUSTOM">Other</option>
+                </select>
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; margin-bottom:6px;">
+                <input id="webPlaceLat" aria-label="Latitude" type="number" step="any" placeholder="Latitude" onchange="onWebPlaceManualCoordInput()" style="padding:6px 8px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text); font-size:0.74rem;">
+                <input id="webPlaceLon" aria-label="Longitude" type="number" step="any" placeholder="Longitude" onchange="onWebPlaceManualCoordInput()" style="padding:6px 8px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text); font-size:0.74rem;">
+                <input id="webPlaceRadius" aria-label="Geofence radius metres" type="number" value="150" min="50" max="5000" placeholder="Radius (m)" onchange="onWebPlaceManualCoordInput()" style="padding:6px 8px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text); font-size:0.74rem;">
+              </div>
+              <div style="display:grid; grid-template-columns:1.3fr 1fr; gap:6px; margin-bottom:8px;">
+                <input id="webPlaceAddress" aria-label="Full formatted address" placeholder="Full formatted address" style="padding:6px 8px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text); font-size:0.74rem;">
+                <input id="webPlaceNotes" aria-label="Location notes" placeholder="Notes (gate, block, floor)" style="padding:6px 8px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text); font-size:0.74rem;">
+              </div>
+
+              <label style="display:flex; align-items:center; gap:7px; font-size:0.74rem; color:#d1fae5; margin-bottom:8px; cursor:pointer;">
+                <input type="checkbox" id="webPlaceConfirmPinCheckbox">
+                <span>I confirm that the map pin represents the exact physical location.</span>
+              </label>
+
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                <button type="button" class="btn btn-outline btn-sm" onclick="saveAdminDefaultGeofenceRadius()" style="font-size:0.69rem; color:#f59e0b;">⚙ Set Radius as Default</button>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="btn btn-outline btn-sm" onclick="resetWebPlaceEditor(); toggleWebPlaceEditor(false);" style="font-size:0.72rem;">Cancel</button>
+                  <button type="button" class="btn btn-primary btn-sm" onclick="submitWebPlaceForm()" style="font-size:0.72rem;">Confirm Pin &amp; Save Place</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="overviewGlobalPlacesList" style="display:flex; flex-direction:column; gap:6px; margin-bottom:8px;"></div>
+            <div id="overviewLocationEvidenceList" style="display:flex; flex-direction:column; gap:5px; margin-top:6px;"></div>
+            <div id="overviewPlaceAuditTail" style="font-size:0.70rem; color:var(--text-muted); margin-top:4px;"></div>
+          </div>
+
           <!-- DAILY STUDY SCHEDULE & TAUFA PRODUCTIVITY (Part 4) -->
           <div class="card" style="margin-top:16px;">
             <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
@@ -2706,6 +2939,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           </div>
 
         </div>
+
+        <section class="home-activity-card card" aria-labelledby="homeActivityTitle">
+          <div class="home-activity-heading">
+            <div><h2 id="homeActivityTitle">Recent activity</h2><p>Recent ledger, focus-session, and scheduled-event records.</p></div>
+            <button type="button" class="btn btn-outline btn-sm" onclick="navAppPage('history')">View all <span aria-hidden="true">→</span></button>
+          </div>
+          <div id="homeRecentActivity" class="home-activity-list" aria-live="polite"><div class="home-activity-empty">Loading recent records…</div></div>
+        </section>
 
       </section>
 
@@ -3042,6 +3283,66 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           </div>
         </div>
 
+        <!-- FIREBASE CLOUD ECOSYSTEM: ZERO-FRICTION PC <-> ANDROID SYNC -->
+        <div class="card" style="margin-bottom:16px;" id="firebaseEcosystemCard">
+          <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div>
+              <span class="card-title">Firebase Cloud Ecosystem</span>
+              <span id="fbProjectPill" style="margin-left:8px; font-size:0.70rem; padding:2px 8px; border-radius:999px; background:rgba(99,102,241,0.12); color:var(--primary); font-family:monospace;">strict-records-6d0ab</span>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <span class="badge" id="fbStatusBadge" style="background:rgba(245,158,11,0.15); color:var(--gold); border:1px solid rgba(245,158,11,0.35);">CHECKING...</span>
+              <button class="btn btn-outline btn-sm" id="fbSyncNowBtn" onclick="firebaseSyncNowPC()">Sync Cloud Now</button>
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap:14px; margin-top:6px;">
+            <!-- Cloud Auth & Account Link -->
+            <div style="background:var(--surface-alt); border:1px solid var(--border); border-radius:var(--radius-sm); padding:12px;">
+              <div style="font-size:0.70rem; font-weight:700; text-transform:uppercase; color:var(--text-muted); margin-bottom:6px;">1. Cloud Account Link (Same Account = Auto-Sync)</div>
+              <div id="fbSignedInInfo" style="display:none; margin-bottom:8px;">
+                <div style="font-size:0.84rem; font-weight:700; color:var(--green);" id="fbAccountLabel">Signed in</div>
+                <div style="font-size:0.74rem; color:var(--text-secondary); font-family:monospace;" id="fbWorkspaceLabel">Workspace: -</div>
+                <div style="font-size:0.72rem; color:var(--text-muted); margin-top:2px;" id="fbLastSyncLabel">Last sync: Not yet</div>
+                <div style="display:flex; gap:8px; margin-top:8px;">
+                  <button class="btn btn-outline btn-sm" onclick="firebaseSignOutPC()">Sign Out</button>
+                </div>
+              </div>
+              <div id="fbSignInForm">
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                  <button class="btn btn-primary btn-sm" id="fbGoogleSignInBtn" onclick="firebaseGoogleSignInPC()">Continue with Google (Firebase)</button>
+                  <div id="fbGoogleSetupBox" style="display:none; background:rgba(245,158,11,0.1); border:1px solid rgba(245,158,11,0.35); border-radius:6px; padding:8px; font-size:0.74rem; color:var(--text-secondary);">
+                    <div style="font-weight:700; color:var(--gold); margin-bottom:4px;">Desktop Google OAuth Client Required Once</div>
+                    <textarea id="fbGoogleOAuthJsonInput" rows="3" placeholder="Paste Google Cloud Desktop OAuth JSON or Client ID (*.apps.googleusercontent.com)" style="width:100%; padding:6px; border-radius:4px; border:1px solid var(--border); background:var(--surface); color:var(--text); font-size:0.74rem; margin-bottom:6px;"></textarea>
+                    <button class="btn btn-outline btn-sm" onclick="saveGoogleDesktopOAuthPC()">Save Desktop OAuth Client &amp; Sign In</button>
+                  </div>
+                  <div style="text-align:center; font-size:0.68rem; color:var(--text-muted);">or use email &amp; password</div>
+                  <input type="email" id="fbEmailInput" placeholder="Email (creates account automatically if new)" style="width:100%; padding:7px 10px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text); font-size:0.80rem;" />
+                  <input type="password" id="fbPasswordInput" placeholder="Password (min 6 chars)" style="width:100%; padding:7px 10px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text); font-size:0.80rem;" />
+                  <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:2px;">
+                    <button class="btn btn-primary btn-sm" onclick="firebaseSignInPC()">Sign In / Create Account</button>
+                    <button class="btn btn-outline btn-sm" onclick="firebaseGuestSyncPC()">1-Tap Guest Cloud</button>
+                    <button class="btn btn-outline btn-sm" onclick="firebaseResetPasswordPC()">Forgot Password</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <!-- Cross-Network 6-Char Cloud Pair Code + Android Telemetry -->
+            <div style="background:var(--surface-alt); border:1px solid var(--border); border-radius:var(--radius-sm); padding:12px;">
+              <div style="font-size:0.70rem; font-weight:700; text-transform:uppercase; color:var(--text-muted); margin-bottom:6px;">2. Cross-Network Cloud Pair Code &amp; Android Pulse</div>
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+                <div>
+                  <div id="fbPairCodeDisplay" style="font-size:1.35rem; font-family:monospace; font-weight:800; letter-spacing:3px; color:var(--primary);">------</div>
+                  <div id="fbPairCodeHint" style="font-size:0.72rem; color:var(--text-secondary);">Generate a 6-char code to link any Android over cellular or different Wi-Fi.</div>
+                </div>
+                <button class="btn btn-primary btn-sm" onclick="firebaseGeneratePairCode()">Generate Cloud Code</button>
+              </div>
+              <div style="border-top:1px solid var(--border); padding-top:8px; font-size:0.74rem; color:var(--text-secondary);" id="fbAndroidHeartbeatBox">
+                Android Cloud Pulse: Waiting for heartbeat...
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- ARCHITECTURE HERO: ONE ACCOUNT, TWO CLIENTS, SHARED SCORE -->
         <div class="card" style="margin-bottom:16px;" id="deviceMeshContainer">
           <div class="card-header">
@@ -3223,6 +3524,216 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <p style="font-size:0.75rem;color:var(--text-secondary);margin-top:8px;">A No choice gives no Gym exception and costs no life. An activated session keeps its proof obligation after music is turned off. Windows controls Spotify; Samsung Music remains Android-only.</p>
         </div>
 
+        <!-- DEDICATED GYM COMMITMENT & MANDATORY EVIDENCE PANEL -->
+        <div class="card" id="gymCommitmentCard" style="margin-bottom:16px; border:1px solid rgba(56, 189, 248, 0.25); background:linear-gradient(180deg, rgba(14, 27, 49, 0.85) 0%, rgba(10, 19, 34, 0.95) 100%);">
+          <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-size:1.25rem;">🏋️</span>
+              <div>
+                <span class="card-title" style="font-weight:800; font-size:1.05rem;">Gym Mode: Mandatory Evidence &amp; Commitment Enforcement</span>
+                <div style="font-size:0.75rem; color:var(--text-secondary); margin-top:2px;">Authoritative Windows Hearts &amp; Points Controller &bull; Asia/Kolkata</div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="badge" id="gymCommitmentBadge" style="background:rgba(56, 189, 248, 0.15); color:#38bdf8; border:1px solid rgba(56, 189, 248, 0.4); font-size:0.78rem; font-weight:800; padding:4px 10px;">CHECKING...</span>
+              <button type="button" class="btn btn-outline btn-sm" onclick="refreshGymCommitmentUI(true)" style="padding:4px 8px; font-size:0.75rem;">🔄 Refresh</button>
+            </div>
+          </div>
+          <div id="gymCommitmentBanner" role="status" aria-live="polite" style="padding:12px; border-radius:8px; margin-top:10px; font-size:0.88rem; font-weight:600; background:rgba(30, 41, 59, 0.6); color:#f8fafc; border:1px solid rgba(56, 189, 248, 0.2);">
+            Loading Gym commitment status…
+          </div>
+          <div id="gymCommitmentDetails" style="display:none; margin-top:10px; font-size:0.8rem; color:var(--text-secondary);">
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:8px; margin-bottom:8px;">
+              <div><strong>Commitment ID:</strong> <span id="gymCommId">—</span></div>
+              <div><strong>Date &amp; Slot:</strong> <span id="gymCommSlot">—</span></div>
+              <div><strong>Evidence Deadline:</strong> <span id="gymCommDeadline">—</span></div>
+              <div><strong>Penalties:</strong> <span id="gymCommPenalty">None</span></div>
+            </div>
+          </div>
+          <div style="margin-top:12px;">
+            <button class="btn btn-outline btn-sm" type="button" onclick="toggleGymHistoryTable()" style="font-size:0.75rem;">📋 View Commitment &amp; Penalty History</button>
+            <div id="gymHistoryContainer" style="display:none; margin-top:10px;">
+              <table style="width:100%; border-collapse:collapse; font-size:0.78rem; color:#f8fafc;">
+                <thead>
+                  <tr style="border-bottom:1px solid rgba(255,255,255,0.1); text-align:left;">
+                    <th style="padding:6px;">Commitment ID</th>
+                    <th style="padding:6px;">Date</th>
+                    <th style="padding:6px;">Status</th>
+                    <th style="padding:6px;">Result / Message</th>
+                    <th style="padding:6px;">Transaction Timestamp</th>
+                  </tr>
+                </thead>
+                <tbody id="gymHistoryBody">
+                  <tr><td colspan="5" style="padding:8px; text-align:center; color:var(--text-secondary);">No historical records found.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- DEDICATED YOUTUBE ACCESS, REWARDS & ANTI-TAMPERING PANEL -->
+        <div class="card" id="youtubePolicyCard" style="margin-bottom:16px; border:1px solid rgba(239, 68, 68, 0.25); background:linear-gradient(180deg, rgba(20, 24, 39, 0.8) 0%, rgba(15, 17, 28, 0.95) 100%);">
+          <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-size:1.25rem;">📺</span>
+              <div>
+                <span class="card-title" style="font-weight:800; font-size:1.05rem;">YouTube Access &amp; Anti-Tampering Engine</span>
+                <div style="font-size:0.75rem; color:var(--text-secondary); margin-top:2px;">Authoritative Windows EXE Policy &bull; Asia/Kolkata Timezone</div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="badge" id="ytOverallDecisionBadge" style="background:rgba(239, 68, 68, 0.15); color:#ef4444; border:1px solid rgba(239, 68, 68, 0.4); font-size:0.78rem; font-weight:800; padding:4px 10px;">BLOCKED</span>
+              <button type="button" class="btn btn-outline btn-sm" onclick="refreshYoutubePolicyUI(true)" style="padding:4px 8px; font-size:0.75rem;">🔄 Refresh</button>
+            </div>
+          </div>
+
+          <!-- Active Reward Session Banner (visible when in-progress) -->
+          <div id="ytActiveSessionBanner" style="display:none; background:rgba(16, 185, 129, 0.12); border:1px solid rgba(16, 185, 129, 0.4); border-radius:8px; padding:12px; margin:10px 0 14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <div>
+                <span style="font-size:0.72rem; font-weight:800; color:#10b981; text-transform:uppercase; letter-spacing:0.5px;">ACTIVE YOUTUBE REWARD SESSION</span>
+                <div id="ytActiveSessionTimer" style="font-size:1.3rem; font-weight:900; color:#34d399; font-family:monospace; margin-top:2px;">20:00 remaining</div>
+                <div id="ytActiveSessionDetails" style="font-size:0.75rem; color:var(--text-secondary); margin-top:2px;">Source: SCHEDULED &bull; Monotonic wall-clock countdown</div>
+              </div>
+              <div style="display:flex; gap:8px;">
+                <a href="https://www.youtube.com/" target="_blank" rel="noopener" class="btn btn-success btn-sm" style="text-decoration:none; display:inline-flex; align-items:center;">▶ Open YouTube</a>
+                <button type="button" class="btn btn-outline btn-sm" onclick="stopYoutubeRewardSessionUI()">End Session</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4-Pillar Grid -->
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px; margin-top:12px;">
+            
+            <!-- Pillar 1: Alternate-Day Scheduled Access -->
+            <div style="background:var(--surface-alt); border:1px solid var(--border); border-radius:10px; padding:14px; display:flex; flex-direction:column; justify-content:space-between;">
+              <div>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                  <span style="font-size:0.75rem; font-weight:800; color:#60a5fa; text-transform:uppercase; letter-spacing:0.5px;">📅 Scheduled Access</span>
+                  <span class="badge" id="ytSchedStatusBadge" style="font-size:0.68rem; font-weight:700;">CHECKING</span>
+                </div>
+                <div style="font-size:0.85rem; color:var(--text); margin-bottom:4px;">
+                  <strong>Rule:</strong> Alternate Days at <strong>9:30 PM IST</strong>
+                </div>
+                <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:4px;">
+                  Next Date: <strong id="ytSchedNextDate" style="color:var(--text);">—</strong>
+                </div>
+                <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:4px;">
+                  Countdown: <strong id="ytSchedCountdown" style="color:#f59e0b;">—</strong>
+                </div>
+                <div style="font-size:0.72rem; color:var(--text-muted); margin-bottom:8px;">
+                  Last Claimed: <span id="ytSchedLastClaimed">—</span> &bull; <em>No point requirement</em>
+                </div>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="ytSchedClaimBtn" onclick="claimScheduledYoutubeRewardUI()" disabled style="width:100%; margin-top:8px;">
+                Claim Scheduled Reward (20m)
+              </button>
+            </div>
+
+            <!-- Pillar 2: Points-Based Access -->
+            <div style="background:var(--surface-alt); border:1px solid var(--border); border-radius:10px; padding:14px; display:flex; flex-direction:column; justify-content:space-between;">
+              <div>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                  <span style="font-size:0.75rem; font-weight:800; color:#34d399; text-transform:uppercase; letter-spacing:0.5px;">⭐ Points-Based Access</span>
+                  <span class="badge" id="ytPointsStatusBadge" style="font-size:0.68rem; font-weight:700;">CHECKING</span>
+                </div>
+                <div style="font-size:0.85rem; color:var(--text); margin-bottom:4px;">
+                  Score: <strong id="ytPointsScoreDisplay" style="color:var(--text);">0 / 80 pts</strong>
+                </div>
+                <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:4px;">
+                  Required: <strong id="ytPointsRequiredDisplay">80 pts</strong>
+                </div>
+                <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:4px;">
+                  Remaining: <strong id="ytPointsRemainingDisplay" style="color:#ef4444;">80 pts</strong>
+                </div>
+                <div style="font-size:0.72rem; color:var(--text-muted); margin-bottom:8px;">
+                  Status: <span id="ytPointsExplanation">Confirmed score required</span> &bull; <em>Points balance preserved</em>
+                </div>
+              </div>
+              <button type="button" class="btn btn-outline btn-sm" id="ytPointsClaimBtn" onclick="claimPointsYoutubeRewardUI()" disabled style="width:100%; margin-top:8px;">
+                Claim Points Reward (20m)
+              </button>
+            </div>
+
+            <!-- Pillar 3: Extension Integrity -->
+            <div style="background:var(--surface-alt); border:1px solid var(--border); border-radius:10px; padding:14px; display:flex; flex-direction:column; justify-content:space-between;">
+              <div>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                  <span style="font-size:0.75rem; font-weight:800; color:#a78bfa; text-transform:uppercase; letter-spacing:0.5px;">🛡 Extension Integrity</span>
+                  <span class="badge" id="ytExtStatusBadge" style="font-size:0.68rem; font-weight:700;">CHECKING</span>
+                </div>
+                <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:4px;">
+                  State: <strong id="ytExtStateText" style="color:var(--text);">EXTENSION_STATUS_UNKNOWN</strong>
+                </div>
+                <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:4px;">
+                  Installed: <strong id="ytExtInstalledText">—</strong> &bull; Enabled: <strong id="ytExtEnabledText">—</strong>
+                </div>
+                <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:4px;">
+                  Browser: <strong id="ytExtBrowserText">—</strong>
+                </div>
+                <div style="font-size:0.72rem; color:var(--text-muted); margin-bottom:8px;">
+                  Last Heartbeat: <span id="ytExtHeartbeatText">—</span>
+                </div>
+              </div>
+              <div style="font-size:0.70rem; color:var(--text-secondary); line-height:1.3; background:rgba(255,255,255,0.02); padding:6px 8px; border-radius:6px;">
+                Deliberate extension disable/uninstall triggers 72h YouTube lock. Browser exit is clean.
+              </div>
+            </div>
+
+            <!-- Pillar 4: Tampering Penalties & Protection -->
+            <div style="background:var(--surface-alt); border:1px solid var(--border); border-radius:10px; padding:14px; display:flex; flex-direction:column; justify-content:space-between;">
+              <div>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                  <span style="font-size:0.75rem; font-weight:800; color:#f87171; text-transform:uppercase; letter-spacing:0.5px;">⚠️ Tamper Penalties</span>
+                  <span class="badge" id="ytPenaltiesBadge" style="font-size:0.68rem; font-weight:700;">CHECKING</span>
+                </div>
+                <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:4px;">
+                  Extension Lock (72h): <strong id="ytExtLockText" style="color:var(--text);">None</strong>
+                </div>
+                <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:4px;">
+                  Recovery Sunday: <strong id="ytRecoverySundayText" style="color:#60a5fa;">—</strong>
+                </div>
+                <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:4px;">
+                  Forced Exit Lock (168h): <strong id="ytExitLockText" style="color:var(--text);">None</strong>
+                </div>
+                <div style="font-size:0.72rem; color:var(--text-muted); margin-bottom:8px;">
+                  Effective Status: <span id="ytEffectivePenaltyText">No active penalties</span>
+                </div>
+              </div>
+              <button type="button" class="btn btn-outline btn-sm" id="ytShowIncidentsBtn" onclick="toggleYtIncidentsTable()" style="width:100%; margin-top:8px; font-size:0.75rem;">
+                📋 Incident History &amp; Override
+              </button>
+            </div>
+
+          </div>
+
+          <!-- Incidents History & Override Collapsible Area -->
+          <div id="ytIncidentsContainer" style="display:none; margin-top:16px; border-top:1px solid var(--border); padding-top:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <span style="font-size:0.80rem; font-weight:800; color:var(--text); text-transform:uppercase; letter-spacing:0.5px;">Anti-Tampering Incident Audit Trail</span>
+              <button type="button" class="btn btn-outline btn-sm" onclick="toggleYtIncidentsTable()" style="padding:2px 8px; font-size:0.72rem;">✕ Close</button>
+            </div>
+            <div style="overflow-x:auto;">
+              <table style="width:100%; border-collapse:collapse; font-size:0.75rem; text-align:left;">
+                <thead>
+                  <tr style="border-bottom:1px solid var(--border); color:var(--text-muted);">
+                    <th style="padding:6px 8px;">Time (IST)</th>
+                    <th style="padding:6px 8px;">Incident Type</th>
+                    <th style="padding:6px 8px;">Browser / App</th>
+                    <th style="padding:6px 8px;">Lock Duration</th>
+                    <th style="padding:6px 8px;">Status</th>
+                    <th style="padding:6px 8px;">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="ytIncidentsTableBody">
+                  <tr><td colspan="6" style="padding:10px; text-align:center; color:var(--text-muted);">No tampering incidents recorded.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+        </div>
+
         <div class="card" id="youtubeRewardCard" style="margin-bottom:16px;">
           <div class="card-header"><span class="card-title">Single YouTube Reward</span></div>
           <p id="youtubeRewardStatus" role="status">Open Controls to check confirmed rewards.</p>
@@ -3353,6 +3864,108 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <div style="font-size:0.82rem; color:var(--text-secondary);">Settings &rarr; Schedule &amp; Routine &bull; Windows startup &bull; Service health &amp; diagnostics</div>
           </div>
           <button class="btn btn-primary btn-sm" onclick="openNextDayScheduleModal()">📅 Schedule Tomorrow</button>
+        </div>
+
+        <style>
+          #notificationSettingsCard .notify-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+          #notificationSettingsCard .notify-box{background:var(--bg,#0b1118);border:1px solid var(--border,#273142);border-radius:12px;padding:14px;min-width:0}
+          #notificationSettingsCard .notify-box h4{margin:0 0 10px;color:var(--text,#f4f7fb);font-size:.9rem}
+          #notificationSettingsCard .notify-field{display:grid;gap:5px;margin:9px 0;font-size:.78rem;color:var(--text-secondary,#9ba8bb)}
+          #notificationSettingsCard input[type=email],#notificationSettingsCard input[type=tel],#notificationSettingsCard input[type=text],#notificationSettingsCard input[type=time],#notificationSettingsCard select{width:100%;min-width:0;padding:9px 10px;border:1px solid var(--border,#273142);border-radius:8px;background:var(--card-bg,#151c27);color:var(--text,#f4f7fb)}
+          #notificationSettingsCard .notify-check{display:flex;align-items:center;gap:8px;min-height:32px;color:var(--text-secondary,#b6c1d2);font-size:.78rem}
+          #notificationSettingsCard .notify-check input{accent-color:#10b981}
+          #notificationSettingsCard .notify-table{display:grid;gap:6px}
+          #notificationSettingsCard .notify-row{display:grid;grid-template-columns:minmax(140px,1fr) repeat(3,minmax(72px,auto));align-items:center;gap:8px;border-bottom:1px solid var(--border,#273142);padding:7px 2px;font-size:.78rem}
+          #notificationSettingsCard .notify-row.header{font-weight:700;color:var(--text-secondary,#9ba8bb)}
+          #notificationSettingsCard .notify-row .notify-check{justify-content:center}
+          #notificationSettingsCard .notify-history-item{display:grid;grid-template-columns:minmax(130px,1fr) auto auto;gap:8px;padding:9px 0;border-bottom:1px solid var(--border,#273142);font-size:.76rem}
+          #notificationSettingsCard .notify-muted{color:var(--text-secondary,#9ba8bb);font-size:.75rem}
+          @media(max-width:620px){#notificationSettingsCard .notify-row{grid-template-columns:minmax(100px,1fr) repeat(3,54px);gap:3px;font-size:.68rem}#notificationSettingsCard .notify-history-item{grid-template-columns:1fr auto}}
+        </style>
+        <section class="card" id="notificationSettingsCard" aria-labelledby="notificationSettingsTitle" style="margin-bottom:18px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+            <div><h3 id="notificationSettingsTitle" style="margin:0;font-size:1.05rem;font-weight:800;">Notification Centre</h3>
+              <p style="margin:5px 0 0;color:var(--text-secondary);font-size:.76rem;">Configure alerts from StrictRecords devices. Email/SMS send only after provider setup and contact verification.</p></div>
+            <span id="notificationBackendStatus" class="badge" role="status" aria-live="polite">Checking Firebase…</span>
+          </div>
+          <div class="notify-grid">
+            <div class="notify-box">
+              <h4>Contact details</h4>
+              <label class="notify-field" for="notifyEmail">Email address<input id="notifyEmail" type="email" autocomplete="email" maxlength="254" placeholder="name@example.com"></label>
+              <div class="notify-muted" id="notifyEmailStatus">Not verified</div>
+              <button type="button" class="btn btn-outline btn-sm" style="margin-top:7px" onclick="sendNotificationVerification('email')">Send email verification code</button>
+              <label class="notify-field" for="notifyPhone">Mobile number (E.164)<input id="notifyPhone" type="tel" autocomplete="tel" maxlength="16" placeholder="+919876543210"></label>
+              <div class="notify-muted" id="notifyPhoneStatus">Not verified</div>
+              <label class="notify-check"><input id="notifySmsOptIn" type="checkbox"> I explicitly consent to SMS alerts</label>
+              <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:7px"><button type="button" class="btn btn-outline btn-sm" onclick="sendNotificationVerification('sms')">Send SMS code</button><button type="button" class="btn btn-outline btn-sm" onclick="optOutNotificationSms()">Opt out of SMS</button></div>
+              <label class="notify-field" for="notifyVerifyPurpose">Verification channel<select id="notifyVerifyPurpose"><option value="email">Email</option><option value="sms">SMS</option></select></label>
+              <label class="notify-field" for="notifyVerifyCode">Six-digit code<input id="notifyVerifyCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="000000"></label>
+              <button type="button" class="btn btn-primary btn-sm" onclick="verifyNotificationContact()">Verify contact</button>
+            </div>
+            <div class="notify-box">
+              <h4>Delivery channels</h4>
+              <label class="notify-check"><input id="notifyPushEnabled" type="checkbox"> Push notifications</label>
+              <label class="notify-check"><input id="notifyEmailEnabled" type="checkbox"> Email</label>
+              <label class="notify-check"><input id="notifySmsEnabled" type="checkbox"> SMS</label>
+              <p id="notifyProviderStatus" class="notify-muted" style="line-height:1.5;margin:10px 0 0;">Delivery providers are checked when Firebase Functions are available.</p>
+            </div>
+            <div class="notify-box">
+              <h4>Schedule &amp; quiet hours</h4>
+              <label class="notify-check"><input id="notifyDigestEnabled" type="checkbox"> Send finalized daily points summary</label>
+              <label class="notify-field" for="notifyDigestTime">Digest time<input id="notifyDigestTime" type="time" value="20:00"></label>
+              <label class="notify-field" for="notifyTimezone">Local time zone<input id="notifyTimezone" type="text" maxlength="64" value="Asia/Kolkata" placeholder="Asia/Kolkata"></label>
+              <label class="notify-check"><input id="notifyQuietEnabled" type="checkbox"> Enable quiet hours</label>
+              <label class="notify-field" for="notifyQuietStart">Quiet hours start<input id="notifyQuietStart" type="time" value="22:00"></label>
+              <label class="notify-field" for="notifyQuietEnd">Quiet hours end<input id="notifyQuietEnd" type="time" value="07:00"></label>
+              <label class="notify-check"><input id="notifyCriticalBypass" type="checkbox"> Allow critical alerts outside quiet hours</label>
+            </div>
+          </div>
+          <div class="notify-box" style="margin-top:12px;">
+            <h4>Event preferences <span class="notify-muted">(enable a channel above, then choose where it applies)</span></h4>
+            <div class="notify-table" id="notificationCategoryRows">
+              <div class="notify-row header"><span>Category</span><span>Push</span><span>Email</span><span>SMS</span></div>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px;">
+            <button type="button" class="btn btn-primary" onclick="saveNotificationSettings()">Save notification settings</button>
+            <button type="button" class="btn btn-outline" onclick="loadNotificationSettings()">Refresh</button>
+            <span id="notificationSettingsMessage" class="notify-muted" role="status" aria-live="polite"></span>
+          </div>
+          <div class="notify-box" style="margin-top:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+              <h4 style="margin:0">Delivery history</h4>
+              <div style="display:flex;gap:7px;flex-wrap:wrap;">
+                <label class="notify-muted" for="notifyHistoryCategory">Category <select id="notifyHistoryCategory" onchange="loadNotificationHistory()"><option value="">All</option><option value="accessibility">Accessibility</option><option value="daily_points">Daily points</option><option value="proof">Proof</option><option value="focus_session">Focus Session</option><option value="windows_enforcement">Windows enforcement</option><option value="device_connectivity">Device connectivity</option><option value="browser_extension">Browser extension</option></select></label>
+                <label class="notify-muted" for="notifyHistoryChannel">Channel <select id="notifyHistoryChannel" onchange="loadNotificationHistory()"><option value="">All</option><option value="push">Push</option><option value="email">Email</option><option value="sms">SMS</option></select></label>
+              </div>
+            </div>
+            <div id="notificationHistoryList" class="notify-muted" style="margin-top:10px" role="status" aria-live="polite">Delivery history is not available until Firebase Functions are configured.</div>
+          </div>
+          <p class="notify-muted" style="line-height:1.45;margin:12px 0 0;">Provider acceptance, phone delivery, device display, and user read are separate states. Email and SMS remain unavailable until server credentials and verification are configured. Evidence photos and sensitive details are never attached.</p>
+        </section>
+
+        <div class="card" id="accessibilityMonitoringPanel" role="region" aria-labelledby="accessibilityMonitoringTitle" style="margin-bottom:18px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+            <div>
+              <h3 id="accessibilityMonitoringTitle" style="margin:0;font-size:1rem;font-weight:800;">Accessibility monitoring</h3>
+              <p style="margin:5px 0 0;color:var(--text-secondary);font-size:.76rem;">Android service state and observed permission changes</p>
+            </div>
+            <span class="badge" style="color:var(--amber);background:var(--gold-soft);">NOT REPORTED</span>
+          </div>
+          <div class="accessibility-status-grid">
+            <div class="accessibility-status-cell"><small>Current service state</small><strong>Not reported to this desktop session</strong></div>
+            <div class="accessibility-status-cell"><small>Permission status</small><strong>Not reported by Android</strong></div>
+            <div class="accessibility-status-cell"><small>Tracking start date</small><strong>Unavailable</strong></div>
+            <div class="accessibility-status-cell"><small>Last verified observation</small><strong>Unavailable</strong></div>
+            <div class="accessibility-status-cell"><small>Monitoring health</small><strong>Unknown</strong></div>
+            <div class="accessibility-status-cell"><small>Device association</small><strong>No reporting device available</strong></div>
+          </div>
+          <div class="accessibility-history-empty" role="status">
+            This desktop build has no reporting API for verified Android Accessibility state changes yet. No ON/OFF events are fabricated or inferred from missing telemetry. The audit timeline can populate after Android sends observed, device-stamped events.
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:10px;">
+            <button type="button" class="btn btn-outline btn-sm" onclick="navAppPage('devices')">Open connected devices</button>
+          </div>
         </div>
 
         <!-- MEDIA_RESTRICTIONS_START -->
@@ -3527,22 +4140,21 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <!-- GYM_ROUTINE_END -->
         <!-- SETTINGS -> SCHEDULE & ROUTINE (NEXT-DAY ROUTINE PLANNER, SECTIONS 1-12) -->
         
-        <!-- AI SERVICES & OPENAI FALLBACK MANAGER (5 PROFILES) -->
+        <!-- AI SERVICE STATUS -->
         <div class="card" id="aiServicesFallbackManagerCard" style="margin-bottom:18px; border:1px solid rgba(59,130,246,0.35); background:linear-gradient(180deg, rgba(17,24,39,0.95) 0%, rgba(15,23,42,0.98) 100%);">
           <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; border-bottom:1px solid rgba(255,255,255,0.08); padding-bottom:12px; margin-bottom:16px;">
             <div>
               <div style="display:flex; align-items:center; gap:8px;">
-                <span class="card-title" style="font-size:1.05rem; font-weight:800; color:#F8FAFC;">🤖 AI Services &amp; OpenAI Fallback Manager</span>
+                <span class="card-title" style="font-size:1.05rem; font-weight:800; color:#F8FAFC;">🤖 AI Services &amp; Validation Status</span>
                 <span id="aiConfigVersionBadge" style="font-size:0.72rem; padding:2px 8px; border-radius:12px; background:rgba(59,130,246,0.2); color:#60A5FA; border:1px solid rgba(59,130,246,0.4); font-weight:700;">v1</span>
-                <span id="aiActiveProviderBadge" style="font-size:0.72rem; padding:2px 8px; border-radius:12px; background:rgba(16,185,129,0.2); color:#34D399; border:1px solid rgba(16,185,129,0.4); font-weight:700;">Taufa AI (Primary)</span>
+                <span id="aiActiveProviderBadge" style="font-size:0.72rem; padding:2px 8px; border-radius:12px; background:rgba(16,185,129,0.2); color:#34D399; border:1px solid rgba(16,185,129,0.4); font-weight:700;">Checking status</span>
               </div>
               <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:4px;">
-                Authoritative Centralized AI Validation: Taufa AI Primary &rarr; Sequential OpenAI Fallback (Profiles 1–5). Synchronized to Android APK as safe metadata.
+                Taufa AI validation and local model status. Android keeps its own verified offline Gemma runtime.
               </div>
             </div>
             <div style="display:flex; gap:8px; align-items:center;">
-              <button type="button" class="btn btn-secondary" onclick="testAiFallbackProviders()" id="btnTestAiProviders" style="padding:6px 14px; font-size:0.8rem; border-color:rgba(59,130,246,0.5); color:#93C5FD;">⚡ Test All Providers</button>
-              <button type="button" class="btn btn-primary" onclick="saveAiFallbackConfig()" id="btnSaveAiConfig" style="padding:6px 16px; font-size:0.8rem; background:#2563EB; border-color:#3B82F6;">💾 Save &amp; Sync to Android</button>
+              <button type="button" class="btn btn-secondary" onclick="loadAiServiceStatus()" style="padding:6px 14px; font-size:0.8rem; border-color:rgba(59,130,246,0.5); color:#93C5FD;">Refresh Status</button>
             </div>
           </div>
 
@@ -3558,20 +4170,98 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               </div>
             </div>
             <div style="display:flex; align-items:center; gap:12px;">
-              <span id="taufaStatusPill" style="font-size:0.75rem; padding:3px 10px; border-radius:12px; background:rgba(16,185,129,0.15); color:#10B981; border:1px solid rgba(16,185,129,0.3); font-weight:700;">CONNECTED</span>
-              <span id="taufaLatencyText" style="font-size:0.75rem; color:#64748B;">45ms</span>
+              <span id="taufaStatusPill" style="font-size:0.75rem; padding:3px 10px; border-radius:12px; background:rgba(100,116,139,0.15); color:#94A3B8; border:1px solid rgba(100,116,139,0.3); font-weight:700;">NOT CHECKED</span>
+              <span id="taufaLatencyText" style="font-size:0.75rem; color:#64748B;"></span>
             </div>
           </div>
 
-          <div style="font-size:0.82rem; font-weight:700; color:#CBD5E1; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center;">
-            <span>OPENAI FALLBACK PROFILES (1 TO 5)</span>
-            <span style="font-size:0.72rem; color:#94A3B8; font-weight:400;">Keys are encrypted in Windows DPAPI and never sent to Android</span>
+          <!-- OLLAMA AI FALLBACK PROVIDER & OCR PANEL -->
+          <div style="background:rgba(15,23,42,0.7); border:1px solid rgba(56,189,248,0.25); border-radius:10px; padding:16px; margin-top:14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px; border-bottom:1px solid rgba(255,255,255,0.08); padding-bottom:10px;">
+              <div style="display:flex; align-items:center; gap:10px;">
+                <div style="width:34px; height:34px; border-radius:8px; background:rgba(56,189,248,0.15); border:1px solid rgba(56,189,248,0.35); display:flex; align-items:center; justify-content:center; font-size:1.15rem;">
+                  🦙
+                </div>
+                <div>
+                  <div style="display:flex; align-items:center; gap:8px;">
+                    <span style="font-weight:700; font-size:0.92rem; color:#F8FAFC;">Ollama AI Validation Provider</span>
+                    <span id="ollamaHealthBadge" style="font-size:0.7rem; padding:2px 8px; border-radius:10px; background:rgba(100,116,139,0.2); color:#94A3B8; border:1px solid rgba(100,116,139,0.3); font-weight:700;">NOT_CONFIGURED</span>
+                    <span id="ollamaVisionBadge" style="font-size:0.7rem; padding:2px 8px; border-radius:10px; background:rgba(139,92,246,0.18); color:#A78BFA; border:1px solid rgba(139,92,246,0.35); font-weight:700;">CAPABILITY_UNKNOWN</span>
+                  </div>
+                  <div style="font-size:0.75rem; color:#94A3B8; margin-top:2px;">
+                    Configurable AI validation with automatic vision capability detection &amp; advanced multi-stage OCR assistance.
+                  </div>
+                </div>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <button type="button" class="btn btn-secondary" onclick="testOllamaCapability()" id="btnTestOllama" style="padding:5px 12px; font-size:0.78rem; border-color:rgba(56,189,248,0.4); color:#7DD3FC;">🔍 Test &amp; Detect Modalities</button>
+                <button type="button" class="btn btn-primary" onclick="saveOllamaConfig()" id="btnSaveOllama" style="padding:5px 14px; font-size:0.78rem; background:#0284C7; border-color:#38BDF8;">💾 Save Ollama Settings</button>
+              </div>
+            </div>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:12px; margin-bottom:12px;">
+              <div>
+                <label style="font-size:0.72rem; color:#94A3B8; display:block; margin-bottom:4px; font-weight:600;">CONNECTION MODE</label>
+                <select id="ollamaMode" onchange="onOllamaModeChange()" style="width:100%; background:rgba(15,23,42,0.85); border:1px solid rgba(255,255,255,0.15); color:#F8FAFC; border-radius:6px; padding:6px 8px; font-size:0.8rem;">
+                  <option value="local">Local (http://localhost:11434/api)</option>
+                  <option value="cloud">Cloud (https://ollama.com/api)</option>
+                </select>
+              </div>
+              <div>
+                <label style="font-size:0.72rem; color:#94A3B8; display:block; margin-bottom:4px; font-weight:600;">BASE URL</label>
+                <input type="text" id="ollamaBaseUrl" placeholder="http://localhost:11434/api" style="width:100%; background:rgba(15,23,42,0.85); border:1px solid rgba(255,255,255,0.15); color:#F8FAFC; border-radius:6px; padding:6px 10px; font-size:0.8rem;" />
+              </div>
+              <div>
+                <label style="font-size:0.72rem; color:#94A3B8; display:block; margin-bottom:4px; font-weight:600;">MODEL NAME</label>
+                <input type="text" id="ollamaModelName" placeholder="qwen3-vl:2b or llama3.2" style="width:100%; background:rgba(15,23,42,0.85); border:1px solid rgba(255,255,255,0.15); color:#F8FAFC; border-radius:6px; padding:6px 10px; font-size:0.8rem;" />
+              </div>
+              <div id="ollamaApiKeyGroup">
+                <label style="font-size:0.72rem; color:#94A3B8; display:block; margin-bottom:4px; font-weight:600;">API KEY (CLOUD ONLY)</label>
+                <input type="password" id="ollamaApiKey" placeholder="•••••••••••••••• (DPAPI Protected)" style="width:100%; background:rgba(15,23,42,0.85); border:1px solid rgba(255,255,255,0.15); color:#F8FAFC; border-radius:6px; padding:6px 10px; font-size:0.8rem;" />
+              </div>
+            </div>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:12px; margin-bottom:10px; align-items:center;">
+              <div>
+                <label style="font-size:0.72rem; color:#94A3B8; display:block; margin-bottom:4px; font-weight:600;">PRIORITY</label>
+                <select id="ollamaPriority" style="width:100%; background:rgba(15,23,42,0.85); border:1px solid rgba(255,255,255,0.15); color:#F8FAFC; border-radius:6px; padding:6px 8px; font-size:0.8rem;">
+                  <option value="1">Priority 1 (Direct Fallback)</option>
+                  <option value="2" selected>Priority 2</option>
+                  <option value="3">Priority 3</option>
+                  <option value="4">Priority 4</option>
+                </select>
+              </div>
+              <div>
+                <label style="font-size:0.72rem; color:#94A3B8; display:block; margin-bottom:4px; font-weight:600;">TIMEOUT (SEC)</label>
+                <input type="number" id="ollamaTimeout" value="60" min="5" max="300" style="width:100%; background:rgba(15,23,42,0.85); border:1px solid rgba(255,255,255,0.15); color:#F8FAFC; border-radius:6px; padding:6px 10px; font-size:0.8rem;" />
+              </div>
+              <div>
+                <label style="font-size:0.72rem; color:#94A3B8; display:block; margin-bottom:4px; font-weight:600;">MAX RETRIES</label>
+                <input type="number" id="ollamaMaxRetries" value="2" min="0" max="5" style="width:100%; background:rgba(15,23,42,0.85); border:1px solid rgba(255,255,255,0.15); color:#F8FAFC; border-radius:6px; padding:6px 10px; font-size:0.8rem;" />
+              </div>
+              <div style="display:flex; flex-direction:column; gap:6px; justify-content:center;">
+                <label style="display:flex; align-items:center; gap:6px; font-size:0.75rem; color:#CBD5E1; cursor:pointer;">
+                  <input type="checkbox" id="ollamaEnabled" checked style="accent-color:#0284C7;" />
+                  Provider Enabled
+                </label>
+                <label style="display:flex; align-items:center; gap:6px; font-size:0.75rem; color:#CBD5E1; cursor:pointer;">
+                  <input type="checkbox" id="ollamaOcrAssistance" checked style="accent-color:#0284C7;" />
+                  OCR Assistance
+                </label>
+              </div>
+            </div>
+
+            <!-- Diagnostics summary bar -->
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size:0.72rem; color:#94A3B8; padding-top:8px; border-top:1px solid rgba(255,255,255,0.06);">
+              <div>
+                <span>Last Tested: <strong id="ollamaLastTestedText" style="color:#CBD5E1;">Never</strong></span> •
+                <span>Response Time: <strong id="ollamaLatencyText" style="color:#CBD5E1;">0ms</strong></span> •
+                <span>OCR Engine: <strong id="ollamaOcrEngineText" style="color:#38BDF8;">Tesseract-OCR v5.5.3</strong></span>
+              </div>
+              <div id="ollamaDiagnosticNotice" style="color:#F59E0B; font-weight:600;"></div>
+            </div>
           </div>
 
-          <!-- 5 PROFILES LIST -->
-          <div id="aiProfilesContainer" style="display:flex; flex-direction:column; gap:10px;">
-            <!-- Rendered dynamically by JS -->
-          </div>
 
           <div id="aiConfigFeedback" style="display:none; margin-top:14px; padding:10px 14px; border-radius:8px; font-size:0.8rem;"></div>
         </div>
@@ -3720,14 +4410,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <!-- DEVICE CENTER & ANDROID PAIRING -->
         <div class="card" style="margin-bottom:16px;">
           <div class="card-header">
-            <span class="card-title">Device Center & Android Pairing</span>
+            <span class="card-title">Device Center, Firebase Cloud &amp; Android Pairing</span>
             <button class="btn btn-primary btn-sm" onclick="openConnectAndroidModal()">+ Connect Android</button>
           </div>
           <p style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:10px;">
-            Pair and synchronize telemetry with the StrictRoutines Android APK. Permanent mutual registration surviving Wi-Fi reconnects and restarts.
+            Pair and synchronize schedules, points, strict sessions, Family Mode, and app locks with Android via LAN or Firebase Cloud (<span id="settingsFbStatusSummary" style="font-family:monospace;">strict-records-6d0ab</span>).
           </p>
-          <div style="display:flex; gap:8px;">
-            <button class="btn btn-outline btn-sm" onclick="navAppPage('devices')">Open Device Center</button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-outline btn-sm" onclick="navAppPage('devices')">Open Device &amp; Cloud Center</button>
             <button class="btn btn-primary btn-sm" onclick="openConnectAndroidModal()">+ Connect Android Device</button>
           </div>
         </div>
@@ -4071,7 +4761,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       </section>
 
       <!-- FOCUS CENTER (Section 2, 3, 13: Regain-Style Dark Focus & Restrictions System) -->
-      <section class="app-page" id="page-focus" style="display:none !important;" aria-hidden="true">
+      <section class="app-page" id="page-focus">
         
         <!-- HEADER -->
         <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:20px; flex-wrap:wrap; gap:12px;">
@@ -4359,6 +5049,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             </div>
           </div>
           <div style="display:flex; gap:8px;">
+            <button class="btn btn-secondary" id="btnOpenStrictNotepad" onclick="toggleStrictNotepad()" style="background:rgba(99,102,241,0.18); color:#a5b4fc; border:1px solid #6366f1; font-weight:700; padding:8px 16px; border-radius:10px; display:inline-flex; align-items:center; gap:8px; cursor:pointer;" title="Toggle Strict Session Notepad">
+              <span>📝</span>
+              <span>Open Notepad</span>
+            </button>
             <button class="btn btn-primary" id="btnStrictSessionControls" onclick="openSessionControlsModal()" style="background:linear-gradient(135deg,#7c3aed,#4f46e5); color:#fff; border:1px solid #a78bfa; font-weight:700; padding:8px 18px; border-radius:10px; display:inline-flex; align-items:center; gap:8px; box-shadow:0 4px 14px rgba(124,58,237,0.35); cursor:pointer;">
               <span>⚙️</span>
               <span>SESSION CONTROLS</span>
@@ -4367,6 +5061,25 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <span>🔓</span>
               <span>EMERGENCY EXIT (ADMIN PIN)</span>
             </button>
+          </div>
+        </div>
+
+        <!-- COMPACT NOTEPAD STATUS TOOLBAR (Requirement 9) -->
+        <div id="strictNotepadCompactToolbar" style="background:rgba(30,27,75,0.45); border:1px solid #4338ca; border-radius:10px; padding:10px 16px; margin-bottom:18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+          <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap; font-size:0.84rem;">
+            <span style="font-weight:800; color:#c7d2fe; display:inline-flex; align-items:center; gap:6px;">
+              <span style="width:8px; height:8px; border-radius:50%; background:#10b981; display:inline-block;"></span>
+              STRICT SESSION ACTIVE
+            </span>
+            <span style="color:#94a3b8;">Subject: <strong id="tbStrictSubject" style="color:#e2e8f0;">Data Structures</strong></span>
+            <span style="color:#94a3b8;">Hourly Slot: <strong id="tbStrictSlot" style="color:#e2e8f0;">Active Slot</strong></span>
+            <span style="color:#94a3b8;">Notepad: <strong id="tbStrictSaveStatus" style="color:#10b981;">Saved</strong></span>
+            <span style="color:#94a3b8;">Evidence Attachment: <strong id="tbStrictEvidenceStatus" style="color:#38bdf8;">Enabled</strong></span>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="btn btn-sm btn-outline" onclick="switchToWorkspaceView('study')" style="font-size:0.75rem; padding:4px 10px;">Study Workspace</button>
+            <button type="button" class="btn btn-sm btn-outline" onclick="switchToWorkspaceView('notepad')" style="font-size:0.75rem; padding:4px 10px; border-color:#6366f1; color:#a5b4fc;">Notepad</button>
+            <button type="button" class="btn btn-sm btn-outline" onclick="switchToWorkspaceView('evidence')" style="font-size:0.75rem; padding:4px 10px;">Evidence Status</button>
           </div>
         </div>
 
@@ -4411,6 +5124,106 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <button class="btn btn-primary" id="btnStartStrictSession" onclick="startStrictSessionUI()">🛡️ Start strict session</button>
             <button class="btn btn-primary" id="strictStudyComplete" onclick="completeStrictStudyUI()" style="opacity:.45;box-shadow:none;" disabled>END SESSION</button>
             <button class="btn btn-outline" id="strictStudyResume" onclick="resumeStrictStudyUI()" style="display:none;">Resume monitoring</button>
+          </div>
+        </div>
+
+        <!-- STRICT SESSION NOTEPAD WORKSPACE (Integrated study notes workspace - Requirement 1 & 2) -->
+        <div class="card" id="strictNotepadPanel" style="margin-bottom:20px; border:1px solid #4f46e5; background:var(--bg-card); transition:all 0.3s ease;">
+          <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; border-bottom:1px solid var(--border); padding-bottom:12px;">
+            <div style="display:flex; align-items:center; gap:10px;">
+              <span style="font-size:1.3rem;">📝</span>
+              <div>
+                <span class="card-title" style="letter-spacing:0.5px;">STRICT SESSION → NOTEPAD</span>
+                <div style="font-size:0.75rem; color:var(--text-secondary); margin-top:2px;">
+                  Integrated Study Workspace &bull; Session: <span id="strictNoteSessionId">--</span> &bull; Slot: <span id="strictNoteSlotId">--</span>
+                </div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span id="strictNoteSaveStatus" class="badge" style="background:rgba(16,185,129,0.15); color:#10b981; border:1px solid #10b981; font-weight:700; padding:3px 10px; border-radius:12px; font-size:0.75rem;">Saved locally</span>
+              <button type="button" class="btn btn-sm btn-outline" onclick="toggleStrictNotepadCollapse()" id="btnStrictNotepadCollapse" title="Minimize / Expand Notepad" style="padding:4px 10px; font-size:0.78rem;">Collapse</button>
+            </div>
+          </div>
+
+          <div id="strictNotepadBody" style="padding:16px 0 6px 0;">
+            <!-- Meta Bar: Document Title & Subject/Topic -->
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap:12px; margin-bottom:14px;">
+              <div>
+                <label style="font-size:0.78rem; font-weight:700; color:var(--text-secondary); margin-bottom:4px; display:block;">DOCUMENT TITLE</label>
+                <input type="text" id="strictNoteTitle" class="form-control" placeholder="e.g. Chapter 4 - Tree Traversals" style="width:100%; padding:8px 12px; border-radius:6px; background:var(--bg); border:1px solid var(--border); color:var(--text); font-size:0.88rem;" oninput="onStrictNoteTyping()">
+              </div>
+              <div>
+                <label style="font-size:0.78rem; font-weight:700; color:var(--text-secondary); margin-bottom:4px; display:block;">SUBJECT / TOPIC</label>
+                <input type="text" id="strictNoteSubject" class="form-control" placeholder="e.g. Data Structures" style="width:100%; padding:8px 12px; border-radius:6px; background:var(--bg); border:1px solid var(--border); color:var(--text); font-size:0.88rem;" oninput="onStrictNoteTyping()">
+              </div>
+            </div>
+
+            <!-- Toolbar: Formatting & Actions -->
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px; padding:6px 10px; background:rgba(255,255,255,0.03); border:1px solid var(--border); border-radius:6px;">
+              <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-xs btn-outline" onclick="formatStrictNote('h1')" title="Heading 1" style="font-weight:700; padding:3px 8px;">H1</button>
+                <button type="button" class="btn btn-xs btn-outline" onclick="formatStrictNote('h2')" title="Heading 2" style="font-weight:700; padding:3px 8px;">H2</button>
+                <button type="button" class="btn btn-xs btn-outline" onclick="formatStrictNote('bold')" title="Bold" style="font-weight:700; padding:3px 8px;">B</button>
+                <button type="button" class="btn btn-xs btn-outline" onclick="formatStrictNote('italic')" title="Italic" style="font-style:italic; padding:3px 8px;">I</button>
+                <span style="color:var(--border); margin:0 4px;">|</span>
+                <button type="button" class="btn btn-xs btn-outline" onclick="formatStrictNote('bullet')" title="Bulleted List" style="padding:3px 8px;">• List</button>
+                <button type="button" class="btn btn-xs btn-outline" onclick="formatStrictNote('number')" title="Numbered List" style="padding:3px 8px;">1. List</button>
+                <button type="button" class="btn btn-xs btn-outline" onclick="formatStrictNote('code')" title="Code Block" style="font-family:monospace; padding:3px 8px;">&lt;/&gt;</button>
+                <span style="color:var(--border); margin:0 4px;">|</span>
+                <button type="button" class="btn btn-xs btn-outline" onclick="undoStrictNote()" title="Undo" style="padding:3px 8px;">↩</button>
+                <button type="button" class="btn btn-xs btn-outline" onclick="redoStrictNote()" title="Redo" style="padding:3px 8px;">↪</button>
+                <button type="button" class="btn btn-xs btn-outline" onclick="copyStrictNote()" title="Copy Notes" style="padding:3px 8px;">📋 Copy</button>
+              </div>
+
+              <div style="display:flex; align-items:center; gap:8px;">
+                <input type="text" id="strictNoteSearch" placeholder="🔍 Search in notes..." oninput="searchInStrictNote()" style="padding:4px 8px; font-size:0.75rem; border-radius:4px; background:var(--bg); border:1px solid var(--border); color:var(--text); width:130px;">
+                <button type="button" class="btn btn-xs btn-outline" onclick="createNewStrictNote()" title="Start New Note" style="padding:3px 8px;">+ New</button>
+              </div>
+            </div>
+
+            <!-- Notes Textarea -->
+            <div style="position:relative;">
+              <textarea id="strictNoteEditor" rows="12" style="width:100%; min-height:220px; padding:12px; font-family:'Cascadia Code', Consolas, 'Segoe UI Mono', monospace; font-size:0.90rem; line-height:1.6; border-radius:6px; background:#0f172a; border:1px solid #334155; color:#f8fafc; resize:vertical; box-sizing:border-box;" placeholder="Type your study notes, solutions, explanations, and concepts here... (Autosaves automatically)" oninput="onStrictNoteTyping()"></textarea>
+            </div>
+
+            <!-- Status & Metrics Footer -->
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-top:10px; font-size:0.78rem; color:var(--text-secondary);">
+              <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap;">
+                <span>Words: <strong id="strictNoteWordCount" style="color:var(--text);">0</strong></span>
+                <span>Characters: <strong id="strictNoteCharCount" style="color:var(--text);">0</strong></span>
+                <span>Last Autosaved: <strong id="strictNoteAutosaveTime" style="color:var(--text);">--</strong></span>
+              </div>
+
+              <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; color:#a5b4fc; font-weight:600; font-size:0.80rem;">
+                  <input type="checkbox" id="strictNoteIncludeEvidence" checked onchange="onStrictNoteEvidenceToggle()" style="cursor:pointer;">
+                  INCLUDE NOTEPAD IN HOURLY EVIDENCE
+                </label>
+                <button type="button" class="btn btn-sm btn-primary" onclick="saveStrictNoteExplicitly()" style="padding:5px 14px; font-size:0.80rem; font-weight:700;">💾 Save Note</button>
+                <button type="button" class="btn btn-sm btn-outline" onclick="createHourlyNoteSnapshotUI()" style="padding:5px 14px; font-size:0.80rem; font-weight:700; border-color:#6366f1; color:#c7d2fe;">📸 Snapshot to Slot</button>
+              </div>
+            </div>
+
+            <!-- Snapshot & AI Evidence Evaluation Result Card -->
+            <div id="strictNoteEvaluationCard" style="margin-top:16px; background:rgba(15,23,42,0.8); border:1px solid #334155; border-radius:8px; padding:12px 16px; display:none;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <strong style="font-size:0.84rem; color:#e2e8f0; display:flex; align-items:center; gap:6px;">
+                  <span>🤖</span> AI EVIDENCE EVALUATION (NOTEPAD SNAPSHOT)
+                </strong>
+                <span id="strictNoteEvalStatusBadge" class="badge" style="font-weight:700; font-size:0.75rem; padding:3px 10px; border-radius:12px;">EVALUATING</span>
+              </div>
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap:8px; font-size:0.78rem; margin-bottom:8px;">
+                <div><span style="color:var(--text-secondary);">Subject Relevance:</span> <strong id="strictNoteEvalRelevance" style="color:#cbd5e1;">--</strong></div>
+                <div><span style="color:var(--text-secondary);">Meaningful Content:</span> <strong id="strictNoteEvalMeaningful" style="color:#cbd5e1;">--</strong></div>
+                <div><span style="color:var(--text-secondary);">Progress Observed:</span> <strong id="strictNoteEvalProgress" style="color:#cbd5e1;">--</strong></div>
+                <div><span style="color:var(--text-secondary);">Confidence:</span> <strong id="strictNoteEvalConfidence" style="color:#cbd5e1;">--</strong></div>
+              </div>
+              <div id="strictNoteEvalSummary" style="font-size:0.80rem; color:#94a3b8; line-height:1.5;"></div>
+              <div id="strictNoteEvalConcerns" style="font-size:0.75rem; color:#f87171; margin-top:4px;"></div>
+              <div style="font-size:0.72rem; color:#64748b; margin-top:6px; font-family:monospace;">
+                SHA-256: <span id="strictNoteEvalHash">--</span> &bull; Revision: <span id="strictNoteEvalRev">1</span>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -4493,6 +5306,30 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <div style="display:flex;align-items:center;gap:8px;">
               <span class="badge" id="strictAndroidPermissionBadge" style="background:rgba(239,68,68,0.15);color:#ef4444;border:1px solid #ef4444;font-size:0.75rem;padding:3px 10px;border-radius:12px;font-weight:700;">RESTRICTED</span>
               <span class="status-pill" id="strictAndroidSyncStatus" style="font-size:0.72rem;">SYNCING (30s)</span>
+            </div>
+          </div>
+
+          <!-- Section 8 Mandatory 5 Independent Fields -->
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:14px 0;background:#060d17;border:1px solid #1e293b;border-radius:10px;padding:12px;">
+            <div>
+              <div style="font-size:0.70rem;color:#64748b;font-weight:700;letter-spacing:0.04em;">ANDROID DEVICE</div>
+              <div id="fieldAndroidDeviceStatus" style="font-size:0.95rem;font-weight:800;color:#10b981;margin-top:2px;">CONNECTED</div>
+            </div>
+            <div>
+              <div style="font-size:0.70rem;color:#64748b;font-weight:700;letter-spacing:0.04em;">APP USAGE</div>
+              <div id="fieldAndroidAppUsageStatus" style="font-size:0.95rem;font-weight:800;color:#00d2ff;margin-top:2px;">ACTIVE</div>
+            </div>
+            <div>
+              <div style="font-size:0.70rem;color:#64748b;font-weight:700;letter-spacing:0.04em;">PHONE LOCK</div>
+              <div id="fieldAndroidPhoneLockStatus" style="font-size:0.95rem;font-weight:800;color:#38bdf8;margin-top:2px;">LOCKED</div>
+            </div>
+            <div>
+              <div style="font-size:0.70rem;color:#64748b;font-weight:700;letter-spacing:0.04em;">LAST ACTIVITY</div>
+              <div id="fieldAndroidLastActivity" style="font-size:0.95rem;font-weight:800;color:#f8fafc;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">StrictRecords</div>
+            </div>
+            <div>
+              <div style="font-size:0.70rem;color:#64748b;font-weight:700;letter-spacing:0.04em;">LAST REPORT</div>
+              <div id="fieldAndroidLastReport" style="font-size:0.95rem;font-weight:800;color:#94a3b8;margin-top:2px;">Just now</div>
             </div>
           </div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:14px;margin:16px 0;">
@@ -4995,6 +5832,244 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           </div>
 
         </div>
+            <!-- ── DIET, FITNESS & GLOBAL HEALTH SECTION ── -->
+      <section class="app-page" id="page-health">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:20px; flex-wrap:wrap; gap:12px;">
+          <div>
+            <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+              <h2 style="font-size:1.45rem; font-weight:800; color:var(--text);">Diet, Fitness &amp; Global Health</h2>
+              <span class="badge" style="background:rgba(16,185,129,0.15); color:#10b981; border:1px solid #10b981; font-size:0.70rem;">GLOBALLY SYNCHRONIZED</span>
+            </div>
+            <div style="font-size:0.80rem; color:var(--text-secondary);">
+              Authoritative Health Data Store · Real-time Cross-Device Synchronization across Android APK, Windows EXE &amp; Web Dashboard
+            </div>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <input type="date" id="healthTargetDate" style="background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px 10px; border-radius:6px; font-size:0.82rem;" onchange="refreshHealthUI(true)">
+            <button type="button" class="btn btn-secondary" onclick="document.getElementById('healthTargetDate').valueAsDate=new Date(); refreshHealthUI(true);" style="padding:6px 12px; font-size:0.82rem;">Today</button>
+            <button type="button" class="btn btn-primary" onclick="refreshHealthUI(true)" style="padding:6px 14px; font-size:0.82rem;">🔄 Refresh</button>
+            <button type="button" class="btn btn-success" onclick="openWebAddDishModal('BREAKFAST')" style="padding:6px 14px; font-size:0.82rem; background:#10b981; color:#fff; border:none; border-radius:6px; font-weight:700; cursor:pointer;">➕ Add Dish</button>
+            <button type="button" class="btn btn-info" onclick="openWebLogWorkoutModal()" style="padding:6px 14px; font-size:0.82rem; background:#0ea5e9; color:#fff; border:none; border-radius:6px; font-weight:700; cursor:pointer;">🏋️ Log Workout</button>
+          </div>
+        </div>
+
+        <!-- 4-Pillar Overview Grid -->
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:16px; margin-bottom:20px;">
+          
+          <!-- Pillar 1: Nutrition -->
+          <div class="card" style="padding:16px; border-top:3px solid #10b981;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+              <h4 style="margin:0; font-size:1.0rem; color:var(--text); display:flex; align-items:center; gap:6px;">🥗 1. Nutrition</h4>
+              <span id="healthNutrSourceBadge" class="badge" style="background:rgba(16,185,129,0.12); color:#10b981; font-size:0.65rem;">GEMMA_ESTIMATE</span>
+            </div>
+            <div style="font-size:1.45rem; font-weight:800; color:#10b981; margin-bottom:8px;" id="healthTotalCaloriesDisplay">-- kcal</div>
+            <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; text-align:center; margin-bottom:12px; font-size:0.75rem;">
+              <div style="background:var(--surface-alt); padding:6px; border-radius:6px;"><span style="color:var(--text-secondary); display:block;">Protein</span><strong id="healthProteinVal" style="color:#06b6d4;">--</strong></div>
+              <div style="background:var(--surface-alt); padding:6px; border-radius:6px;"><span style="color:var(--text-secondary); display:block;">Carbs</span><strong id="healthCarbsVal" style="color:#f59e0b;">--</strong></div>
+              <div style="background:var(--surface-alt); padding:6px; border-radius:6px;"><span style="color:var(--text-secondary); display:block;">Fat</span><strong id="healthFatVal" style="color:#ec4899;">--</strong></div>
+              <div style="background:var(--surface-alt); padding:6px; border-radius:6px;"><span style="color:var(--text-secondary); display:block;">Fiber</span><strong id="healthFiberVal" style="color:#10b981;">--</strong></div>
+            </div>
+            <div style="display:flex; justify-content:space-between; font-size:0.78rem; color:var(--text-secondary);" id="healthMealCompletionRow">
+              <span>🍳 Breakfast: <b id="healthBfStatus">--</b></span>
+              <span>🍲 Lunch: <b id="healthLuStatus">--</b></span>
+              <span>🥗 Dinner: <b id="healthDnStatus">--</b></span>
+            </div>
+          </div>
+
+          <!-- Pillar 2: Activity & Gym -->
+          <div class="card" style="padding:16px; border-top:3px solid #0ea5e9;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+              <h4 style="margin:0; font-size:1.0rem; color:var(--text); display:flex; align-items:center; gap:6px;">🏃 2. Activity &amp; Gym</h4>
+              <span id="healthActSourceBadge" class="badge" style="background:rgba(14,165,233,0.12); color:#0ea5e9; font-size:0.65rem;">MI_FITNESS</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:8px;">
+              <div style="font-size:1.45rem; font-weight:800; color:#0ea5e9;" id="healthStepsDisplay">-- steps</div>
+              <div style="font-size:0.82rem; color:var(--text-secondary);"><span id="healthActiveCalsDisplay">--</span> active kcal</div>
+            </div>
+            <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:10px;">
+              Total Burned: <strong id="healthTotalBurnedDisplay" style="color:var(--text);">-- kcal</strong> · Workouts: <strong id="healthWorkoutCountDisplay" style="color:var(--text);">0</strong> (<span id="healthWorkoutDurDisplay">0</span> min)
+            </div>
+            <!-- Sweatcoin Comparison Subcard -->
+            <div style="background:var(--surface-alt); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:0.75rem;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                <span>🪙 <b>Sweatcoin Comparison</b></span>
+                <span id="healthSweatcoinDeltaBadge" class="badge" style="background:rgba(100,116,139,0.15); color:#94a3b8; font-size:0.65rem;">CHECKING</span>
+              </div>
+              <div style="display:flex; justify-content:space-between; color:var(--text-secondary); line-height:1.4;">
+                <span>Today: <b id="healthSwToday">--</b></span>
+                <span>Yesterday: <b id="healthSwYesterday">--</b></span>
+                <span>Bonus: <b id="healthSwBonus" style="color:#10b981;">0 pts</b></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Pillar 3: Recovery -->
+          <div class="card" style="padding:16px; border-top:3px solid #8b5cf6;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+              <h4 style="margin:0; font-size:1.0rem; color:var(--text); display:flex; align-items:center; gap:6px;">🌙 3. Recovery &amp; Vitals</h4>
+              <span id="healthRecSourceBadge" class="badge" style="background:rgba(139,92,246,0.12); color:#8b5cf6; font-size:0.65rem;">MI_FITNESS</span>
+            </div>
+            <div style="font-size:1.45rem; font-weight:800; color:#8b5cf6; margin-bottom:8px;" id="healthSleepDisplay">--</div>
+            <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.80rem; margin-bottom:8px;">
+              <span style="color:var(--text-secondary);">Resting Heart Rate:</span>
+              <strong id="healthRestingHrDisplay" style="color:#ef4444; font-size:0.95rem;">-- bpm</strong>
+            </div>
+            <div style="font-size:0.75rem; color:var(--text-secondary); line-height:1.4;" id="healthHrObservation">
+              Resting heart rate data pending wearable sync.
+            </div>
+          </div>
+
+          <!-- Pillar 4: Hydration Tracker -->
+          <div class="card" style="padding:16px; border-top:3px solid #06b6d4;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+              <h4 style="margin:0; font-size:1.0rem; color:var(--text); display:flex; align-items:center; gap:6px;">💧 4. Hourly Hydration</h4>
+              <span id="healthHydSourceBadge" class="badge" style="background:rgba(6,182,212,0.12); color:#06b6d4; font-size:0.65rem;">GEMMA_VALIDATED</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:8px;">
+              <div style="font-size:1.45rem; font-weight:800; color:#06b6d4;" id="healthHydrationApprovedDisplay">0 / 8 Approved</div>
+              <div style="font-size:0.90rem; font-weight:700; color:#10b981;" id="healthHydrationPointsDisplay">+0 pts</div>
+            </div>
+            <div style="font-size:0.75rem; color:var(--text-secondary); margin-bottom:10px;">
+              Transparent Bottle · Opaque Live Drinking Capture · Glass · Location-Aware 9 AM–3 PM &amp; ≥4 PM · +1 pt per approved slot.
+            </div>
+            <div id="healthHydrationSlotsPills" style="display:flex; gap:4px; flex-wrap:wrap; margin-bottom:10px;"></div>
+            <div id="healthFaceAndPlacesSyncBar" style="border-top:1px solid var(--border); padding-top:8px; font-size:0.72rem; color:var(--text-secondary); display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+              <span id="healthFaceSyncBadge">Face Profile: Checking…</span>
+              <span id="healthVerifiedPlacesBadge">Location: Managed via Home Registry</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Strict Source Attribution Guarantee Banner -->
+        <div style="background:rgba(15,23,42,0.6); border:1px solid var(--border); border-radius:8px; padding:10px 14px; margin-bottom:20px; font-size:0.75rem; color:var(--text-secondary); line-height:1.5;">
+          🛡️ <b>Strict Data Authority &amp; Source Attribution Guarantee:</b>
+          Estimated food intake calories and wearable-reported active/total burned calories are maintained as independent measurements with clear source attribution (<code style="color:#10b981;">GEMMA_ESTIMATE</code>, <code style="color:#0ea5e9;">MI_FITNESS</code>, <code style="color:#f59e0b;">SWEATCOIN</code>, <code style="color:#06b6d4;">GYM_SUBMISSION</code>). They are never combined or fabricated.
+        </div>
+
+        <!-- Detailed Meals & Workouts Two-Column Section -->
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(400px, 1fr)); gap:16px;">
+          <!-- Left Column: Food Journal Meals & Dishes -->
+          <div class="card" style="padding:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+              <h3 style="margin:0; font-size:1.1rem; color:var(--text);">🍽️ Daily Food Journal</h3>
+              <div style="display:flex; gap:6px;">
+                <button type="button" class="btn btn-secondary" onclick="openWebAddDishModal('BREAKFAST')" style="padding:3px 8px; font-size:0.72rem;">+ Breakfast</button>
+                <button type="button" class="btn btn-secondary" onclick="openWebAddDishModal('LUNCH')" style="padding:3px 8px; font-size:0.72rem;">+ Lunch</button>
+                <button type="button" class="btn btn-secondary" onclick="openWebAddDishModal('DINNER')" style="padding:3px 8px; font-size:0.72rem;">+ Dinner</button>
+              </div>
+            </div>
+            <div id="healthDetailedMealsContainer" style="display:flex; flex-direction:column; gap:12px;"></div>
+          </div>
+
+          <!-- Right Column: Gym Workouts & Sessions -->
+          <div class="card" style="padding:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+              <h3 style="margin:0; font-size:1.1rem; color:var(--text);">🏋️ Recorded Gym &amp; Workout Sessions</h3>
+              <button type="button" class="btn btn-primary" onclick="openWebLogWorkoutModal()" style="padding:3px 8px; font-size:0.72rem;">+ Log Workout</button>
+            </div>
+            <div id="healthWorkoutsListContainer" style="display:flex; flex-direction:column; gap:10px;"></div>
+          </div>
+        </div>
+
+        <!-- Web Add Dish Modal -->
+        <div id="webAddDishModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.7); z-index:9999; align-items:center; justify-content:center;">
+          <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:20px; width:min(500px, 92vw); max-height:90vh; overflow-y:auto;">
+            <h3 style="margin-top:0; font-size:1.15rem; color:var(--text);">➕ Add Dish to Food Catalogue</h3>
+            <div style="display:grid; gap:10px; font-size:0.82rem;">
+              <label>Meal Slot:
+                <select id="webAddDishSlot" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+                  <option value="BREAKFAST">Breakfast</option>
+                  <option value="LUNCH">Lunch</option>
+                  <option value="DINNER">Dinner</option>
+                </select>
+              </label>
+              <label>Food Category:
+                <select id="webAddDishCategory" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;" onchange="onWebDishCategoryChange()">
+                  <option value="DOSA">Dosa Varieties (Plain, Ghee, Masala, Paneer, Mushroom, Onion, Egg...)</option>
+                  <option value="IDLI">Idli Varieties (Plain, Mini, Podi, Ghee Podi, Sambar, Rava...)</option>
+                  <option value="CHAPATHI">Chapathi &amp; Roti (Plain, Wheat, Multigrain, Aloo, Paneer...)</option>
+                  <option value="ROTI">Roti Varieties (Phulka, Tandoori, Butter, Roomali...)</option>
+                  <option value="NAAN">Naan Varieties (Plain, Butter, Garlic, Cheese, Paneer...)</option>
+                  <option value="PAROTTA">Parotta Varieties (Malabar, Ceylon, Veg, Egg...)</option>
+                  <option value="SANDWICH">Sandwich Varieties (Veg, Paneer, Mushroom, Chicken, Egg...)</option>
+                  <option value="RICE">Rice Varieties (White, Lemon, Tomato, Curd, Biryani...)</option>
+                  <option value="OATS">Oats &amp; Porridge</option>
+                  <option value="KANJI">Kanji Varieties</option>
+                  <option value="CUSTOM">Custom Dish Name</option>
+                </select>
+              </label>
+              <label>Dish Name / Variety:
+                <input type="text" id="webAddDishName" placeholder="e.g. Masala Dosa, Ghee Dosa, Paneer Sandwich" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+              </label>
+              <label>Key Ingredients (Optional):
+                <input type="text" id="webAddDishIngredients" placeholder="e.g. Rice batter, potato masala, ghee" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+              </label>
+              <label>Cooking Method:
+                <input type="text" id="webAddDishCooking" placeholder="e.g. Tawa roasted with ghee, Steamed, Grilled" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+              </label>
+              <label>Serving / Portion / Pieces:
+                <input type="text" id="webAddDishServing" value="2 pieces" placeholder="e.g. 2 pieces or 1 bowl" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+              </label>
+            </div>
+            <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
+              <button type="button" class="btn btn-secondary" onclick="closeWebAddDishModal()" style="padding:6px 14px;">Cancel</button>
+              <button type="button" class="btn btn-success" onclick="submitWebAddDish()" style="padding:6px 14px; background:#10b981; color:#fff; border:none; border-radius:6px; font-weight:700; cursor:pointer;">💾 Confirm &amp; Save Dish</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Web Log Workout Modal -->
+        <div id="webLogWorkoutModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.7); z-index:9999; align-items:center; justify-content:center;">
+          <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:20px; width:min(500px, 92vw); max-height:90vh; overflow-y:auto;">
+            <h3 style="margin-top:0; font-size:1.15rem; color:var(--text);">🏋️ Log Gym Exercise / Workout</h3>
+            <div style="display:grid; gap:10px; font-size:0.82rem;">
+              <label>Exercise Name:
+                <input type="text" id="webLogWkName" placeholder="e.g. Bench Press, Biceps Curl, Treadmill Run" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+              </label>
+              <label>Exercise Category:
+                <select id="webLogWkCategory" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+                  <option value="GYM_STRENGTH">Strength Training (Sets, Reps, Weight)</option>
+                  <option value="CARDIO">Cardio / Treadmill (Duration, Speed, Distance)</option>
+                  <option value="HIIT">High-Intensity Interval Training</option>
+                  <option value="FLEXIBILITY">Stretching / Flexibility</option>
+                  <option value="OTHER">Other Exercise</option>
+                </select>
+              </label>
+              <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+                <label>Sets:
+                  <input type="number" id="webLogWkSets" value="3" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+                </label>
+                <label>Reps:
+                  <input type="number" id="webLogWkReps" value="12" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+                </label>
+                <label>Weight (kg):
+                  <input type="number" id="webLogWkWeight" value="20" step="0.5" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+                </label>
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+                <label>Duration (mins):
+                  <input type="number" id="webLogWkDuration" value="30" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+                </label>
+                <label>Distance (km):
+                  <input type="number" id="webLogWkDistance" value="0" step="0.1" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+                </label>
+                <label>Speed (km/h):
+                  <input type="number" id="webLogWkSpeed" value="0" step="0.1" style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+                </label>
+              </div>
+              <label>Notes:
+                <input type="text" id="webLogWkNotes" placeholder="e.g. 3 sets x 12 reps @ 20kg. Completed smoothly." style="width:100%; background:var(--surface-alt); color:var(--text); border:1px solid var(--border); padding:6px; border-radius:6px; margin-top:4px;">
+              </label>
+            </div>
+            <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
+              <button type="button" class="btn btn-secondary" onclick="closeWebLogWorkoutModal()" style="padding:6px 14px;">Cancel</button>
+              <button type="button" class="btn btn-info" onclick="submitWebLogWorkout()" style="padding:6px 14px; background:#0ea5e9; color:#fff; border:none; border-radius:6px; font-weight:700; cursor:pointer;">💾 Record &amp; Sync Workout</button>
+            </div>
+          </div>
+        </div>
+
+      </section>
+
       </section>
 
       <!-- AUTHORIZED EVENT EXIT MODAL (Feature C) -->
@@ -5524,6 +6599,27 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               <div style="padding:16px; text-align:center; color:var(--text-muted); font-size:0.80rem;">Loading Android device permissions...</div>
             </div>
           </div>
+
+          <!-- 3. INTERACTIVE ASSISTANT & PERMISSION APPROVAL QUEUE -->
+          <div class="card" style="margin-bottom:18px; border-color:rgba(245,158,11,0.35);">
+            <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <div>
+                <span class="card-title">Gemini Assistant &bull; Permission Requests &amp; Unlocks</span>
+                <div style="font-size:0.74rem; color:var(--text-muted); margin-top:2px;">Synced across Android APK, Windows EXE &amp; Web Dashboard &bull; Admin PIN required to approve exceptions</div>
+              </div>
+              <button class="btn btn-outline btn-sm" onclick="loadAssistantRequestsQueue()">↻ Refresh Queue</button>
+            </div>
+
+            <div style="display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap;">
+              <input type="text" id="webAssistantPromptInput" placeholder="e.g. Unlock Instagram for 15 minutes / Activate Gym Mode / Request YouTube access" style="flex:1; min-width:220px; padding:8px 10px; border-radius:8px; border:1px solid var(--border); background:var(--surface-alt); color:var(--text); font-size:0.82rem;" />
+              <button class="btn btn-primary btn-sm" onclick="submitWebAssistantIntent()">Ask Assistant</button>
+            </div>
+            <div id="webAssistantReplyBox" style="display:none; background:var(--surface-alt); border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:12px; font-size:0.80rem;"></div>
+
+            <div id="assistantRequestsQueueGrid" style="display:flex; flex-direction:column; gap:10px;">
+              <div style="padding:12px; text-align:center; color:var(--text-muted); font-size:0.80rem;">Loading synced request history...</div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -5703,25 +6799,31 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <div id="toastContainer"></div>
 
 <!-- ADMINISTRATOR KEY PIN MODAL (Initial Key: 1234) -->
-<div id="adminPinModal" style="position:fixed; inset:0; background:rgba(0,0,0,0.85); backdrop-filter:blur(8px); display:none; align-items:center; justify-content:center; z-index:1000005; padding:20px 10px;">
-  <div class="card" style="max-width:380px; width:100%; padding:24px; border-color:rgba(139,92,246,0.4); box-shadow:0 16px 48px rgba(0,0,0,0.8); border-radius:14px; text-align:center;">
-    <div style="font-size:2.2rem; margin-bottom:8px;">🔐</div>
-    <h3 style="font-size:1.25rem; font-weight:800; color:var(--text); margin-bottom:4px;">Administrator Access</h3>
-    <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:14px;" id="adminPinReasonText">Enter 4-digit key to unlock protected administrator controls</div>
-
-    <div id="adminPinInitialNoticeModal" style="display:none; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.3); border-radius:6px; padding:6px 10px; margin-bottom:14px; font-size:0.74rem; color:var(--gold);">
-      ⚠️ Initial setup key (1234) is active. Please update this key in Settings.
+<!-- ADMINISTRATOR PIN MODAL -->
+<div id="adminPinModal" style="position:fixed; inset:0; background:rgba(7,19,14,0.86); backdrop-filter:blur(8px); display:none; align-items:center; justify-content:center; z-index:1000005; padding:20px 12px;">
+  <div class="card" style="max-width:390px; width:100%; padding:22px; background:#0F271E; border:1.5px solid #C5A153; box-shadow:0 16px 44px rgba(0,0,0,0.75); border-radius:16px; text-align:left; color:#F5F0E4;">
+    <div style="display:flex; align-items:center; gap:10px; margin-bottom:6px;">
+      <div style="width:36px; height:36px; border-radius:10px; background:#193A2D; border:1px solid rgba(197,161,83,0.45); display:flex; align-items:center; justify-content:center; font-size:1.15rem;">🛡️</div>
+      <div>
+        <h3 style="font-size:1.05rem; font-weight:800; color:#F5F0E4; margin:0; letter-spacing:0.02em;">Administrator Authentication</h3>
+        <div style="font-size:0.75rem; color:#B7C9BE; margin-top:2px;" id="adminPinReasonText">Enter Administrator PIN to unlock protected controls</div>
+      </div>
     </div>
 
-    <div style="margin-bottom:14px;">
-      <input type="password" id="adminPinInput" maxlength="8" inputmode="numeric" placeholder="••••" style="width:180px; text-align:center; font-size:1.8rem; letter-spacing:10px; padding:10px 14px; background:var(--surface-alt); border:2px solid var(--border); border-radius:10px; color:var(--text); outline:none; transition:border-color 0.2s;">
+    <div id="adminPinInitialNoticeModal" style="display:none; background:rgba(197,161,83,0.14); border:1px solid rgba(197,161,83,0.4); border-radius:8px; padding:7px 10px; margin:10px 0 12px; font-size:0.74rem; color:#E8CF90;">
+      ⚠️ Initial administrator setup key is active. Please rotate your PIN in Settings.
     </div>
 
-    <div id="adminPinError" style="display:none; color:#ef4444; font-size:0.78rem; font-weight:700; margin-bottom:12px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.3); border-radius:6px; padding:6px 10px;"></div>
+    <div style="display:flex; align-items:center; gap:8px; margin:14px 0 12px;">
+      <input type="password" id="adminPinInput" maxlength="8" inputmode="numeric" autocomplete="off" placeholder="Enter PIN" style="flex:1; text-align:center; font-size:1.25rem; letter-spacing:6px; padding:10px 12px; background:#0B1E17; border:1.5px solid rgba(197,161,83,0.55); border-radius:10px; color:#F5F0E4; outline:none;">
+      <button type="button" class="btn btn-outline btn-sm" id="adminPinToggleVisBtn" style="padding:10px 12px; border-color:rgba(197,161,83,0.45); color:#E8CF90;" onclick="const i=document.getElementById('adminPinInput'); if(i){ const show=i.type==='password'; i.type=show?'text':'password'; this.textContent=show?'Hide':'Show'; }">Show</button>
+    </div>
 
-    <div style="display:flex; gap:10px; justify-content:center;">
-      <button type="button" class="btn btn-outline btn-sm" id="adminPinCancelBtn" style="min-width:90px;" onclick="cancelAdminPinDialog()">Cancel</button>
-      <button type="button" class="btn btn-primary btn-sm" id="adminPinSubmitBtn" style="min-width:110px;" onclick="submitAdminPinDialog()">Verify &amp; Unlock</button>
+    <div id="adminPinError" style="display:none; color:#FCA5A5; font-size:0.78rem; font-weight:700; margin-bottom:12px; background:rgba(185,28,28,0.18); border:1px solid rgba(248,113,113,0.4); border-radius:8px; padding:7px 10px;"></div>
+
+    <div style="display:flex; gap:10px; justify-content:flex-end;">
+      <button type="button" class="btn btn-outline btn-sm" id="adminPinCancelBtn" style="min-width:92px; border-color:#4B6B5C; color:#D4DED7;" onclick="cancelAdminPinDialog()">Cancel</button>
+      <button type="button" class="btn btn-primary btn-sm" id="adminPinSubmitBtn" style="min-width:118px; background:#C5A153; color:#0B1E17; font-weight:800; border:none;" onclick="submitAdminPinDialog()">Confirm PIN</button>
     </div>
   </div>
 </div>
@@ -5789,7 +6891,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div>
         <div style="font-size:0.68rem; font-weight:800; color:var(--primary); letter-spacing:1.2px; text-transform:uppercase; margin-bottom:2px;">TASK TYPE: WAKE_UP</div>
         <h3 style="font-size:1.18rem; font-weight:800; color:var(--text); margin-bottom:4px;">🌅 WAKE-UP VERIFICATION</h3>
-        <div style="font-size:0.75rem; color:var(--text-secondary);">Proof window: <span style="color:var(--primary); font-weight:700;">07:00 AM – 09:30 AM</span> &bull; Mandatory: 20s Live Camera Check &bull; Optional: Bluetooth Earbuds &amp; Wake-Up Audio</div>
+        <div style="font-size:0.75rem; color:var(--text-secondary);">Proof window: <span style="color:var(--primary); font-weight:700;">07:00 AM – 11:00 AM (College) / 09:00 AM (Holiday)</span> &bull; Mandatory: 10s Live Camera Check &bull; Optional: Bluetooth Earbuds &amp; Wake-Up Audio</div>
       </div>
       <button onclick="closeWakeupModal()" style="background:none; border:none; color:var(--text-muted); cursor:pointer; font-size:1.2rem; padding:0 4px;">✕</button>
     </div>
@@ -6039,6 +7141,32 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div style="display:flex; justify-content:flex-end; gap:16px;">
       <button class="btn btn-outline btn-sm" onclick="closeModal('adminOverrideModal')" style="min-width:80px; padding:6px 14px;">Cancel</button>
       <button class="btn btn-primary btn-sm" onclick="submitAdminOverride()" style="min-width:120px; padding:6px 14px;">Authorize Release</button>
+    </div>
+  </div>
+</div>
+
+<!-- TAMPERING OVERRIDE MODAL -->
+<div id="ytTamperOverrideModal" style="position:fixed; inset:0; background:rgba(0,0,0,0.85); display:none; align-items:center; justify-content:center; z-index:1000000;">
+  <div class="card" style="max-width:400px; width:92%; padding:24px; border:1px solid #ef4444; box-shadow:0 12px 36px rgba(0,0,0,0.8); border-radius:12px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+      <h3 style="font-size:1.05rem; font-weight:800; color:#ef4444; margin:0;">OVERRIDE TAMPERING LOCK</h3>
+      <button type="button" class="btn btn-outline btn-sm" onclick="closeModal('ytTamperOverrideModal')" style="padding:4px 8px; font-size:0.75rem;">✕</button>
+    </div>
+    <p style="font-size:0.80rem; color:var(--text-secondary); margin-bottom:14px; line-height:1.4;">
+      Enter Administrator PIN and a justification reason to manually override and release this anti-tampering lock.
+    </p>
+    <input type="hidden" id="ytTamperOverrideIncidentId">
+    <div style="margin-bottom:12px;">
+      <label style="font-size:0.72rem; font-weight:700; color:var(--text-muted); text-transform:uppercase; display:block; margin-bottom:4px;">Administrator PIN</label>
+      <input type="password" id="ytTamperOverridePin" value="1234" placeholder="Enter PIN (Default: 1234)" style="width:100%; background:var(--surface-alt); border:1px solid var(--border); padding:8px 12px; border-radius:8px; color:var(--text); font-size:0.95rem; box-sizing:border-box;">
+    </div>
+    <div style="margin-bottom:16px;">
+      <label style="font-size:0.72rem; font-weight:700; color:var(--text-muted); text-transform:uppercase; display:block; margin-bottom:4px;">Override Justification Reason</label>
+      <input type="text" id="ytTamperOverrideReason" placeholder="e.g. Authorized maintenance / test" style="width:100%; background:var(--surface-alt); border:1px solid var(--border); padding:8px 12px; border-radius:8px; color:var(--text); font-size:0.85rem; box-sizing:border-box;">
+    </div>
+    <div style="display:flex; justify-content:flex-end; gap:12px;">
+      <button type="button" class="btn btn-outline btn-sm" onclick="closeModal('ytTamperOverrideModal')" style="min-width:80px;">Cancel</button>
+      <button type="button" class="btn btn-danger btn-sm" onclick="submitTamperOverride()" style="min-width:120px;">Authorize Release</button>
     </div>
   </div>
 </div>
@@ -6740,9 +7868,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         </div>
         <p id="lockCurrentStatus" class="lock-status-message">Your score does not meet the required unlock threshold.</p>
         <div id="lockScoreThreshold" class="lock-score-line">
-          Score <span id="lockCurrentPoints">0</span>/100 • Unlocks at <span id="lockRequiredPoints">80</span> points
+          Score <span id="lockCurrentPoints">Unavailable</span>/100 • Unlocks at <span id="lockRequiredPoints">Unavailable</span> points
         </div>
-        <div style="width:100%; height:8px; background:rgba(255,255,255,0.1); border-radius:4px; margin-top:8px; overflow:hidden;">
+        <div id="lockScoreProgressTrack" role="progressbar" aria-label="Confirmed score progress" aria-valuemin="0" aria-valuemax="80" aria-valuetext="Confirmed score progress unavailable" style="width:100%; height:8px; background:rgba(255,255,255,0.1); border-radius:4px; margin-top:8px; overflow:hidden;">
           <div id="lockProgressBarFill" style="width:0%; height:100%; background:var(--primary); transition:width 0.3s ease;"></div>
         </div>
       </div>
@@ -9008,11 +10136,415 @@ window.addEventListener('focus',()=>{
   if(document.getElementById('page-controls')?.classList.contains('active'))loadStrictbotPcSettings();
 });
 
+// Three-section navigation and unified cross-page search.
+const PRIMARY_SECTION_DEFAULTS = { home: 'dashboard', focus: 'focus', settings: 'settings' };
+const PRIMARY_SECTION_ROUTES = {
+  home: new Set(['dashboard','cockpit','tasks','score','privileges','reports','history','events','health','marketplace']),
+  focus: new Set(['focus','focus-history','strict-session','controls','notepad','family']),
+  settings: new Set(['settings','devices','accessibility','admin'])
+};
+const GLOBAL_SEARCH_PAGES = [
+  {title:'Home overview',detail:'Home · dashboard',route:'dashboard',terms:'home dashboard overview points today'},
+  {title:'Tasks & routines',detail:'Home · tasks',route:'tasks',terms:'tasks routine schedule bath gym hydration hourly wake-up'},
+  {title:'Daily score',detail:'Home · productivity',route:'score',terms:'score productivity breakdown'},
+  {title:'Rewards & privileges',detail:'Home · rewards',route:'privileges',terms:'rewards privileges marketplace coins'},
+  {title:'Coins & marketplace',detail:'Home · rewards',route:'marketplace',terms:'coins marketplace packages purchases'},
+  {title:'Points history',detail:'Home · ledger',route:'history',terms:'points history transactions ledger gains losses'},
+  {title:'Statistics & reports',detail:'Home · analytics',route:'reports',terms:'statistics reports charts analytics'},
+  {title:'Diet & health',detail:'Home · wellness',route:'health',terms:'diet health meal hydration gym wellness'},
+  {title:'Official events',detail:'Home · events',route:'events',terms:'events college exam attendance'},
+  {title:'Focus session',detail:'Focus Session · overview',route:'focus',terms:'focus session timer start stop'},
+  {title:'Strict Session readiness',detail:'Focus Session · strict session',route:'strict-session',terms:'strict session camera hardware readiness submission'},
+  {title:'App & website controls',detail:'Focus Session · controls',route:'controls',terms:'apps websites restrictions browser extension controls'},
+  {title:'Family Mode',detail:'Focus Session · protected family time',route:'family',terms:'family mode schedule inactivity watchdog microphone interruption'},
+  {title:'Session history',detail:'Focus Session · history',route:'focus-history',terms:'focus session history duration'},
+  {title:'Session notes',detail:'Focus Session · notes',route:'notepad',terms:'session notes notepad evidence'},
+  {title:'Preferences & routines',detail:'Settings · preferences',route:'settings',terms:'settings preferences routines notifications appearance'},
+  {title:'Connected devices',detail:'Settings · devices',route:'devices',terms:'devices android windows connection synchronization'},
+  {title:'Accessibility monitoring',detail:'Settings · permissions',route:'accessibility',terms:'accessibility service permissions monitoring'},
+  {title:'Evidence review',detail:'Settings · protected review',route:'admin',terms:'evidence proof submissions approvals review',protected:true},
+  {title:'Admin console',detail:'Settings · protected',route:'admin',terms:'admin administration diagnostics rules',protected:true}
+];
+let globalSearchTimer = 0;
+let globalSearchRequest = 0;
+let globalSearchResults = [];
+
+function primarySectionForPage(pageId) {
+  for (const [section, routes] of Object.entries(PRIMARY_SECTION_ROUTES)) if (routes.has(pageId)) return section;
+  return 'home';
+}
+
+function updatePrimaryNavigation(section, routeId) {
+  const primary = section || 'home';
+  const primaryLabels = {home:'Home',focus:'Focus Session',settings:'Settings'};
+  const pageTitle = `StrictRecords · ${primaryLabels[primary] || 'Home'}`;
+  document.title = pageTitle;
+  if (!window.__strictRecordsTitleBridgeReady) {
+    window.__strictRecordsTitleBridgeReady = true;
+    window.addEventListener('pywebviewready', () => {
+      const activePage=document.querySelector('.app-page.active')?.id?.replace(/^page-/,'') || 'dashboard';
+      const activeSection=primarySectionForPage(activePage);
+      if(window.pywebview?.api?.set_window_title) Promise.resolve(window.pywebview.api.set_window_title(activeSection)).catch(()=>{});
+    }, {once:true});
+  }
+  if (window.pywebview?.api?.set_window_title) {
+    Promise.resolve(window.pywebview.api.set_window_title(primary)).catch(() => {});
+  }
+  document.querySelectorAll('[data-primary-section]').forEach(button => {
+    const active = button.dataset.primarySection === primary;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-current', active ? 'page' : 'false');
+  });
+  document.querySelectorAll('.secondary-route-group').forEach(group => {
+    group.hidden = group.dataset.section !== primary;
+  });
+  document.querySelectorAll('.secondary-route-item').forEach(button => {
+    const active = button.dataset.routeId === routeId;
+    button.classList.toggle('is-active', active);
+    if (active) button.setAttribute('aria-current','page'); else button.removeAttribute('aria-current');
+  });
+  const mobileRoutes = document.getElementById('mobileRouteNav');
+  const activeGroup = document.querySelector(`.secondary-route-group[data-section="${primary}"]`);
+  if (mobileRoutes && activeGroup) {
+    mobileRoutes.replaceChildren();
+    activeGroup.querySelectorAll('.secondary-route-item').forEach(source => {
+      const item = document.createElement('button');
+      item.type = 'button'; item.className = 'mobile-route-item';
+      item.textContent = source.innerText.replace(/\s+Protected$/, '').trim();
+      const active = source.dataset.routeId === routeId;
+      item.classList.toggle('is-active', active);
+      if (active) item.setAttribute('aria-current','page');
+      item.addEventListener('click', () => source.click());
+      mobileRoutes.appendChild(item);
+    });
+  }
+}
+
+function switchPrimarySection(section) {
+  void navAppPage(PRIMARY_SECTION_DEFAULTS[section] || 'dashboard');
+}
+
+function filterFocusSessionRows(query) {
+  const body = document.getElementById('focusHistoryTableBody');
+  if (!body) return;
+  const normalized = String(query || '').trim().toLowerCase();
+  body.querySelectorAll('tr').forEach(row => {
+    const placeholder = row.querySelector('td[colspan]');
+    row.hidden = !!normalized && !placeholder && !row.innerText.toLowerCase().includes(normalized);
+  });
+}
+
+async function openFocusSessionHistory(query = '') {
+  await navAppPage('focus');
+  updatePrimaryNavigation('focus','focus-history');
+  await loadFocusCenterData();
+  filterFocusSessionRows(query);
+  document.getElementById('focusHistoryTableBody')?.closest('.card')?.scrollIntoView({behavior:'smooth',block:'start'});
+}
+
+async function openStrictSessionNotes() {
+  await navAppPage('strict-session');
+  updatePrimaryNavigation('focus','notepad');
+  setTimeout(() => { if (typeof toggleStrictNotepad === 'function') toggleStrictNotepad(); }, 100);
+}
+
+async function openAccessibilityMonitoring() {
+  await navAppPage('settings');
+  updatePrimaryNavigation('settings','accessibility');
+  document.getElementById('accessibilityMonitoringPanel')?.scrollIntoView({behavior:'smooth',block:'start'});
+}
+
+function globalSearchText(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string' || typeof value === 'number') return String(value);
+  return '';
+}
+
+async function collectGlobalSearchResults(query, requestId) {
+  const normalized = query.toLowerCase();
+  const pageResults = GLOBAL_SEARCH_PAGES.filter(item => `${item.title} ${item.detail} ${item.terms}`.toLowerCase().includes(normalized))
+    .slice(0, 4).map(item => ({...item,type:'page'}));
+  const results = [];
+  const getJson = async path => {
+    const response = await fetch(path,{cache:'no-store'});
+    if (!response.ok) throw new Error(`Search source unavailable (${response.status})`);
+    return response.json();
+  };
+  const sources = await Promise.allSettled([
+    getJson(`/api/transactions?date=all&q=${encodeURIComponent(query)}&limit=15`),
+    getJson('/api/focus/history'),
+    getJson('/api/events/list')
+  ]);
+  if (requestId !== globalSearchRequest) return [];
+  const matches = (object, fields) => fields.map(field => globalSearchText(object?.[field])).join(' ').toLowerCase().includes(normalized);
+  const txData = sources[0].status === 'fulfilled' ? sources[0].value : {};
+  (Array.isArray(txData.transactions) ? txData.transactions : []).filter(tx => matches(tx,['title','reason','reference_id','category','source','timestamp','created_at'])).slice(0,3).forEach(tx => {
+    results.push({type:'transaction',title:globalSearchText(tx.title || tx.reason) || 'Points transaction',detail:`Points history · ${globalSearchText(tx.category || tx.source || 'Ledger')} · ${globalSearchText(tx.reference_id || tx.created_at || tx.timestamp)}`,query});
+  });
+  const sessionData = sources[1].status === 'fulfilled' ? sources[1].value : {};
+  (Array.isArray(sessionData.history) ? sessionData.history : []).filter(row => matches(row,['title','goal','session_name','focus_type','session_id','status','started_at','ended_at','start_time','end_time','actual_minutes','target_minutes'])).slice(0,3).forEach(row => {
+    results.push({type:'session',title:globalSearchText(row.title || row.goal || row.session_name) || 'Focus session',detail:`Session history · ${globalSearchText(row.status || row.started_at || row.start_time || 'Saved session')}`,query});
+  });
+  const eventData = sources[2].status === 'fulfilled' ? sources[2].value : {};
+  (Array.isArray(eventData.events) ? eventData.events : []).filter(row => matches(row,['title','name','event_name','event_date','status','location'])).slice(0,3).forEach(row => {
+    results.push({type:'event',title:globalSearchText(row.title || row.name || row.event_name) || 'Scheduled event',detail:`Official events · ${globalSearchText(row.event_date || row.status || 'Saved event')}`,query});
+  });
+  if (isCurrentAdminAuthorized()) {
+    try {
+      const proofData = await getJson('/api/evidence/list');
+      const proofs = proofData.evidence || proofData.proofs || [];
+      proofs.filter(row => matches(row,['submission_id','evidence_id','category','status','task_title','created_at'])).slice(0,2).forEach(row => {
+        results.push({type:'evidence',title:globalSearchText(row.task_title || row.submission_id || row.evidence_id) || 'Evidence record',detail:`Evidence review · ${globalSearchText(row.status || row.category || 'Review')}`,query});
+      });
+    } catch (_) { /* Protected evidence search remains unavailable without the authorized review session. */ }
+  }
+  results.push(...pageResults);
+  return results.slice(0,9);
+}
+
+function renderGlobalSearchSuggestions(rawQuery) {
+  const panel = document.getElementById('globalSearchSuggestions');
+  const query = String(rawQuery || '').trim();
+  if (!panel) return;
+  clearTimeout(globalSearchTimer);
+  const requestId = ++globalSearchRequest;
+  if (query.length < 2) {
+    panel.replaceChildren(); panel.hidden = true; globalSearchResults = []; return;
+  }
+  globalSearchResults = [];
+  panel.hidden = false;
+  panel.innerHTML = '<div class="global-search-empty" role="status">Searching pages and saved records…</div>';
+  globalSearchTimer = setTimeout(async () => {
+    const results = await collectGlobalSearchResults(query,requestId);
+    if (requestId !== globalSearchRequest || document.activeElement !== document.getElementById('globalSearchInput')) return;
+    globalSearchResults = results;
+    panel.replaceChildren();
+    if (!results.length) {
+      const empty = document.createElement('div'); empty.className = 'global-search-empty'; empty.textContent = 'No matching pages or saved records. Try a task, date, status, or points description.'; panel.appendChild(empty); return;
+    }
+    results.forEach((result,index) => {
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'global-search-option'; button.dataset.searchIndex = String(index);
+      button.setAttribute('role','option');
+      const title = document.createElement('strong'); title.textContent = result.title;
+      const detail = document.createElement('small'); detail.textContent = result.detail;
+      button.append(title,detail);
+      button.addEventListener('click',() => { void openGlobalSearchResult(result); });
+      panel.appendChild(button);
+    });
+  },260);
+}
+
+async function openGlobalSearchResult(result) {
+  const input = document.getElementById('globalSearchInput');
+  const query = result.query || input?.value || '';
+  const panel = document.getElementById('globalSearchSuggestions'); if (panel) panel.hidden = true;
+  if (input) input.blur();
+  if (result.type === 'page') {
+    if (result.route === 'focus-history') return openFocusSessionHistory(query);
+    if (result.route === 'notepad') return openStrictSessionNotes();
+    if (result.route === 'accessibility') return openAccessibilityMonitoring();
+    return navAppPage(result.route);
+  }
+  if (result.type === 'transaction') {
+    await navAppPage('history');
+    const date = document.getElementById('gpayDateFilter'); if (date) date.value = 'all';
+    await loadTransactionsHistory();
+    const search = document.getElementById('gpaySearchInput'); if (search) search.value = query;
+    handleGpaySearch(query);
+  } else if (result.type === 'session') {
+    await openFocusSessionHistory(query);
+  } else if (result.type === 'event') {
+    await navAppPage('events');
+    currentEventsFilter = 'ALL'; await loadOfficialEvents();
+    document.querySelectorAll('#officialEventsListContainer > *').forEach(card => card.hidden = !card.innerText.toLowerCase().includes(query.toLowerCase()));
+  } else if (result.type === 'evidence') {
+    await navAppPage('admin');
+    await loadRealProofs();
+    document.querySelectorAll('#aiProofTableBody tr').forEach(row => row.hidden = !row.innerText.toLowerCase().includes(query.toLowerCase()));
+  }
+}
+
+function runGlobalSearch(event) {
+  event?.preventDefault();
+  const query = document.getElementById('globalSearchInput')?.value?.trim() || '';
+  if (!query) return;
+  if (globalSearchResults.length) void openGlobalSearchResult(globalSearchResults[0]);
+  else void navAppPage('history').then(() => {
+    const date = document.getElementById('gpayDateFilter'); if (date) date.value = 'all';
+    void loadTransactionsHistory().then(() => {
+    const input = document.getElementById('gpaySearchInput'); if (input) input.value = query;
+    handleGpaySearch(query);
+    });
+  });
+}
+
+function handleGlobalSearchKeydown(event) {
+  const panel = document.getElementById('globalSearchSuggestions');
+  if (event.key === 'Escape') { if (panel) panel.hidden = true; event.target.blur(); return; }
+  if (event.key === 'Enter') { event.preventDefault(); runGlobalSearch(event); return; }
+  if (event.key === 'ArrowDown' && panel && !panel.hidden) { event.preventDefault(); panel.querySelector('button')?.focus(); }
+}
+
+function toggleTabletSidebar() {
+  const sidebar = document.getElementById('mainSidebar');
+  const toggle = document.getElementById('tabletSidebarToggle');
+  if (!sidebar || !toggle) return;
+  const collapsed = sidebar.classList.toggle('is-collapsed');
+  toggle.setAttribute('aria-expanded',String(!collapsed));
+  toggle.setAttribute('aria-label',collapsed ? 'Expand section menu' : 'Collapse section menu');
+  toggle.title = collapsed ? 'Expand section menu' : 'Collapse section menu';
+}
+
+let homePointsRequest = 0;
+let homeLedgerVerificationState = 'pending';
+let lastHomeDayState = null;
+async function loadHomePointsSummary() {
+  const requestId = ++homePointsRequest;
+  const status = document.getElementById('homePointsStatus');
+  try {
+    const response = await fetch('/api/transactions?date=all&limit=200',{cache:'no-store'});
+    if (!response.ok) throw new Error(`Ledger request failed (${response.status})`);
+    const data = await response.json();
+    if (requestId !== homePointsRequest) return;
+    const verified = data.balance_verified === true && Number.isFinite(data.confirmed_balance)
+      && /^[0-9a-f]{64}$/.test(data.ledger_checkpoint || '') && Number.isInteger(data.ledger_revision) && data.ledger_revision > 0;
+    homeLedgerVerificationState = verified ? 'verified' : 'unverified';
+    const fresh = verified && data.sync_status === 'SYNCED';
+    const balance = document.getElementById('homePointsBalance');
+    const badge = document.getElementById('homePointsVerification');
+    const unit = document.getElementById('homePointsUnit');
+    const summary = document.querySelector('.home-points-summary');
+    if (balance) balance.textContent = verified ? String(data.confirmed_balance) : 'Balance unavailable';
+    if (unit) unit.hidden = !verified;
+    if (summary) summary.dataset.state = verified ? 'verified' : 'unverified';
+    if (badge) badge.textContent = fresh ? 'VERIFIED' : verified ? 'LAST CONFIRMED' : 'AWAITING VERIFICATION';
+    if (status) status.textContent = verified
+      ? (fresh ? `Synchronized · ${data.date || 'Current ledger'}` : 'Last confirmed ledger balance · sync may be stale')
+      : 'Waiting for verified ledger data.';
+    const metrics = data.metrics || {};
+    const earned = document.getElementById('homePointsEarned'); if (earned) earned.textContent = verified ? `+${Number(metrics.points_gained) || 0}` : 'Unavailable';
+    const deducted = document.getElementById('homePointsDeducted'); if (deducted) deducted.textContent = verified ? `−${Number(metrics.points_lost) || 0}` : 'Unavailable';
+    const pendingCount = Array.isArray(data.transactions) && Number(data.metrics?.total_entries || 0) <= data.transactions.length
+      ? data.transactions.filter(tx => tx.is_negative_proposal && tx.status === 'Proposed — Not Deducted').length : null;
+    const pending = document.getElementById('homePointsPending'); if (pending) pending.textContent = !verified || pendingCount === null ? 'Unavailable' : String(pendingCount);
+    if (lastHomeDayState) renderCockpitState(lastHomeDayState);
+    if (lastRestrictionStatus) updateRestrictionSummary(lastRestrictionStatus);
+  } catch (error) {
+    if (requestId !== homePointsRequest) return;
+    homeLedgerVerificationState = 'unverified';
+    if (status) status.textContent = 'Ledger unavailable. No balance is shown.';
+    const balance = document.getElementById('homePointsBalance'); if (balance) balance.textContent = 'Balance unavailable';
+    const unit = document.getElementById('homePointsUnit'); if (unit) unit.hidden = true;
+    const summary = document.querySelector('.home-points-summary'); if (summary) summary.dataset.state = 'unverified';
+    const badge = document.getElementById('homePointsVerification'); if (badge) badge.textContent = 'OFFLINE';
+    ['homePointsEarned','homePointsDeducted','homePointsPending'].forEach(id => { const item=document.getElementById(id); if(item)item.textContent='Unavailable'; });
+    if (lastHomeDayState) renderCockpitState(lastHomeDayState);
+    if (lastRestrictionStatus) updateRestrictionSummary(lastRestrictionStatus);
+    console.warn('Home points summary unavailable:',error);
+  }
+}
+
+let homeActivityRequest = 0;
+async function loadHomeActivityFeed() {
+  const container = document.getElementById('homeRecentActivity');
+  if (!container) return;
+  const requestId = ++homeActivityRequest;
+  const fetchJson = async path => {
+    const response = await fetch(path,{cache:'no-store'});
+    if (!response.ok) throw new Error(`Activity request failed (${response.status})`);
+    return response.json();
+  };
+  const responses = await Promise.allSettled([
+    fetchJson('/api/transactions?date=all&limit=12'),
+    fetchJson('/api/focus/history'),
+    fetchJson('/api/events/list')
+  ]);
+  if (requestId !== homeActivityRequest) return;
+  const successfulSources = responses.filter(result => result.status === 'fulfilled').length;
+  const items = [];
+  const pushItem = (type,title,detail,stamp,icon,search,delta=null,kind='neutral') => {
+    const parsed = stamp ? new Date(stamp).getTime() : NaN;
+    items.push({type,title,detail,stamp,icon,search,delta,kind,sortTime:Number.isFinite(parsed) ? parsed : 0});
+  };
+  if (responses[0].status === 'fulfilled') {
+    const transactions = responses[0].value.transactions || [];
+    transactions.forEach(tx => {
+      const proposed = tx.is_negative_proposal && tx.status === 'Proposed — Not Deducted';
+      const amount = Number(tx.amount);
+      const title = proposed ? 'Deduction proposed' : Number.isFinite(amount) && amount < 0 ? 'Points deducted' : 'Points awarded';
+      const confirmedDelta = !proposed && tx.confirmed === true && Number.isFinite(amount) && amount !== 0 ? amount : null;
+      const kind = proposed ? 'pending' : confirmedDelta === null ? 'neutral' : confirmedDelta > 0 ? 'gain' : 'deduction';
+      const icon = kind === 'gain' ? '✓' : kind === 'deduction' ? '−' : kind === 'pending' ? '!' : '•';
+      pushItem('transaction',title,globalSearchText(tx.title || tx.reason || tx.category || 'Points ledger entry'),tx.created_at || tx.timestamp || tx.date,icon,globalSearchText(tx.title || tx.reason || tx.reference_id || tx.category),confirmedDelta,kind);
+    });
+  }
+  if (responses[1].status === 'fulfilled') {
+    (responses[1].value.history || []).forEach(session => {
+      const name = globalSearchText(session.title || session.goal || session.session_name || session.focus_type || 'Focus session');
+      const minutes = Number(session.actual_minutes);
+      const status = globalSearchText(session.status || 'Recorded');
+      pushItem('session','Focus session · ' + status,`${name}${Number.isFinite(minutes) && minutes > 0 ? ` · ${minutes} min` : ''}`,session.ended_at || session.started_at || session.start_time,'◷',name);
+    });
+  }
+  if (responses[2].status === 'fulfilled') {
+    (responses[2].value.events || []).forEach(event => {
+      const name = globalSearchText(event.title || event.name || event.event_name || event.category || 'Scheduled event');
+      pushItem('event','Scheduled event',`${name}${event.status ? ` · ${globalSearchText(event.status)}` : ''}`,event.event_date ? `${event.event_date}T${event.start_time || '00:00:00'}` : event.created_at,'▦',name);
+    });
+  }
+  if (!successfulSources) {
+    container.innerHTML = '<div class="home-activity-empty" role="status">Activity records are temporarily unavailable. No local history was changed.</div>';
+    return;
+  }
+  items.sort((a,b) => b.sortTime - a.sortTime);
+  const recent = items.slice(0,5);
+  container.replaceChildren();
+  if (!recent.length) {
+    const empty = document.createElement('div'); empty.className='home-activity-empty'; empty.textContent='No activity records are available yet.'; container.appendChild(empty); return;
+  }
+  recent.forEach(item => {
+    const button = document.createElement('button'); button.type='button'; button.className='home-activity-item';
+    const icon=document.createElement('span'); icon.className='home-activity-icon'; icon.setAttribute('aria-hidden','true'); icon.textContent=item.icon;
+    icon.dataset.kind=item.kind;
+    const copy=document.createElement('span'); copy.className='home-activity-copy';
+    const title=document.createElement('strong'); title.textContent=item.title;
+    const detail=document.createElement('small'); detail.textContent=item.detail;
+    copy.append(title,detail);
+    const time=document.createElement('span'); time.className='home-activity-time'; time.textContent=item.stamp ? formatDisplayDateTime(item.stamp) : 'Time unavailable';
+    button.append(icon,copy,time);
+    if(item.delta!==null){const delta=document.createElement('span');delta.className='home-activity-delta';delta.dataset.kind=item.kind;const magnitude=Math.abs(item.delta);delta.textContent=(item.delta>0?'+':'−')+magnitude+(magnitude===1?' pt':' pts');button.appendChild(delta);}
+    button.addEventListener('click',async () => {
+      if (item.type === 'transaction') {
+        await navAppPage('history'); const date=document.getElementById('gpayDateFilter'); if(date)date.value='all';
+        await loadTransactionsHistory(); const input=document.getElementById('gpaySearchInput'); if(input)input.value=item.search; handleGpaySearch(item.search);
+      } else if (item.type === 'session') await openFocusSessionHistory(item.search);
+      else { await navAppPage('events'); currentEventsFilter='ALL'; await loadOfficialEvents(); }
+    });
+    container.appendChild(button);
+  });
+}
+
+function syncTopbarConnectionStatus() {
+  const sync = document.getElementById('pillSyncText');
+  const topSync = document.getElementById('topbarSyncText');
+  if (sync && topSync) topSync.textContent = sync.textContent || 'Sync: Checking';
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  updatePrimaryNavigation('home','dashboard');
+  loadHomePointsSummary();
+  loadHomeActivityFeed();
+  syncTopbarConnectionStatus();
+  setInterval(syncTopbarConnectionStatus,1800);
+  document.addEventListener('click',event => {
+    const search = document.getElementById('globalSearch');
+    if (search && !search.contains(event.target)) { const panel=document.getElementById('globalSearchSuggestions'); if(panel) panel.hidden=true; }
+  });
+});
+
 // 4. PAGE NAVIGATION (Section 7 & 8)
 async function navAppPage(pageId) {
-  if (pageId === 'focus') {
-    pageId = 'overview';
-  }
+  const requestedPageId = pageId;
   let subSectionTarget = null;
   if (['tasks', 'score', 'privileges', 'reports'].includes(pageId)) {
     subSectionTarget = (pageId === 'score' || pageId === 'privileges') ? 'actions' : pageId;
@@ -9034,9 +10566,11 @@ async function navAppPage(pageId) {
 
   currentTab = pageId;
   if (pageId === 'controls') { refreshBrowserExtensions(); refreshGymModeUI(); }
+  if (pageId === 'health') { refreshHealthUI(); }
   document.querySelectorAll('.app-page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.nav-item').forEach(i => i.classList.remove('active'));
   pEl.classList.add('active');
+  updatePrimaryNavigation(primarySectionForPage(requestedPageId), requestedPageId);
 
   const nEl = document.getElementById('nav-item-' + pageId);
   if (nEl) nEl.classList.add('active');
@@ -9054,9 +10588,14 @@ async function navAppPage(pageId) {
     }
   } else if (pageId === 'dashboard') {
     loadState();
+    loadHomePointsSummary();
+    loadHomeActivityFeed();
   } else if (pageId === 'strict-session') {
     loadStrictSessionData();
     refreshStrictAuditLogs();
+  } else if (pageId === 'family') {
+    if (typeof loadFamilyModeState === 'function') loadFamilyModeState();
+    if (typeof loadFamilyModeHistory === 'function') loadFamilyModeHistory();
   } else if (pageId === 'focus') {
     loadFocusCenterData();
   } else if (pageId === 'admin') {
@@ -9068,6 +10607,7 @@ async function navAppPage(pageId) {
     loadAutomaticBluetoothStatus();
     loadProfileAndMesh();
     loadAppControls();
+    loadFirebaseEcosystemStatus();
   } else if (pageId === 'evidence') {
     loadRealProofs();
   } else if (pageId === 'history') {
@@ -9080,14 +10620,17 @@ async function navAppPage(pageId) {
     loadControlCenterSettings();
     loadStartupSetting();
   } else if (pageId === 'settings') {
+    loadNotificationSettings();
+    loadNotificationHistory();
     loadMediaRestrictionsUI();
     loadGymRoutineUI();
     loadNextDayScheduleUI();
+    loadFirebaseEcosystemStatus();
     loadSettingsWebsites();
     loadSettingsAndroidApps();
     loadManagerSystemSettings();
     loadSettingsAdminKeyStatus();
-    if (typeof loadAiFallbackConfig === 'function') loadAiFallbackConfig();
+    if (typeof loadAiServiceStatus === 'function') loadAiServiceStatus();
   }
 }
 // Alias for backward compatibility
@@ -9869,53 +11412,70 @@ async function loadState() {
     const res = await fetch(`/api/state?dev_mode=${isDevMode ? 1 : 0}`);
     if (!res.ok) throw new Error(`Score state unavailable (${res.status})`);
     const st = await res.json();
+    lastHomeDayState = st;
     renderCockpitState(st);
     syncUnreadNotificationCount();
+    updateDashboardHealthSummary();
   } catch (e) {
     console.warn('API state poll note:', e);
-    currentScore = 0;
+    lastHomeDayState = null;
     const score = document.getElementById('scoreVal');
-    if (score) score.textContent = '0';
+    if (score) score.textContent = '—';
     const grade = document.getElementById('gradeBadge');
-    if (grade) grade.textContent = 'UNAVAILABLE';
+    if (grade) { grade.textContent = 'CALCULATION FAILED'; grade.dataset.scoreState = 'failed'; }
+    const scale = document.getElementById('scoreScale'); if (scale) scale.hidden = true;
     const arc = document.getElementById('scoreArc');
     if (arc) arc.style.strokeDashoffset = '219.9';
     for (const id of ['bdWakeup', 'bdBath', 'bdHourly', 'bdGym', 'bdEvidence']) {
       const el = document.getElementById(id);
-      if (el) el.textContent = '+0';
+      if (el) el.textContent = '—';
     }
     const ratio = document.getElementById('privScoreRatio');
-    if (ratio) ratio.textContent = '0 / 80';
+    if (ratio) ratio.textContent = 'Unavailable';
     const progress = document.getElementById('privProgressFill');
-    if (progress) progress.style.width = '0%';
+    if (progress) { progress.style.width = '0%'; progress.classList.add('is-unknown'); }
+    currentScore = null;
   }
 }
 
 function renderCockpitState(st) {
   if (!st) return;
   const dr = st.daily_record || {};
-  currentScore = dr.final_score !== undefined ? dr.final_score : 0;
+  const scoreValue = Number(dr.final_score);
+  const gradeValue = typeof dr.grade === 'string' ? dr.grade.trim().toUpperCase() : '';
+  const breakdown = dr.breakdown && typeof dr.breakdown === 'object' ? dr.breakdown : {};
+  const scoreCategories = ['Wake-up','Bath','Hourly','Gym','Evidence'];
+  const breakdownComplete = scoreCategories.every(key => Object.prototype.hasOwnProperty.call(breakdown,key) && Number.isFinite(Number(breakdown[key])));
+  const gradeValid = ['A+','A','B','C','D','F'].includes(gradeValue);
+  const ledgerVerified = st.point_ledger_summary?.balance_verified === true && (typeof homeLedgerVerificationState === 'undefined' || homeLedgerVerificationState === 'verified');
+  const scoreAvailable = ledgerVerified && Number.isFinite(scoreValue) && scoreValue >= 0 && scoreValue <= 100 && gradeValid && breakdownComplete;
+  const scorePending = typeof homeLedgerVerificationState === 'undefined' || homeLedgerVerificationState !== 'verified' || st.point_ledger_summary?.balance_verified !== true;
+  currentScore = scoreAvailable ? scoreValue : null;
 
   // Score value
   const sEl = document.getElementById('scoreVal');
-  if (sEl) sEl.textContent = currentScore;
+  if (sEl) sEl.textContent = scoreAvailable ? String(scoreValue) : '—';
   const gEl = document.getElementById('gradeBadge');
-  if (gEl) gEl.textContent = 'GRADE ' + (dr.grade || '-');
+  if (gEl) {
+    gEl.textContent = scoreAvailable ? `GRADE ${gradeValue}` : scorePending ? 'AWAITING VERIFICATION' : 'CALCULATION FAILED';
+    gEl.dataset.scoreState = scoreAvailable ? 'available' : scorePending ? 'pending' : 'failed';
+    gEl.dataset.grade = scoreAvailable ? gradeValue : '';
+  }
+  const scale = document.getElementById('scoreScale'); if (scale) scale.hidden = !scoreAvailable;
 
   // Ring arc (circumference = 219.9)
   const arc = document.getElementById('scoreArc');
   if (arc) {
-    const offset = 219.9 - (219.9 * (Math.min(100, Math.max(0, currentScore)) / 100));
+    const offset = scoreAvailable ? 219.9 - (219.9 * (Math.min(100, Math.max(0, scoreValue)) / 100)) : 219.9;
     arc.style.strokeDashoffset = offset;
   }
 
   // Breakdown
-  const bd = dr.breakdown || {};
-  if (document.getElementById('bdWakeup')) document.getElementById('bdWakeup').textContent = '+' + (bd['Wake-up'] || 0);
-  if (document.getElementById('bdBath')) document.getElementById('bdBath').textContent = '+' + (bd['Bath'] || 0);
-  if (document.getElementById('bdHourly')) document.getElementById('bdHourly').textContent = '+' + (bd['Hourly'] || 0);
-  if (document.getElementById('bdGym')) document.getElementById('bdGym').textContent = '+' + (bd['Gym'] || 0);
-  if (document.getElementById('bdEvidence')) document.getElementById('bdEvidence').textContent = '+' + (bd['Evidence'] || 0);
+  [['Wake-up','bdWakeup'],['Bath','bdBath'],['Hourly','bdHourly'],['Gym','bdGym'],['Evidence','bdEvidence']].forEach(([category,id])=>{
+    const item=document.getElementById(id); if(!item)return;
+    const value=Number(breakdown[category]);
+    item.textContent=scoreAvailable ? `${value < 0 ? '−' : '+'}${Math.abs(value)}` : '—';
+  });
 
   // StrictBot message & Real AI Bot advice
   const botMsg = document.getElementById('strictbotMsg');
@@ -9952,9 +11512,10 @@ function renderCockpitState(st) {
   }
 
   // Privileges ratio
-  if (document.getElementById('privScoreRatio')) document.getElementById('privScoreRatio').textContent = `${currentScore} / 80`;
-  const pct = Math.min(100, Math.max(0, (currentScore / 80) * 100));
-  if (document.getElementById('privProgressFill')) document.getElementById('privProgressFill').style.width = pct + '%';
+  if (document.getElementById('privScoreRatio')) document.getElementById('privScoreRatio').textContent = scoreAvailable ? `${scoreValue} / 80` : 'Unavailable';
+  const pct = scoreAvailable ? Math.min(100, Math.max(0, (scoreValue / 80) * 100)) : 0;
+  const privilegeProgress=document.getElementById('privProgressFill');
+  if (privilegeProgress) { privilegeProgress.style.width = pct + '%'; privilegeProgress.classList.toggle('is-unknown',!scoreAvailable); }
 
   // The restriction service alone renders its score requirement. The daily
   // score refresh must not overwrite its configured threshold or policy state.
@@ -9966,19 +11527,17 @@ function renderCockpitState(st) {
 
   // Update today's task card status badges & buttons
   const wBadge = document.getElementById('taskWakeupStatus');
-  const wBtn = document.getElementById('overviewWakeupActionBtn');
   const isWakeupDone = (dr.wakeup_status === 'COMPLETED' || dr.wakeup_status === 'VERIFIED');
   if (wBadge) {
     if (isWakeupDone) {
       wBadge.textContent = 'COMPLETED';
       wBadge.className = 'task-status-badge completed';
-      if (wBtn) { wBtn.textContent = 'Completed ✓'; }
     } else {
       wBadge.textContent = 'PENDING';
       wBadge.className = 'task-status-badge pending';
-      if (wBtn) { wBtn.textContent = 'Upload Proof'; }
     }
   }
+  if (typeof updateHomeWakeupActionFromReminders === 'function') updateHomeWakeupActionFromReminders(isWakeupDone);
 
   const bBadge = document.getElementById('taskBathStatus');
   const bBtn = document.getElementById('overviewBathActionBtn');
@@ -10011,7 +11570,7 @@ function renderCockpitState(st) {
 
   const gBadge = document.getElementById('taskGymStatus');
   const gBtn = document.getElementById('overviewGymActionBtn');
-  const isGymDone = (dr.gym_status === 'COMPLETED' || dr.gym_status === 'VERIFIED' || (bd && bd['Gym'] > 0) || (st.gym_session && (st.gym_session.status === 'COMPLETED' || st.gym_session.status === 'VERIFIED')));
+  const isGymDone = (dr.gym_status === 'COMPLETED' || dr.gym_status === 'VERIFIED' || Number(breakdown['Gym']) > 0 || (st.gym_session && (st.gym_session.status === 'COMPLETED' || st.gym_session.status === 'VERIFIED')));
   if (gBadge) {
     if (isGymDone) {
       gBadge.textContent = 'COMPLETED';
@@ -10407,12 +11966,59 @@ async function pressSnooze() {
   }
 }
 
+// Home actions mirror the authoritative reminder snapshot; they never infer an open window.
+function updateHomeWakeupActionFromReminders(alreadyCompleted = false) {
+  const button=document.getElementById('overviewWakeupActionBtn');
+  const badge=document.getElementById('taskWakeupStatus');
+  const target=document.getElementById('overviewWakeupTarget');
+  if(!button)return;
+  const task=taskReminderSnapshot.find(item=>item.type==='WAKE_UP');
+  const goToTask=()=>navAppPage('tasks');
+  if(alreadyCompleted || ['COMPLETED','VERIFIED','APPROVED'].includes(String(task?.status||'').toUpperCase())){
+    button.textContent='Completed ✓'; button.disabled=true; button.onclick=null;
+    if(badge){badge.textContent='COMPLETED';badge.className='task-status-badge completed';}
+    if(target && task) target.textContent='Wake-up check-in completed';
+    return;
+  }
+  if(!task){
+    button.textContent='View task details'; button.disabled=false; button.onclick=goToTask;
+    button.title='The current submission window could not be confirmed. Open Tasks to review the schedule.';
+    if(badge){badge.textContent='STATUS UNAVAILABLE';badge.className='task-status-badge pending';}
+    if(target) target.textContent='Today’s wake-up submission window is not available';
+    return;
+  }
+  const start=Date.parse(task.window_start), end=Date.parse(task.window_end), now=Date.now();
+  const status=String(task.status||task.reminder_phase||'PENDING').toUpperCase();
+  const time=value=>Number.isFinite(value)?new Date(value).toLocaleTimeString([], {hour:'numeric',minute:'2-digit',hour12:true}):'time unavailable';
+  if(target) target.textContent=`Submission window · ${time(start)} – ${time(end)}`;
+  if(badge){
+    badge.textContent=status.replaceAll('_',' ');
+    badge.className='task-status-badge '+(/MISSED|EXPIRED|CLOSED/.test(status)?'missed':/OPEN|ACTIVE|DUE/.test(status)?'live':'pending');
+  }
+  const withinWindow=Number.isFinite(start)&&Number.isFinite(end)&&now>=start&&now<end;
+  const eligible=task.can_submit===true && withinWindow;
+  const blockedWakeup=task.reminder_phase==='BLOCKED_WAKEUP' && withinWindow;
+  if(eligible || blockedWakeup){
+    button.textContent=blockedWakeup?'Review requirements':'Open submission';
+    button.disabled=false;
+    button.onclick=()=>openWakeupModal();
+    button.title=blockedWakeup?'Review the wake-up prerequisites for this active window.':'Open the currently active wake-up submission.';
+  } else {
+    button.disabled=false; button.onclick=goToTask;
+    button.title='Submission is unavailable outside its confirmed window. Open Tasks to review the schedule.';
+    if(Number.isFinite(start)&&now<start) button.textContent=`Opens ${time(start)}`;
+    else if(Number.isFinite(end)&&now>=end) button.textContent='View missed task';
+    else button.textContent='View task details';
+  }
+}
+
 // One shared reminder surface. Task eligibility remains with the existing service.
 let taskReminderSnapshot = [];
 let taskReminderSelected = null;
 window.updateTaskSubmissionReminders = function(payload) {
   if (typeof payload.hidden === 'boolean') window._strictRecordsHidden = payload.hidden;
   taskReminderSnapshot = payload.tasks || [];
+  updateHomeWakeupActionFromReminders();
   let panel = document.getElementById('taskSubmissionReminders');
   if (!panel) {
     panel = document.createElement('section'); panel.id = 'taskSubmissionReminders';
@@ -10464,6 +12070,7 @@ window.updateTaskSubmissionReminders = function(payload) {
   window.tickTaskSubmissionReminders();
 };
 window.tickTaskSubmissionReminders = function() {
+  updateHomeWakeupActionFromReminders();
   const panel = document.getElementById('taskSubmissionReminders');
   if (!panel || panel.hidden) return;
   const task = taskReminderSnapshot.find(row => row.activity_id === taskReminderSelected); if (!task) return;
@@ -11199,6 +12806,243 @@ async function configureAutomaticBluetooth(enabled) {
 }
 
 
+async function loadFirebaseEcosystemStatus() {
+  try {
+    const res = await fetch('/api/sync/firebase/status');
+    const data = await res.json();
+    const fb = (data && data.firebase) || {};
+    const badge = document.getElementById('fbStatusBadge');
+    const pill = document.getElementById('fbProjectPill');
+    const signedBox = document.getElementById('fbSignedInInfo');
+    const formBox = document.getElementById('fbSignInForm');
+    const acctEl = document.getElementById('fbAccountLabel');
+    const wsEl = document.getElementById('fbWorkspaceLabel');
+    const syncEl = document.getElementById('fbLastSyncLabel');
+    const pairEl = document.getElementById('fbPairCodeDisplay');
+    const pairHintEl = document.getElementById('fbPairCodeHint');
+    const hbEl = document.getElementById('fbAndroidHeartbeatBox');
+    const settingsSum = document.getElementById('settingsFbStatusSummary');
+
+    if (pill && fb.project_id) pill.textContent = fb.project_id;
+    if (badge) {
+      if (fb.signed_in) {
+        badge.textContent = fb.is_anonymous ? 'GUEST CLOUD READY' : 'CLOUD CONNECTED';
+        badge.style.background = 'rgba(16,185,129,0.15)';
+        badge.style.color = 'var(--green)';
+        badge.style.borderColor = 'rgba(16,185,129,0.35)';
+      } else if (fb.configured) {
+        badge.textContent = 'SIGN IN NEEDED';
+        badge.style.background = 'rgba(245,158,11,0.15)';
+        badge.style.color = 'var(--gold)';
+        badge.style.borderColor = 'rgba(245,158,11,0.35)';
+      } else {
+        badge.textContent = 'OFFLINE';
+      }
+    }
+    if (settingsSum) {
+      settingsSum.textContent = (fb.project_id || 'strict-records-6d0ab') + (fb.signed_in ? ' · Connected' : ' · Sign in on Devices');
+    }
+    if (signedBox && formBox) {
+      if (fb.signed_in) {
+        signedBox.style.display = 'block';
+        formBox.style.display = 'none';
+        if (acctEl) acctEl.textContent = fb.email ? ('Signed in: ' + fb.email) : ('Guest UID: ' + (fb.uid || '').slice(0, 12));
+        if (wsEl) wsEl.textContent = 'Workspace: ' + (fb.workspace_id || '-');
+        if (syncEl) syncEl.textContent = fb.last_sync_at ? ('Last sync: ' + fb.last_sync_at) : 'Last sync: Ready';
+      } else {
+        signedBox.style.display = 'none';
+        formBox.style.display = 'block';
+      }
+    }
+    if (pairEl) {
+      const activeCode = fb.pair_code && (!fb.pair_code_expires_ms || fb.pair_code_expires_ms > Date.now()) ? fb.pair_code : '';
+      pairEl.textContent = activeCode || '------';
+      if (pairHintEl) {
+        pairHintEl.textContent = activeCode
+          ? 'Enter this 6-character code on Android (Devices -> Firebase Cloud -> Join PC Cloud Code).'
+          : 'Generate a 6-char code to link any Android over cellular or different Wi-Fi.';
+      }
+    }
+    if (hbEl) {
+      if (fb.last_android_device_id && fb.last_android_heartbeat_at) {
+        hbEl.textContent = 'Android Cloud Pulse: ' + fb.last_android_device_id + ' active at ' + fb.last_android_heartbeat_at;
+      } else {
+        hbEl.textContent = 'Android Cloud Pulse: Waiting for remote Android sync...';
+      }
+    }
+  } catch (e) {
+    console.debug('loadFirebaseEcosystemStatus failed', e);
+  }
+}
+
+function refreshAfterFirebaseCloudSync() {
+  try { loadFirebaseEcosystemStatus(); } catch (_) {}
+  try { if (typeof loadState === 'function') loadState(); } catch (_) {}
+  try { if (typeof loadRealProofs === 'function') loadRealProofs(); } catch (_) {}
+  try { if (typeof loadTransactionsHistory === 'function') loadTransactionsHistory(); } catch (_) {}
+  try { if (typeof loadDailyStudySchedule === 'function') loadDailyStudySchedule(); } catch (_) {}
+  try { if (typeof refreshHealthUI === 'function') refreshHealthUI(false); } catch (_) {}
+  try { if (typeof loadProfileAndMesh === 'function') loadProfileAndMesh(); } catch (_) {}
+}
+
+async function firebaseGoogleSignInPC() {
+  const btn = document.getElementById('fbGoogleSignInBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Connecting to Google…'; }
+  try {
+    const res = await fetch('/api/auth/firebase/sign_in', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+    const data = await res.json();
+    if (data.authenticated) {
+      const setupBox = document.getElementById('fbGoogleSetupBox');
+      if (setupBox) setupBox.style.display = 'none';
+      showToast('Firebase Google session established! Syncing workspace…', 'success');
+      refreshAfterFirebaseCloudSync();
+      setTimeout(refreshAfterFirebaseCloudSync, 1500);
+    } else if (data.needs_google_client_config) {
+      const setupBox = document.getElementById('fbGoogleSetupBox');
+      if (setupBox) setupBox.style.display = 'block';
+      showToast(data.last_error || 'Import Google Desktop OAuth JSON first.', 'err');
+    } else {
+      showToast(data.last_error || data.error || 'Google sign-in did not complete', 'err');
+    }
+  } catch (e) {
+    showToast('Google sign-in error: ' + e.message, 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Continue with Google (Firebase)'; }
+  }
+}
+
+async function saveGoogleDesktopOAuthPC() {
+  const raw = (document.getElementById('fbGoogleOAuthJsonInput')?.value || '').trim();
+  if (!raw) {
+    showToast('Paste a Google Desktop OAuth JSON or Client ID first.', 'err');
+    return;
+  }
+  try {
+    const res = await fetch('/api/auth/firebase/import_google_client', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({config: raw})
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast('Desktop Google OAuth saved. Opening Google Sign-In…', 'success');
+      firebaseGoogleSignInPC();
+    } else {
+      showToast(data.error || 'Invalid Google OAuth config', 'err');
+    }
+  } catch (e) {
+    showToast('Could not save Desktop OAuth config: ' + e.message, 'err');
+  }
+}
+
+async function firebaseSignInPC() {
+  const email = (document.getElementById('fbEmailInput')?.value || '').trim();
+  const password = document.getElementById('fbPasswordInput')?.value || '';
+  if (!email || password.length < 6) {
+    showToast('Enter a valid email and at least a 6-character password.', 'err');
+    return;
+  }
+  try {
+    const res = await fetch('/api/sync/firebase/sign_in', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({email, password, create_if_missing: true})
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast('PC connected to Firebase Cloud! Syncing points, proofs & schedules…', 'success');
+      refreshAfterFirebaseCloudSync();
+      setTimeout(refreshAfterFirebaseCloudSync, 1500);
+    } else {
+      showToast(data.error || 'Firebase sign-in failed', 'err');
+    }
+  } catch (e) {
+    showToast('Firebase sign-in error: ' + e.message, 'err');
+  }
+}
+
+async function firebaseResetPasswordPC() {
+  const email = (document.getElementById('fbEmailInput')?.value || '').trim();
+  if (!email || !email.includes('@')) {
+    showToast('Enter your email address above first.', 'err');
+    return;
+  }
+  try {
+    const res = await fetch('/api/sync/firebase/send_password_reset', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({email})
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast('Password reset link sent to ' + (data.email || email), 'success');
+    } else {
+      showToast(data.error || 'Could not send reset email', 'err');
+    }
+  } catch (e) {
+    showToast('Reset email failed: ' + e.message, 'err');
+  }
+}
+
+async function firebaseGuestSyncPC() {
+  try {
+    const res = await fetch('/api/sync/firebase/sign_in_anonymous', {method: 'POST', body: '{}'});
+    const data = await res.json();
+    if (data.success) {
+      showToast('Guest Cloud Workspace ready! Syncing data…', 'success');
+      refreshAfterFirebaseCloudSync();
+      setTimeout(refreshAfterFirebaseCloudSync, 1500);
+    } else {
+      showToast(data.error || 'Guest cloud sign-in failed', 'err');
+    }
+  } catch (e) {
+    showToast('Guest cloud error: ' + e.message, 'err');
+  }
+}
+
+async function firebaseGeneratePairCode() {
+  try {
+    const res = await fetch('/api/sync/firebase/pair_code', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ttl_minutes: 15})
+    });
+    const data = await res.json();
+    if (data.success && data.code) {
+      showToast('Cloud Pair Code: ' + data.code, 'success');
+      loadFirebaseEcosystemStatus();
+    } else {
+      showToast(data.error || 'Sign in on PC first to create a Cloud Pair Code', 'err');
+    }
+  } catch (e) {
+    showToast('Pair code error: ' + e.message, 'err');
+  }
+}
+
+async function firebaseSyncNowPC() {
+  try {
+    const res = await fetch('/api/sync/firebase/sync_now', {method: 'POST', body: '{}'});
+    const data = await res.json();
+    if (data.success) {
+      const msg = `Cloud synced! Pts pushed: ${data.points_pushed || 0} · Proofs: ${data.evidence_pushed || 0} · Pulled: ${data.pulled_applied || 0}`;
+      showToast(msg, 'success');
+    } else {
+      showToast(data.error || data.message || 'Cloud sync incomplete (check sign-in)', 'err');
+    }
+    refreshAfterFirebaseCloudSync();
+  } catch (e) {
+    showToast('Cloud sync failed: ' + e.message, 'err');
+  }
+}
+
+async function firebaseSignOutPC() {
+  try {
+    await fetch('/api/sync/firebase/sign_out', {method: 'POST', body: '{}'});
+    showToast('Signed out of Firebase Cloud', 'info');
+    loadFirebaseEcosystemStatus();
+  } catch (e) {}
+}
+
 async function loadRegisteredDevicesList() {
   ensurePairingSession();
   
@@ -11362,10 +13206,22 @@ async function loadRegisteredDevicesList() {
 
     const androidDevices = devices.filter(d => platformFor(d) === 'ANDROID');
     const androidOnline = androidDevices.some(onlineFor);
+    const windowsDevices = devices.filter(d => platformFor(d) === 'WINDOWS');
+    const windowsOnline = windowsDevices.some(onlineFor);
     const deviceSummary = devices.length > 0
       ? `${devices.length} Linked · ${onlineCount} Online`
       : 'No Devices Linked';
     const syncSummary = androidOnline ? 'Android: Synced' : (androidDevices.length ? 'Android: Offline' : 'Android: Not paired');
+    const androidHeaderText = document.getElementById('topbarAndroidText');
+    if (androidHeaderText) androidHeaderText.textContent = androidOnline ? 'Android: Online' : (androidDevices.length ? 'Android: Offline' : 'Android: Not paired');
+    const androidHeaderDot = document.getElementById('topbarAndroidDot');
+    if (androidHeaderDot) androidHeaderDot.style.background = androidOnline ? 'var(--green)' : 'var(--text-muted)';
+    const windowsHeaderText = document.getElementById('topbarWindowsText');
+    if (windowsHeaderText) windowsHeaderText.textContent = windowsOnline ? 'Windows: Online' : (windowsDevices.length ? 'Windows: Offline' : 'Windows: Local');
+    const windowsHeaderDot = document.getElementById('topbarWindowsDot');
+    if (windowsHeaderDot) windowsHeaderDot.style.background = windowsOnline ? 'var(--green)' : 'var(--text-muted)';
+    const syncHeaderDot = document.getElementById('topbarSyncDot');
+    if (syncHeaderDot) syncHeaderDot.style.background = androidOnline ? 'var(--green)' : 'var(--text-muted)';
     const homeDevicesText = document.getElementById('pillDevicesText');
     if (homeDevicesText) homeDevicesText.textContent = deviceSummary;
     const homeDevicesDot = document.getElementById('pillDevicesDot');
@@ -12131,7 +13987,8 @@ function renderRestrictionTargets(data, policyStatuses = lastConfirmedRestrictio
 }
 
 function updateRestrictionSummary(data) {
-  const currentScore = data.score_available === false ? null : restrictionNumber(data.current_score);
+  const currentScore = data.score_available === false || (typeof homeLedgerVerificationState !== 'undefined' && homeLedgerVerificationState !== 'verified')
+    ? null : restrictionNumber(data.current_score);
   const requiredScore = restrictionNumber(data.required_score);
   const privilegeScore = document.getElementById('restrScoreText');
   if (privilegeScore) privilegeScore.textContent = currentScore === null || requiredScore === null
@@ -12228,8 +14085,8 @@ function updateRestrictionSummary(data) {
     const label = browserExtensionStatus.querySelector('span:not([aria-hidden])');
     const iconText = connected === null ? '◉' : connected ? '✓' : '○';
     const labelText = connected === true
-      ? 'Native browser monitor connected · add browser companions in Controls for extension popups.'
-      : connected === false ? 'Native browser monitoring unavailable · open Connect to StrictRecords for details.'
+      ? 'Native browser monitor connected · browser companions are managed in Controls.'
+      : connected === false ? 'Native browser monitoring unavailable · review setup in Controls.'
         : 'Native desktop connection status is unavailable.';
     if (icon && icon.textContent !== iconText) icon.textContent = iconText;
     if (label && label.textContent !== labelText) label.textContent = labelText;
@@ -12260,18 +14117,36 @@ function updateRestrictionUI(data) {
   }
   updateRestrictionSummary(data);
   const currentStatus = document.getElementById('lockCurrentStatus');
-  if (currentStatus) currentStatus.textContent = data.score_available === false ? 'Confirmed points are unavailable. Access cannot be verified.' : (data.block_reason || 'Your score does not meet the required unlock threshold.');
-  const current = Number.isFinite(Number(data.current_score)) ? Number(data.current_score) : 0;
-  const required = Number.isFinite(Number(data.required_score)) ? Number(data.required_score) : 80;
+  if (currentStatus) currentStatus.textContent = data.score_available === false || (typeof homeLedgerVerificationState !== 'undefined' && homeLedgerVerificationState !== 'verified')
+    ? 'Confirmed points are unavailable. Access cannot be verified.'
+    : (data.block_reason || 'Your score does not meet the required unlock threshold.');
+  const currentValue=Number(data.current_score);
+  const requiredValue=Number(data.required_score);
+  const ledgerDisplayVerified=typeof homeLedgerVerificationState === 'undefined' || homeLedgerVerificationState === 'verified';
+  const current = data.score_available === false || !ledgerDisplayVerified || data.current_score === null || data.current_score === undefined || data.current_score === '' || !Number.isFinite(currentValue)
+    ? null : currentValue;
+  const required = data.required_score === null || data.required_score === undefined || data.required_score === '' || !Number.isFinite(requiredValue)
+    ? null : requiredValue;
   const curPts = document.getElementById('lockCurrentPoints');
   const reqPts = document.getElementById('lockRequiredPoints');
   const progFill = document.getElementById('lockProgressBarFill');
-  if (curPts) curPts.textContent = current;
-  if (reqPts) reqPts.textContent = required;
-  if (progFill) progFill.style.width = Math.min(100, Math.max(0, (current / Math.max(1, required)) * 100)) + '%';
+  if (curPts) curPts.textContent = current === null ? 'Unavailable' : String(current);
+  if (reqPts) reqPts.textContent = required === null ? 'Unavailable' : String(required);
+  const lockTrack = document.getElementById('lockScoreProgressTrack');
+  if (progFill) {
+    progFill.style.width = current === null || required === null || required <= 0 ? '0%'
+      : Math.min(100, Math.max(0, (current / required) * 100)) + '%';
+    progFill.classList.toggle('is-unknown',current === null || required === null);
+  }
+  if (lockTrack && (current === null || required === null)) lockTrack.setAttribute('aria-valuetext','Confirmed score progress unavailable');
+  if (lockTrack && current !== null && required !== null) {
+    lockTrack.setAttribute('aria-valuemax',String(required));
+    lockTrack.setAttribute('aria-valuenow',String(Math.min(required,Math.max(0,current))));
+    lockTrack.setAttribute('aria-valuetext',`${current} of ${required} confirmed points`);
+  }
   const scoreThreshold = document.getElementById('lockScoreThreshold');
   if (scoreThreshold && !curPts) {
-    scoreThreshold.textContent = data.score_available === false ? 'Confirmed score unavailable' : `Confirmed score ${current}/100 • Unlocks at ${required} points`;
+    scoreThreshold.textContent = current === null ? 'Confirmed score unavailable' : `Confirmed score ${current}/100 • Unlocks at ${required ?? 'unavailable'} points`;
   }
 
   // Sliding productivity popup visibility
@@ -13076,6 +14951,22 @@ function renderStrictStudy() {
       set('strictMetricProofCount', String(astat.allowed_proof_window_usage_count || 0));
       set('strictMetricViolCount', String(astat.prohibited_usage_count || (astat.active_alerts ? astat.active_alerts.length : 0)));
       set('strictAndroidSyncStatus', astat.screen_locked ? 'SCREEN LOCKED' : 'SYNCING (30s)');
+
+      // Update 5 independent status fields (Section 8)
+      set('fieldAndroidDeviceStatus', astat.android_device_status || (astat.state !== 'ANDROID_NOT_JOINED' ? 'CONNECTED' : 'DISCONNECTED'));
+      const devEl = document.getElementById('fieldAndroidDeviceStatus');
+      if (devEl) {
+        devEl.style.color = (astat.android_device_status === 'CONNECTED' || astat.state === 'ANDROID_MONITORING_ACTIVE') ? '#10b981' : '#ef4444';
+      }
+      set('fieldAndroidAppUsageStatus', astat.app_usage_status || (astat.screen_locked ? 'LOCKED_SLEEPING' : 'ACTIVE'));
+      const isLock = (astat.phone_lock_status === 'LOCKED' || astat.screen_locked);
+      set('fieldAndroidPhoneLockStatus', isLock ? 'LOCKED' : 'UNLOCKED');
+      const lockEl = document.getElementById('fieldAndroidPhoneLockStatus');
+      if (lockEl) {
+        lockEl.style.color = isLock ? '#00d2ff' : '#10b981';
+      }
+      set('fieldAndroidLastActivity', astat.last_activity || astat.current_app_label || astat.current_app || 'None');
+      set('fieldAndroidLastReport', astat.last_report || 'Just now');
       
       const tList = document.getElementById('strictAndroidTransitionsList');
       if (tList && Array.isArray(astat.recent_transitions) && astat.recent_transitions.length) {
@@ -13137,6 +15028,14 @@ async function loadStrictSessionData() {
       renderSensitivePageProtection(data.sensitive_page_protection || data.study_hardware?.sensitive_page_protection);
     }
     strictSessionState = data.state || 'NORMAL';
+    if (typeof initStrictNotepad === 'function') {
+      initStrictNotepad();
+      if (data.session_id && strictNoteState.session_id !== data.session_id) {
+        strictNoteState.session_id = data.session_id;
+        const elSess = document.getElementById('strictNoteSessionId');
+        if (elSess) elSess.textContent = data.session_id;
+      }
+    }
     if(typeof ssActive==='function'&&!ssActive()&&strictPreparationView==='FOCUS')ssApplyView('PRECHECK');
 
     const stBadge = document.getElementById('strictStateBadge');
@@ -13232,10 +15131,11 @@ async function loadStrictSessionData() {
 async function startStrictSessionUI() {
   if(strictStudyStarting) return;
   if(!document.getElementById('strictStudyConsent')?.checked) { showToast('Read and accept the monitoring explanation before starting.','info'); return; }
-  if(typeof strictPreparationData==='undefined'||!strictPreparationData?.ready){showToast('Complete the Windows, iPad and live hardware checks first.','info');return;}
+  if(typeof strictPreparationData==='undefined'||!strictPreparationData?.ready){showToast('Complete the Windows and required hardware checks first.','info');return;}
   const iosDev=typeof strictPreparationData!=='undefined'?strictPreparationData?.devices?.IOS:null;
+  const iosRequired=!!(iosDev&&(iosDev.required===true||iosDev.camera_required===true||iosDev.screen_share_required===true));
   const iosFeedConfirmed=typeof ssIOSCameraStatusData!=='undefined'&&ssIOSCameraStatusData?.status?.streaming===true&&(!!ssIOSCameraStatusData?.preview?.jpeg||iosDev?.camera_ready);
-  if(iosDev&&(!iosDev.joined||!iosFeedConfirmed)){showToast('Cannot enter Strict Session: Live video feed from iPhone/iPad has not been confirmed by Windows. Tap Start Camera in Safari.','error');return;}
+  if(iosRequired&&iosDev&&(!iosDev.joined||!iosFeedConfirmed)){showToast('Cannot enter Strict Session: Live video feed from iPhone/iPad has not been confirmed by Windows. Tap Start Camera in Safari.','error');return;}
   strictStudyStarting=true;
   const button=document.getElementById('btnStartStrictSession');
   button.disabled=true;button.textContent='Checking prerequisites…';
@@ -13482,6 +15382,489 @@ function dismissStrictLockOverlay() {
   const o = document.getElementById('strictLockScreenOverlay');
   if (o) o.style.display = 'none';
 }
+
+// =========================================================================
+// STRICT SESSION NOTEPAD CONTROLLER (Requirement: Strict Session Notepad)
+// =========================================================================
+let strictNoteState = {
+  note_id: null,
+  session_id: null,
+  hourly_slot_id: null,
+  subject: 'General Study',
+  title: 'Study Notes',
+  content_md: '',
+  include_in_evidence: 1,
+  sync_status: 'SAVED_LOCALLY',
+  is_collapsed: false,
+  autosave_timer: null,
+  history: [],
+  history_idx: -1,
+  initialized: false
+};
+
+async function initStrictNotepad() {
+  if (strictNoteState.initialized) return;
+  try {
+    const res = await fetch('/api/strict_session/notepad/active');
+    if (res.ok) {
+      const data = await res.json();
+      const note = data.note || {};
+      strictNoteState.note_id = note.note_id || 'note_' + Math.random().toString(36).substr(2, 9);
+      strictNoteState.session_id = data.session_id || note.session_id || '';
+      strictNoteState.hourly_slot_id = data.hourly_slot_id || note.hourly_slot_id || '';
+      strictNoteState.subject = note.subject || 'General Study';
+      strictNoteState.title = note.title || 'Study Notes';
+      strictNoteState.content_md = note.content_md || '';
+      strictNoteState.include_in_evidence = (note.include_in_evidence !== undefined) ? Number(note.include_in_evidence) : 1;
+      strictNoteState.sync_status = note.sync_status || 'SAVED_LOCALLY';
+
+      // Offline draft restoration from localStorage if newer
+      try {
+        const localDraft = localStorage.getItem('strict_note_draft_' + strictNoteState.note_id);
+        if (localDraft) {
+          const parsed = JSON.parse(localDraft);
+          if (parsed && parsed.updated_at && parsed.content_md && (!note.updated_at || parsed.updated_at > note.updated_at)) {
+            strictNoteState.content_md = parsed.content_md;
+            strictNoteState.title = parsed.title || strictNoteState.title;
+            strictNoteState.subject = parsed.subject || strictNoteState.subject;
+            strictNoteState.sync_status = 'Saved locally';
+          }
+        }
+      } catch(e) {}
+
+      updateStrictNotepadUI();
+      strictNotePushHistory();
+      strictNoteState.initialized = true;
+    }
+  } catch(e) {
+    console.warn('Could not initialize strict notepad from server, loading local cache', e);
+    updateStrictNotepadUI();
+  }
+}
+
+function updateStrictNotepadUI() {
+  const elTitle = document.getElementById('strictNoteTitle');
+  const elSubject = document.getElementById('strictNoteSubject');
+  const elEditor = document.getElementById('strictNoteEditor');
+  const elSession = document.getElementById('strictNoteSessionId');
+  const elSlot = document.getElementById('strictNoteSlotId');
+  const elInclude = document.getElementById('strictNoteIncludeEvidence');
+  const elTbSub = document.getElementById('tbStrictSubject');
+  const elTbSlot = document.getElementById('tbStrictSlot');
+  const elTbEv = document.getElementById('tbStrictEvidenceStatus');
+
+  if (elTitle && elTitle.value !== strictNoteState.title) elTitle.value = strictNoteState.title;
+  if (elSubject && elSubject.value !== strictNoteState.subject) elSubject.value = strictNoteState.subject;
+  if (elEditor && elEditor.value !== strictNoteState.content_md) elEditor.value = strictNoteState.content_md;
+  if (elSession) elSession.textContent = strictNoteState.session_id || 'Active Session';
+  if (elSlot) elSlot.textContent = strictNoteState.hourly_slot_id || 'Active Slot';
+  if (elInclude) elInclude.checked = Boolean(strictNoteState.include_in_evidence);
+
+  if (elTbSub) elTbSub.textContent = strictNoteState.subject || 'General Study';
+  if (elTbSlot) elTbSlot.textContent = strictNoteState.hourly_slot_id || 'Active Slot';
+  if (elTbEv) {
+    elTbEv.textContent = strictNoteState.include_in_evidence ? 'Enabled' : 'Disabled';
+    elTbEv.style.color = strictNoteState.include_in_evidence ? '#38bdf8' : '#94a3b8';
+  }
+
+  updateStrictNoteMetrics();
+  updateStrictNoteSaveBadge(strictNoteState.sync_status);
+}
+
+function updateStrictNoteMetrics() {
+  const content = document.getElementById('strictNoteEditor')?.value || '';
+  const trimmed = content.trim();
+  const words = trimmed ? trimmed.split(/\s+/).length : 0;
+  const chars = content.length;
+
+  const elWords = document.getElementById('strictNoteWordCount');
+  const elChars = document.getElementById('strictNoteCharCount');
+  if (elWords) elWords.textContent = words;
+  if (elChars) elChars.textContent = chars;
+}
+
+function updateStrictNoteSaveBadge(status) {
+  const elBadge = document.getElementById('strictNoteSaveStatus');
+  const elTbBadge = document.getElementById('tbStrictSaveStatus');
+  let label = 'Saved locally';
+  let color = '#10b981';
+  let bg = 'rgba(16,185,129,0.15)';
+
+  if (status === 'Saving...' || status === 'SAVING') {
+    label = 'Saving...';
+    color = '#f59e0b';
+    bg = 'rgba(245,158,11,0.15)';
+  } else if (status === 'SYNCED' || status === 'Synced') {
+    label = 'Synced';
+    color = '#10b981';
+    bg = 'rgba(16,185,129,0.15)';
+  } else if (status === 'Sync pending' || status === 'SYNC_PENDING') {
+    label = 'Sync pending';
+    color = '#f59e0b';
+    bg = 'rgba(245,158,11,0.15)';
+  } else {
+    label = 'Saved locally';
+    color = '#38bdf8';
+    bg = 'rgba(56,189,248,0.15)';
+  }
+
+  if (elBadge) {
+    elBadge.textContent = label;
+    elBadge.style.color = color;
+    elBadge.style.borderColor = color;
+    elBadge.style.background = bg;
+  }
+  if (elTbBadge) {
+    elTbBadge.textContent = label;
+    elTbBadge.style.color = color;
+  }
+}
+
+function onStrictNoteTyping() {
+  updateStrictNoteMetrics();
+  updateStrictNoteSaveBadge('Saving...');
+
+  strictNoteState.title = document.getElementById('strictNoteTitle')?.value || '';
+  strictNoteState.subject = document.getElementById('strictNoteSubject')?.value || '';
+  strictNoteState.content_md = document.getElementById('strictNoteEditor')?.value || '';
+
+  const tbSub = document.getElementById('tbStrictSubject');
+  if (tbSub) tbSub.textContent = strictNoteState.subject || 'General Study';
+
+  try {
+    const draft = {
+      note_id: strictNoteState.note_id,
+      title: strictNoteState.title,
+      subject: strictNoteState.subject,
+      content_md: strictNoteState.content_md,
+      updated_at: new Date().toISOString()
+    };
+    localStorage.setItem('strict_note_draft_' + strictNoteState.note_id, JSON.stringify(draft));
+    localStorage.setItem('strict_note_last_active_id', strictNoteState.note_id);
+  } catch(e) {}
+
+  if (strictNoteState.autosave_timer) clearTimeout(strictNoteState.autosave_timer);
+  strictNoteState.autosave_timer = setTimeout(() => {
+    saveStrictNote(false);
+  }, 1500);
+}
+
+function onStrictNoteEvidenceToggle() {
+  const el = document.getElementById('strictNoteIncludeEvidence');
+  strictNoteState.include_in_evidence = el && el.checked ? 1 : 0;
+  const tbEv = document.getElementById('tbStrictEvidenceStatus');
+  if (tbEv) {
+    tbEv.textContent = strictNoteState.include_in_evidence ? 'Enabled' : 'Disabled';
+    tbEv.style.color = strictNoteState.include_in_evidence ? '#38bdf8' : '#94a3b8';
+  }
+  saveStrictNote(false);
+}
+
+async function saveStrictNote(isExplicit = false) {
+  strictNoteState.title = document.getElementById('strictNoteTitle')?.value || strictNoteState.title;
+  strictNoteState.subject = document.getElementById('strictNoteSubject')?.value || strictNoteState.subject;
+  strictNoteState.content_md = document.getElementById('strictNoteEditor')?.value || strictNoteState.content_md;
+  const elInclude = document.getElementById('strictNoteIncludeEvidence');
+  if (elInclude) strictNoteState.include_in_evidence = elInclude.checked ? 1 : 0;
+
+  updateStrictNoteSaveBadge('Saving...');
+
+  const payload = {
+    note_id: strictNoteState.note_id,
+    session_id: strictNoteState.session_id,
+    hourly_slot_id: strictNoteState.hourly_slot_id,
+    title: strictNoteState.title,
+    subject: strictNoteState.subject,
+    content_md: strictNoteState.content_md,
+    include_in_evidence: strictNoteState.include_in_evidence,
+    device_id: 'windows_pc',
+    user_id: 'user_lok'
+  };
+
+  try {
+    const res = await fetch('/api/strict_session/notepad/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      strictNoteState.sync_status = 'SYNCED';
+      updateStrictNoteSaveBadge('Synced');
+      const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const elAuto = document.getElementById('strictNoteAutosaveTime');
+      if (elAuto) elAuto.textContent = timeStr;
+      if (isExplicit) showToast('Study note saved & synced successfully', 'success');
+      strictNotePushHistory();
+    } else {
+      strictNoteState.sync_status = 'Saved locally';
+      updateStrictNoteSaveBadge('Saved locally');
+      if (isExplicit) showToast('Note saved locally (server sync pending)', 'info');
+    }
+  } catch(e) {
+    console.warn('Network error saving note, stored locally', e);
+    strictNoteState.sync_status = 'Sync pending';
+    updateStrictNoteSaveBadge('Sync pending');
+    if (isExplicit) showToast('Network unavailable: Saved locally, sync pending', 'warn');
+  }
+}
+
+function saveStrictNoteExplicitly() {
+  saveStrictNote(true);
+}
+
+async function createHourlyNoteSnapshotUI() {
+  saveStrictNote(false);
+  const card = document.getElementById('strictNoteEvaluationCard');
+  if (card) card.style.display = 'block';
+
+  const badge = document.getElementById('strictNoteEvalStatusBadge');
+  if (badge) {
+    badge.textContent = 'EVALUATING...';
+    badge.style.background = 'rgba(245,158,11,0.2)';
+    badge.style.color = '#f59e0b';
+    badge.style.borderColor = '#f59e0b';
+  }
+
+  showToast('Creating immutable hourly note snapshot & evaluating...', 'info');
+
+  try {
+    const res = await fetch('/api/strict_session/notepad/snapshot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        note_id: strictNoteState.note_id,
+        session_id: strictNoteState.session_id,
+        hourly_slot_id: strictNoteState.hourly_slot_id,
+        content_md: document.getElementById('strictNoteEditor')?.value || strictNoteState.content_md,
+        title: document.getElementById('strictNoteTitle')?.value || strictNoteState.title,
+        subject: document.getElementById('strictNoteSubject')?.value || strictNoteState.subject,
+      })
+    });
+
+    if (!res.ok) {
+      throw new Error(`Snapshot failed (${res.status})`);
+    }
+
+    const data = await res.json();
+    const snap = data.snapshot || {};
+    const ev = data.evaluation || snap.evaluation || {};
+
+    if (badge) {
+      const st = ev.evaluation_status || 'ACCEPTED';
+      badge.textContent = st;
+      if (st === 'ACCEPTED') {
+        badge.style.background = 'rgba(16,185,129,0.2)';
+        badge.style.color = '#10b981';
+        badge.style.borderColor = '#10b981';
+      } else if (st === 'NEEDS_REVIEW') {
+        badge.style.background = 'rgba(245,158,11,0.2)';
+        badge.style.color = '#f59e0b';
+        badge.style.borderColor = '#f59e0b';
+      } else {
+        badge.style.background = 'rgba(239,68,68,0.2)';
+        badge.style.color = '#ef4444';
+        badge.style.borderColor = '#ef4444';
+      }
+    }
+
+    const elRel = document.getElementById('strictNoteEvalRelevance');
+    if (elRel) elRel.textContent = ev.subject_relevance || 'MEDIUM';
+
+    const elMean = document.getElementById('strictNoteEvalMeaningful');
+    if (elMean) elMean.textContent = ev.meaningful_content ? 'Yes (Structured)' : 'No (Minimal)';
+
+    const elProg = document.getElementById('strictNoteEvalProgress');
+    if (elProg) elProg.textContent = ev.progress_observed ? 'Yes (Observed)' : 'No (Static)';
+
+    const elConf = document.getElementById('strictNoteEvalConfidence');
+    if (elConf) elConf.textContent = ev.confidence || 'HIGH';
+
+    const elSum = document.getElementById('strictNoteEvalSummary');
+    if (elSum) elSum.textContent = ev.summary || 'Snapshot evaluated successfully.';
+
+    const elConcerns = document.getElementById('strictNoteEvalConcerns');
+    if (elConcerns) {
+      if (ev.concerns && ev.concerns.length) {
+        elConcerns.textContent = 'Concerns: ' + ev.concerns.join('; ');
+        elConcerns.style.display = 'block';
+      } else {
+        elConcerns.textContent = '';
+        elConcerns.style.display = 'none';
+      }
+    }
+
+    const elHash = document.getElementById('strictNoteEvalHash');
+    if (elHash) elHash.textContent = (snap.sha256_hash || '').substr(0, 16) + '...';
+
+    const elRev = document.getElementById('strictNoteEvalRev');
+    if (elRev) elRev.textContent = snap.revision_id || 1;
+
+    showToast(`Snapshot revision ${snap.revision_id || 1} generated & evaluated: ${ev.evaluation_status || 'ACCEPTED'}`, 'success');
+  } catch(e) {
+    showToast('Error creating snapshot: ' + e, 'error');
+  }
+}
+
+function formatStrictNote(type) {
+  const editor = document.getElementById('strictNoteEditor');
+  if (!editor) return;
+  const start = editor.selectionStart;
+  const end = editor.selectionEnd;
+  const val = editor.value;
+  const sel = val.substring(start, end);
+  let rep = '';
+
+  if (type === 'h1') {
+    rep = `# ${sel || 'Heading 1'}\n`;
+  } else if (type === 'h2') {
+    rep = `## ${sel || 'Heading 2'}\n`;
+  } else if (type === 'bold') {
+    rep = `**${sel || 'bold text'}**`;
+  } else if (type === 'italic') {
+    rep = `*${sel || 'italic text'}*`;
+  } else if (type === 'bullet') {
+    rep = `\n- ${sel || 'List item'}\n`;
+  } else if (type === 'number') {
+    rep = `\n1. ${sel || 'List item'}\n`;
+  } else if (type === 'code') {
+    rep = `\n\`\`\`\n${sel || '// code here'}\n\`\`\`\n`;
+  }
+
+  editor.value = val.substring(0, start) + rep + val.substring(end);
+  editor.selectionStart = start + rep.length;
+  editor.selectionEnd = start + rep.length;
+  editor.focus();
+  onStrictNoteTyping();
+}
+
+function copyStrictNote() {
+  const content = document.getElementById('strictNoteEditor')?.value || '';
+  if (!content) {
+    showToast('Notepad is empty', 'info');
+    return;
+  }
+  navigator.clipboard.writeText(content).then(() => {
+    showToast('Notes copied to clipboard', 'success');
+  }).catch(() => {
+    showToast('Failed to copy notes', 'error');
+  });
+}
+
+function searchInStrictNote() {
+  const query = (document.getElementById('strictNoteSearch')?.value || '').toLowerCase();
+  const editor = document.getElementById('strictNoteEditor');
+  if (!query || !editor) return;
+  const content = editor.value.toLowerCase();
+  const idx = content.indexOf(query);
+  if (idx !== -1) {
+    editor.focus();
+    editor.setSelectionRange(idx, idx + query.length);
+  }
+}
+
+function createNewStrictNote() {
+  if (confirm('Create a new study note? The current note will be saved.')) {
+    saveStrictNote(false);
+    strictNoteState.note_id = 'note_' + Math.random().toString(36).substr(2, 9);
+    strictNoteState.title = 'New Study Notes';
+    strictNoteState.content_md = '# New Study Notes\n\n- Key concepts:\n';
+    updateStrictNotepadUI();
+    saveStrictNote(true);
+  }
+}
+
+function strictNotePushHistory() {
+  const content = document.getElementById('strictNoteEditor')?.value || '';
+  if (strictNoteState.history_idx >= 0 && strictNoteState.history[strictNoteState.history_idx] === content) return;
+  if (strictNoteState.history_idx < strictNoteState.history.length - 1) {
+    strictNoteState.history = strictNoteState.history.slice(0, strictNoteState.history_idx + 1);
+  }
+  strictNoteState.history.push(content);
+  if (strictNoteState.history.length > 50) strictNoteState.history.shift();
+  strictNoteState.history_idx = strictNoteState.history.length - 1;
+}
+
+function undoStrictNote() {
+  if (strictNoteState.history_idx > 0) {
+    strictNoteState.history_idx--;
+    const editor = document.getElementById('strictNoteEditor');
+    if (editor) {
+      editor.value = strictNoteState.history[strictNoteState.history_idx];
+      onStrictNoteTyping();
+    }
+  }
+}
+
+function redoStrictNote() {
+  if (strictNoteState.history_idx < strictNoteState.history.length - 1) {
+    strictNoteState.history_idx++;
+    const editor = document.getElementById('strictNoteEditor');
+    if (editor) {
+      editor.value = strictNoteState.history[strictNoteState.history_idx];
+      onStrictNoteTyping();
+    }
+  }
+}
+
+function toggleStrictNotepad() {
+  const panel = document.getElementById('strictNotepadPanel');
+  if (!panel) return;
+  const body = document.getElementById('strictNotepadBody');
+  if (body && body.style.display === 'none') {
+    body.style.display = 'block';
+    const btn = document.getElementById('btnStrictNotepadCollapse');
+    if (btn) btn.textContent = 'Collapse';
+  }
+  panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  document.getElementById('strictNoteEditor')?.focus();
+}
+
+function toggleStrictNotepadCollapse() {
+  const body = document.getElementById('strictNotepadBody');
+  const btn = document.getElementById('btnStrictNotepadCollapse');
+  if (!body) return;
+  if (body.style.display === 'none') {
+    body.style.display = 'block';
+    if (btn) btn.textContent = 'Collapse';
+  } else {
+    body.style.display = 'none';
+    if (btn) btn.textContent = 'Expand';
+    saveStrictNote(false);
+  }
+}
+
+function openStrictNotepadFromNav() {
+  if (typeof navAppPage === 'function') {
+    navAppPage('strict-session');
+  }
+  setTimeout(toggleStrictNotepad, 100);
+}
+
+function switchToWorkspaceView(view) {
+  const study = document.getElementById('strictStudyPanel');
+  const notepad = document.getElementById('strictNotepadPanel');
+  const browser = document.getElementById('strictBrowserMonitorPanel');
+
+  if (view === 'notepad') {
+    toggleStrictNotepad();
+  } else if (view === 'study') {
+    if (study) study.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else if (view === 'evidence') {
+    const card = document.getElementById('strictNoteEvaluationCard');
+    if (card) {
+      card.style.display = 'block';
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else if (study) {
+      study.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+}
+
+window.addEventListener('beforeunload', () => {
+  saveStrictNote(false);
+});
 
 // 16. DYNAMIC CLOCK & SYSTEM MONITOR
 function updateDynamicClock() {
@@ -14629,7 +17012,7 @@ async function onRoutineFieldChange() {
   const gWinLbl = document.getElementById('schedGymWindowLabel');
   const gSel = document.getElementById('schedGymSelect');
 
-  if (wWinLbl) wWinLbl.textContent = 'Proof window: 07:00 AM–09:30 AM';
+  if (wWinLbl) wWinLbl.textContent = `Proof window: 07:00 AM–${(payload.attends_college ? '11:00 AM (College)' : '09:00 AM (Holiday)')}`;
   if (bWinLbl) bWinLbl.textContent = `Proof window: ${calcWindowDisplayJS(payload.bath_time)}`;
   if (gWinLbl) {
     gWinLbl.textContent = payload.gym_enabled
@@ -14739,7 +17122,13 @@ async function openRoutineReviewModal() {
       `;
     }
     const btnConfirm = document.getElementById('btnConfirmLockSchedule');
-    if (btnConfirm) btnConfirm.style.display = s.is_locked ? 'none' : 'inline-flex';
+    if (btnConfirm) {
+      btnConfirm.style.display = s.is_locked ? 'none' : 'inline-flex';
+      btnConfirm.disabled = false;
+      btnConfirm.style.background = '';
+      btnConfirm.textContent = s.is_locked ? '🔒 Schedule Locked' : '✓ Confirm & Lock Schedule';
+    }
+    currentRoutineRequestId = null;
 
     const m = document.getElementById('routineReviewModal');
     if (m) m.style.display = 'flex';
@@ -14748,23 +17137,97 @@ async function openRoutineReviewModal() {
   }
 }
 
+let routineScheduleSubmissionInFlight = false;
+let currentRoutineRequestId = null;
+
 async function confirmNextDayScheduleUI() {
+  if (routineScheduleSubmissionInFlight) return;
+
+  const btnConfirm = document.getElementById('btnConfirmLockSchedule');
+  const statusBadge = document.getElementById('routineReviewStatusBadge') || null;
+
+  // 1. Validating Schedule (Non-blocking)
+  if (btnConfirm) {
+    btnConfirm.disabled = true;
+    btnConfirm.textContent = '⏳ Validating Schedule...';
+  }
+  if (statusBadge) statusBadge.textContent = 'Validating Schedule';
+
   const payload = getRoutineFormPayload();
+
+  // Safely persist form state locally so no edits are lost on transient failure
+  try {
+    localStorage.setItem('strictrecords_pending_routine_draft', JSON.stringify(payload));
+  } catch (_) {}
+
+  // 2. Generate or reuse idempotent request ID
+  if (!currentRoutineRequestId) {
+    currentRoutineRequestId = 'req_sched_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+  }
+  payload.request_id = currentRoutineRequestId;
+
+  // 3. Submitting Schedule...
+  routineScheduleSubmissionInFlight = true;
+  if (btnConfirm) {
+    btnConfirm.textContent = '⚡ Submitting Schedule...';
+  }
+  if (statusBadge) statusBadge.textContent = 'Submitting Schedule...';
+
   try {
     const res = await apiPost('/api/schedule/confirm', payload);
-    if (res.success) {
-      closeModal('routineReviewModal');
+    if (res && res.success) {
+      // 4. Schedule Submitted
+      currentRoutineRequestId = null;
+      try { localStorage.removeItem('strictrecords_pending_routine_draft'); } catch (_) {}
+
+      if (btnConfirm) {
+        btnConfirm.textContent = '✓ Schedule Submitted';
+        btnConfirm.style.background = '#10b981';
+      }
+      if (statusBadge) statusBadge.textContent = 'Schedule Submitted';
+
       const sbMsg = (res.strictbot && res.strictbot.message) || 'Tomorrow\'s schedule is confirmed and locked.';
       showToast(sbMsg, 'success');
       const botMsg = document.getElementById('strictbotMsg');
       if (botMsg) botMsg.textContent = sbMsg;
-      await loadNextDayScheduleUI();
-      await loadState();
+
+      // Close modal cleanly after confirmed acknowledgement
+      setTimeout(() => {
+        closeModal('routineReviewModal');
+        // Asynchronous background UI refresh without blocking UI thread
+        loadNextDayScheduleUI().catch(() => {});
+        loadState().catch(() => {});
+      }, 500);
     } else {
-      showToast(res.error || 'Could not confirm schedule', 'err');
+      const err = (res && res.error) || 'Could not confirm schedule';
+      const isLocked = !!(res && res.is_locked);
+
+      if (isLocked) {
+        if (btnConfirm) {
+          btnConfirm.textContent = '🔒 Schedule Locked';
+          btnConfirm.disabled = true;
+        }
+        if (statusBadge) statusBadge.textContent = 'Schedule Locked';
+        showToast(err, 'warn');
+      } else {
+        if (btnConfirm) {
+          btnConfirm.disabled = false;
+          btnConfirm.textContent = '↻ Retry Submission';
+        }
+        if (statusBadge) statusBadge.textContent = 'Submission Failed';
+        showToast(err, 'err');
+      }
     }
   } catch (e) {
-    showToast('Error confirming schedule', 'err');
+    // 5. Submission Failed with preserved state & safe retry using same request ID
+    if (btnConfirm) {
+      btnConfirm.disabled = false;
+      btnConfirm.textContent = '↻ Retry Submission';
+    }
+    if (statusBadge) statusBadge.textContent = 'Submission Failed';
+    showToast('Network error during submission. Form preserved; tap Retry to proceed.', 'err');
+  } finally {
+    routineScheduleSubmissionInFlight = false;
   }
 }
 
@@ -17776,6 +20239,7 @@ function getPermissionBadgeHtml(status) {
 
 async function loadPermissionControlsStatus() {
   try {
+    loadAssistantRequestsQueue();
     const res = await adminFetch('/api/admin/permissions/status');
     if (!res.ok) return;
     const data = await res.json();
@@ -17783,6 +20247,106 @@ async function loadPermissionControlsStatus() {
     loadSettingsAdminKeyStatus();
   } catch (err) {
     console.error('loadPermissionControlsStatus error:', err);
+  }
+}
+
+async function loadAssistantRequestsQueue() {
+  const host = document.getElementById('assistantRequestsQueueGrid');
+  if (!host) return;
+  try {
+    const res = await fetch('/api/gemini-help/requests?account_id=user_lok&limit=30', { cache: 'no-store' });
+    const data = await res.json();
+    const list = (data && Array.isArray(data.requests)) ? data.requests : [];
+    if (!list.length) {
+      host.innerHTML = '<div style="padding:10px; color:var(--text-muted); font-size:0.80rem;">No assistant permission or unlock requests yet.</div>';
+      return;
+    }
+    host.innerHTML = list.map(r => {
+      const st = String(r.approval_status || 'INFO');
+      const needsAdmin = st === 'AWAITING_APPROVAL';
+      const safeReqId = String(r.request_id || '').replace(/[^A-Za-z0-9_-]/g, '');
+      const adminControls = needsAdmin ? `
+        <div style="display:flex; gap:6px; margin-top:8px;">
+          <button class="btn btn-sm" style="background:rgba(16,185,129,0.2); border:1px solid var(--green); color:var(--green);" onclick="decideAssistantRequest('${safeReqId}', 'APPROVED')">✓ Approve</button>
+          <button class="btn btn-sm" style="background:rgba(239,68,68,0.18); border:1px solid #ef4444; color:#ef4444;" onclick="decideAssistantRequest('${safeReqId}', 'DENIED')">✕ Deny</button>
+        </div>` : '';
+      return `
+        <div style="background:var(--surface-alt); border:1px solid var(--border); border-radius:8px; padding:10px 12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:0.84rem; color:var(--text);">${escapeHtml(r.action_type || '')} &middot; ${escapeHtml(r.requested_target || '')} ${r.requested_duration_minutes ? '(' + r.requested_duration_minutes + 'm)' : ''}</strong>
+            <span class="badge" style="font-size:0.70rem;">${escapeHtml(st)}</span>
+          </div>
+          <div style="font-size:0.76rem; color:var(--text-secondary); margin-top:4px;">${escapeHtml(r.decision_reason || r.explanation || '')}</div>
+          ${r.transaction_id ? `<div style="font-size:0.72rem; color:var(--teal); margin-top:3px;">Tx: ${escapeHtml(r.transaction_id)}</div>` : ''}
+          ${adminControls}
+        </div>`;
+    }).join('');
+  } catch (e) {
+    host.innerHTML = '<div style="padding:10px; color:#ef4444; font-size:0.78rem;">Unable to load assistant requests queue.</div>';
+  }
+}
+
+async function submitWebAssistantIntent() {
+  const inp = document.getElementById('webAssistantPromptInput');
+  const box = document.getElementById('webAssistantReplyBox');
+  const msg = (inp ? inp.value : '').trim();
+  if (!msg || !box) return;
+  box.style.display = 'block';
+  box.innerHTML = '<span style="color:var(--text-muted);">Checking StrictRecords rules...</span>';
+  try {
+    const res = await apiPost('/api/gemini-help/intent', { message: msg, user_id: 'user_lok', account_id: 'user_lok', device_id: 'web_dashboard', privileged_mode: true });
+    const card = res.action_card;
+    const rowsHtml = (card && Array.isArray(card.rows) ? card.rows : [])
+      .map(r => `<div style="display:flex; justify-content:space-between; font-size:0.75rem; margin-top:4px;"><span style="color:var(--text-muted);">${escapeHtml(r.label)}</span><strong style="color:var(--text);">${escapeHtml(r.value)}</strong></div>`)
+      .join('');
+    const actionsHtml = (card && Array.isArray(card.actions) ? card.actions : [])
+      .filter(a => a.action_type !== 'NAVIGATE')
+      .map(a => `<button class="btn btn-primary btn-sm" style="margin-top:8px; margin-right:6px;" onclick='confirmWebAssistantAction(${JSON.stringify(res.request_id)}, ${JSON.stringify(a.action_type)}, ${JSON.stringify(a.confirmation_text || a.label)}, ${JSON.stringify(a.payload || {})})'>${escapeHtml(a.label)}</button>`)
+      .join('');
+    box.innerHTML = `<div style="color:var(--text); font-weight:600;">${escapeHtml(res.reply || '')}</div>${rowsHtml}${actionsHtml}`;
+    loadAssistantRequestsQueue();
+  } catch (e) {
+    box.innerHTML = '<span style="color:#ef4444;">Request failed: ' + escapeHtml(e.message || '') + '</span>';
+  }
+}
+
+async function confirmWebAssistantAction(requestId, actionType, confirmText, payloadObj) {
+  if (!window.confirm(confirmText || 'Confirm this StrictRecords action?')) return;
+  try {
+    const res = await apiPost('/api/gemini-help/action/execute', {
+      confirmed: true,
+      request_id: requestId,
+      action_type: actionType,
+      account_id: 'user_lok',
+      user_id: 'user_lok',
+      device_id: 'web_dashboard',
+      idempotency_key: 'web_exec_' + requestId + '_' + actionType,
+      action_payload: payloadObj || {}
+    });
+    showToast(res.reply || res.error || 'Action processed', res.success ? 'success' : 'err');
+    loadAssistantRequestsQueue();
+    pollRestrictionState();
+  } catch (e) {
+    showToast('Execution failed: ' + (e.message || ''), 'err');
+  }
+}
+
+async function decideAssistantRequest(requestId, decision) {
+  const pin = window.prompt('Enter Administrator PIN to ' + decision.toLowerCase() + ' request:');
+  if (!pin) return;
+  const reason = window.prompt('Reason (optional):') || '';
+  try {
+    const res = await apiPost('/api/gemini-help/requests/decide', {
+      request_id: requestId,
+      decision: decision,
+      admin_pin: pin,
+      reason: reason
+    });
+    showToast(res.success ? ('Request ' + decision) : (res.error || 'Denied'), res.success ? 'success' : 'err');
+    loadAssistantRequestsQueue();
+    pollRestrictionState();
+  } catch (e) {
+    showToast('Admin decision error: ' + (e.message || ''), 'err');
   }
 }
 
@@ -18343,7 +20907,6 @@ async function sendDeviceUpdateNotification(deviceId) {
 function openDeviceUpdateDetailsModal() {
   loadReleaseManagerOverview();
   loadHourlyAttendance();
-  openModal('deviceUpdateDetailsModal');
 }
 
 // =========================================================================
@@ -18684,20 +21247,32 @@ async function reverseTransactionFromModal() {
 }
 
 async function executeInitialResetFromUI() {
-  const pin = await promptAdminPinDialog("Enter Administrator PIN to execute idempotent points reset to 0");
+  const pin = await promptAdminPinDialog("Enter Administrator PIN to reset points balance to 0 and clear visible points history");
   if (!pin || !pin.success) return;
-  
-  if (!confirm("Confirm reset of current confirmed score to exactly 0 points? This creates an auditable INITIAL_RESET ledger event.")) return;
-  
+
+  if (!confirm("Irreversible Visible History Reset:\n\nReset confirmed points balance to 0 and clear all visible historical points entries across Android, Windows, and Web?\n\nRestricted admin audit logs remain preserved.")) return;
+
+  const idemKey = `ui_reset_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`;
+  const headers = { 'Content-Type': 'application/json' };
+  if (pin.token || adminSessionToken) {
+    headers['X-Admin-Token'] = pin.token || adminSessionToken;
+  }
+
   try {
-    const res = await fetch('/api/transactions/reset_initial', {
+    const res = await fetch('/api/admin/points/reset', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ confirmed_by: 'User Lok Adhithya' })
+      headers,
+      body: JSON.stringify({
+        confirmed_by: 'Administrator',
+        admin_id: 'web_admin',
+        reason: 'Administrator-authorized full points & visible history reset',
+        idempotency_key: idemKey,
+        reset_all_history: true
+      })
     });
     const d = await res.json();
     if (res.ok && d.success) {
-      showToast(d.message || 'Points balance successfully reset to 0 ✓', 'success');
+      showToast(d.message || 'Points balance reset to 0 & visible history cleared ✓', 'success');
       loadTransactionsHistory();
       loadState();
     } else {
@@ -19224,7 +21799,7 @@ async function refreshGymModeUI() {
     const activate=document.getElementById('gymActivate');
     if(activate) activate.disabled=gymState.decision.gym_planned!==true || gymState.lives_balance<=0 || !gymState.activation_window_open || gymState.is_active || !(gymState.eligible_sessions || []).length;
     const off=document.getElementById('gymDeactivate'); if(off) off.disabled=!gymState.is_active;
-    if(currentTab==='controls') { await refreshYoutubeRewardUI(); await refreshEarlySleepRewardUI(); }
+    if(currentTab==='controls') { await refreshYoutubeRewardUI(); await refreshEarlySleepRewardUI(); await refreshGymCommitmentUI(); }
   } catch(error) {
     gymState=null;
     const status=document.getElementById('gymModeStatus'); if(status) status.textContent='Offline · Gym access cannot be confirmed';
@@ -19241,9 +21816,142 @@ async function activateGymModeUI() {
     showToast('GYM Mode confirmed · Spotify only','success');
   } catch(error) { showToast(error.message,'warning'); }
   await refreshGymModeUI();
+  await refreshGymCommitmentUI();
 }
 async function deactivateGymModeUI() {
   try { await apiPost('/api/gym_mode/deactivate',{}); } finally { await refreshGymModeUI(); }
+}
+
+let gymCommitmentData = null;
+
+async function refreshGymCommitmentUI(userInitiated = false) {
+  try {
+    const res = await apiGet('/api/gym_mode/commitment');
+    if (res && res.success && res.commitment) {
+      gymCommitmentData = res.commitment;
+      renderGymCommitment(res.commitment);
+      if (userInitiated) showToast('Gym commitment refreshed', 'success');
+    }
+  } catch (err) {
+    console.error('Failed to fetch gym commitment:', err);
+  }
+}
+
+function renderGymCommitment(comm) {
+  if (!comm) return;
+  const badge = document.getElementById('gymCommitmentBadge');
+  const banner = document.getElementById('gymCommitmentBanner');
+  const details = document.getElementById('gymCommitmentDetails');
+
+  if (banner) {
+    banner.textContent = comm.message || 'No active gym commitment.';
+    if (comm.status === 'FAILED_NO_EVIDENCE') {
+      banner.style.background = 'rgba(239, 68, 68, 0.2)';
+      banner.style.color = '#fca5a5';
+      banner.style.borderColor = 'rgba(239, 68, 68, 0.5)';
+      if (badge) {
+        badge.textContent = 'FAILED (-1 HEART, -5 PTS)';
+        badge.style.background = 'rgba(239, 68, 68, 0.2)';
+        badge.style.color = '#ef4444';
+        badge.style.borderColor = 'rgba(239, 68, 68, 0.5)';
+      }
+    } else if (comm.status === 'EVIDENCE_SUBMITTED' || comm.status === 'EVIDENCE_VERIFIED') {
+      banner.style.background = 'rgba(16, 185, 129, 0.2)';
+      banner.style.color = '#6ee7b7';
+      banner.style.borderColor = 'rgba(16, 185, 129, 0.5)';
+      if (badge) {
+        badge.textContent = 'EVIDENCE SUBMITTED';
+        badge.style.background = 'rgba(16, 185, 129, 0.2)';
+        badge.style.color = '#10b981';
+        badge.style.borderColor = 'rgba(16, 185, 129, 0.5)';
+      }
+    } else if (comm.status === 'PENDING_REVIEW') {
+      banner.style.background = 'rgba(245, 158, 11, 0.2)';
+      banner.style.color = '#fcd34d';
+      banner.style.borderColor = 'rgba(245, 158, 11, 0.5)';
+      if (badge) {
+        badge.textContent = 'AI REVIEW PENDING';
+        badge.style.background = 'rgba(245, 158, 11, 0.2)';
+        badge.style.color = '#f59e0b';
+        badge.style.borderColor = 'rgba(245, 158, 11, 0.5)';
+      }
+    } else if (comm.status === 'GYM_ACTIVE' || comm.status === 'EVIDENCE_PENDING') {
+      banner.style.background = 'rgba(56, 189, 248, 0.2)';
+      banner.style.color = '#7dd3fc';
+      banner.style.borderColor = 'rgba(56, 189, 248, 0.5)';
+      if (badge) {
+        badge.textContent = 'EVIDENCE REQUIRED';
+        badge.style.background = 'rgba(56, 189, 248, 0.2)';
+        badge.style.color = '#38bdf8';
+        badge.style.borderColor = 'rgba(56, 189, 248, 0.5)';
+      }
+    } else {
+      banner.style.background = 'rgba(30, 41, 59, 0.6)';
+      banner.style.color = '#94a3b8';
+      banner.style.borderColor = 'rgba(100, 116, 139, 0.3)';
+      if (badge) {
+        badge.textContent = comm.status || 'INACTIVE';
+        badge.style.background = 'rgba(100, 116, 139, 0.2)';
+        badge.style.color = '#94a3b8';
+        badge.style.borderColor = 'rgba(100, 116, 139, 0.4)';
+      }
+    }
+  }
+
+  if (details && comm.has_commitment) {
+    details.style.display = 'block';
+    const idEl = document.getElementById('gymCommId');
+    const slotEl = document.getElementById('gymCommSlot');
+    const deadEl = document.getElementById('gymCommDeadline');
+    const penEl = document.getElementById('gymCommPenalty');
+    if (idEl) idEl.textContent = comm.commitment_id || '—';
+    if (slotEl) slotEl.textContent = `${comm.scheduled_date || ''} (${comm.start_time || ''} – ${comm.end_time || ''})`;
+    if (deadEl) deadEl.textContent = comm.evidence_deadline || '—';
+    if (penEl) {
+      if (comm.points_deducted > 0 || comm.hearts_deducted > 0) {
+        penEl.textContent = `-${comm.hearts_deducted} heart, -${comm.points_deducted} points (${comm.transaction_id || 'CONFIRMED'})`;
+        penEl.style.color = '#ef4444';
+      } else {
+        penEl.textContent = 'None';
+        penEl.style.color = '#10b981';
+      }
+    }
+  }
+}
+
+async function toggleGymHistoryTable() {
+  const c = document.getElementById('gymHistoryContainer');
+  if (!c) return;
+  const isHidden = c.style.display === 'none' || !c.style.display;
+  c.style.display = isHidden ? 'block' : 'none';
+  if (isHidden) {
+    try {
+      const res = await apiGet('/api/gym_mode/history');
+      if (res && res.success && res.history) {
+        renderGymHistory(res.history);
+      }
+    } catch (err) {
+      console.error('Failed to load gym history:', err);
+    }
+  }
+}
+
+function renderGymHistory(history) {
+  const tbody = document.getElementById('gymHistoryBody');
+  if (!tbody) return;
+  if (!history || !history.length) {
+    tbody.innerHTML = '<tr><td colspan="5" style="padding:8px; text-align:center; color:var(--text-secondary);">No historical records found.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = history.map(h => `
+    <tr style="border-bottom:1px solid rgba(255,255,255,0.06);">
+      <td style="padding:6px; font-family:monospace; font-size:0.75rem;">${h.commitment_id}</td>
+      <td style="padding:6px;">${h.scheduled_date}</td>
+      <td style="padding:6px;"><span class="badge" style="font-size:0.7rem; padding:2px 6px;">${h.status}</span></td>
+      <td style="padding:6px;">${h.message}</td>
+      <td style="padding:6px; font-size:0.72rem; color:var(--text-secondary);">${h.transaction_timestamp || '—'}</td>
+    </tr>
+  `).join('');
 }
 document.addEventListener('DOMContentLoaded',()=>{
   document.getElementById('todayGymDecision')?.addEventListener('change',event=>{event.target.dataset.dirty='true';});
@@ -19252,9 +21960,326 @@ document.addEventListener('DOMContentLoaded',()=>{
   }
   refreshGymModeUI();
   setInterval(()=>{ if(!document.hidden && ['controls','cockpit','settings','dashboard'].includes(currentTab)) refreshGymModeUI(); },15000);
+  refreshGymCommitmentUI();
+  setInterval(()=>{ if(!document.hidden && ['controls','cockpit','settings','dashboard'].includes(currentTab)) refreshGymCommitmentUI(); },15000);
+  refreshYoutubePolicyUI();
+  setInterval(()=>{ if(!document.hidden && ['controls','cockpit','settings','dashboard'].includes(currentTab)) refreshYoutubePolicyUI(); },5000);
   loadDailyStudySchedule();
   setInterval(()=>{ if(!document.hidden) loadDailyStudySchedule(); },20000);
 });
+
+let ytPolicyData = null;
+let ytActiveSessionDeadline = 0;
+
+function toggleYtIncidentsTable() {
+  const c = document.getElementById('ytIncidentsContainer');
+  if (c) c.style.display = (c.style.display === 'none' || !c.style.display) ? 'block' : 'none';
+}
+
+async function refreshYoutubePolicyUI(userInitiated = false) {
+  try {
+    const res = await apiGet('/api/youtube/reward_policy');
+    if (!res || !res.success) return;
+    ytPolicyData = res;
+    renderYoutubePolicy(res);
+    if (userInitiated) showToast('YouTube policy refreshed', 'success');
+  } catch (err) {
+    console.error('Failed to fetch YouTube policy:', err);
+  }
+}
+
+function renderYoutubePolicy(data) {
+  if (!data) return;
+  const decisionBadge = document.getElementById('ytOverallDecisionBadge');
+  if (decisionBadge) {
+    if (data.tampering_penalties && data.tampering_penalties.effective_lock_active) {
+      decisionBadge.textContent = 'LOCKED (TAMPERING)';
+      decisionBadge.style.background = 'rgba(239, 68, 68, 0.2)';
+      decisionBadge.style.color = '#ef4444';
+      decisionBadge.style.borderColor = 'rgba(239, 68, 68, 0.5)';
+    } else if (data.allowed) {
+      decisionBadge.textContent = 'ALLOWED';
+      decisionBadge.style.background = 'rgba(16, 185, 129, 0.2)';
+      decisionBadge.style.color = '#10b981';
+      decisionBadge.style.borderColor = 'rgba(16, 185, 129, 0.5)';
+    } else {
+      decisionBadge.textContent = 'BLOCKED (SCORE)';
+      decisionBadge.style.background = 'rgba(245, 158, 11, 0.2)';
+      decisionBadge.style.color = '#f59e0b';
+      decisionBadge.style.borderColor = 'rgba(245, 158, 11, 0.5)';
+    }
+  }
+
+  // Active Session Banner
+  const banner = document.getElementById('ytActiveSessionBanner');
+  const timerElem = document.getElementById('ytActiveSessionTimer');
+  const detailsElem = document.getElementById('ytActiveSessionDetails');
+  if (data.active_entitlement) {
+    const ent = data.active_entitlement;
+    if (banner) banner.style.display = 'block';
+    const expMs = new Date(ent.expiry_timestamp).getTime();
+    ytActiveSessionDeadline = expMs;
+    const nowMs = Date.now();
+    const remSec = Math.max(0, Math.floor((expMs - nowMs) / 1000));
+    const m = Math.floor(remSec / 60);
+    const s = remSec % 60;
+    if (timerElem) timerElem.textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')} remaining`;
+    if (detailsElem) detailsElem.textContent = `Source: ${ent.reward_source || 'SCHEDULED'} · Entitlement: ${ent.entitlement_id} · Deadline: ${new Date(ent.expiry_timestamp).toLocaleTimeString('en-IN', {timeZone: 'Asia/Kolkata'})} IST`;
+  } else {
+    if (banner) banner.style.display = 'none';
+    ytActiveSessionDeadline = 0;
+  }
+
+  // Pillar 1: Scheduled Access
+  const sched = data.scheduled_access || {};
+  const schedBadge = document.getElementById('ytSchedStatusBadge');
+  const nextDateElem = document.getElementById('ytSchedNextDate');
+  const schedCountElem = document.getElementById('ytSchedCountdown');
+  const lastClaimElem = document.getElementById('ytSchedLastClaimed');
+  const schedBtn = document.getElementById('ytSchedClaimBtn');
+
+  if (nextDateElem) nextDateElem.textContent = sched.next_eligible_date || '—';
+  if (lastClaimElem) lastClaimElem.textContent = sched.last_claimed_date || 'None';
+
+  if (schedBadge) {
+    if (sched.can_claim_scheduled) {
+      schedBadge.textContent = 'UNLOCKED';
+      schedBadge.style.background = 'rgba(16, 185, 129, 0.2)';
+      schedBadge.style.color = '#10b981';
+      if (schedCountElem) schedCountElem.textContent = 'Unlocked now (after 9:30 PM IST)';
+    } else if (sched.claimed_today) {
+      schedBadge.textContent = 'CLAIMED TODAY';
+      schedBadge.style.background = 'rgba(59, 130, 246, 0.2)';
+      schedBadge.style.color = '#60a5fa';
+      if (schedCountElem) schedCountElem.textContent = 'Already claimed for today';
+    } else if (sched.is_scheduled_day) {
+      schedBadge.textContent = 'SCHEDULED TODAY';
+      schedBadge.style.background = 'rgba(245, 158, 11, 0.2)';
+      schedBadge.style.color = '#f59e0b';
+      if (schedCountElem) schedCountElem.textContent = 'Unlocks at 9:30 PM (21:30 IST)';
+    } else {
+      schedBadge.textContent = 'NOT SCHEDULED';
+      schedBadge.style.background = 'rgba(107, 114, 128, 0.2)';
+      schedBadge.style.color = '#9ca3af';
+      if (schedCountElem) schedCountElem.textContent = `Next eligible date: ${sched.next_eligible_date || '—'}`;
+    }
+  }
+
+  const penalties = data.tampering_penalties || {};
+  if (schedBtn) {
+    schedBtn.disabled = !sched.can_claim_scheduled || penalties.effective_lock_active || !!data.active_entitlement;
+  }
+
+  // Pillar 2: Points-Based Access
+  const pts = data.points_access || {};
+  const ptsBadge = document.getElementById('ytPointsStatusBadge');
+  const scoreDisp = document.getElementById('ytPointsScoreDisplay');
+  const reqDisp = document.getElementById('ytPointsRequiredDisplay');
+  const remDisp = document.getElementById('ytPointsRemainingDisplay');
+  const ptsBtn = document.getElementById('ytPointsClaimBtn');
+  const ptsExpl = document.getElementById('ytPointsExplanation');
+
+  if (scoreDisp) scoreDisp.textContent = `${pts.current_score} / ${pts.required_score} pts`;
+  if (reqDisp) reqDisp.textContent = `${pts.required_score} pts`;
+  if (remDisp) remDisp.textContent = `${pts.remaining_points_needed} pts`;
+
+  if (ptsBadge) {
+    if (pts.score_eligible) {
+      ptsBadge.textContent = 'ELIGIBLE';
+      ptsBadge.style.background = 'rgba(16, 185, 129, 0.2)';
+      ptsBadge.style.color = '#10b981';
+      if (ptsExpl) ptsExpl.textContent = 'Score requirement met!';
+    } else {
+      ptsBadge.textContent = 'INSUFFICIENT';
+      ptsBadge.style.background = 'rgba(239, 68, 68, 0.2)';
+      ptsBadge.style.color = '#ef4444';
+      if (ptsExpl) ptsExpl.textContent = `Need ${pts.remaining_points_needed} more pts`;
+    }
+  }
+  if (ptsBtn) {
+    ptsBtn.disabled = !pts.can_claim_points || penalties.effective_lock_active || !!data.active_entitlement;
+  }
+
+  // Pillar 3: Extension Integrity
+  const ext = data.extension_integrity || {};
+  const extBadge = document.getElementById('ytExtStatusBadge');
+  const extState = document.getElementById('ytExtStateText');
+  const extInst = document.getElementById('ytExtInstalledText');
+  const extEnab = document.getElementById('ytExtEnabledText');
+  const extBrowser = document.getElementById('ytExtBrowserText');
+  const extHb = document.getElementById('ytExtHeartbeatText');
+
+  if (extState) extState.textContent = ext.status || 'EXTENSION_STATUS_UNKNOWN';
+  if (extInst) extInst.textContent = ext.installed ? 'YES' : 'NO';
+  if (extEnab) extEnab.textContent = ext.enabled ? 'YES' : 'NO';
+  if (extBrowser) extBrowser.textContent = ext.monitored_browser || 'chrome.exe';
+  if (extHb) extHb.textContent = ext.last_heartbeat ? new Date(ext.last_heartbeat).toLocaleTimeString('en-IN', {timeZone: 'Asia/Kolkata'}) : 'None';
+
+  if (extBadge) {
+    if (ext.status === 'EXTENSION_ENABLED') {
+      extBadge.textContent = 'HEALTHY';
+      extBadge.style.background = 'rgba(16, 185, 129, 0.2)';
+      extBadge.style.color = '#10b981';
+    } else if (ext.status === 'BROWSER_CLOSED') {
+      extBadge.textContent = 'BROWSER CLOSED';
+      extBadge.style.background = 'rgba(107, 114, 128, 0.2)';
+      extBadge.style.color = '#9ca3af';
+    } else {
+      extBadge.textContent = ext.status || 'UNKNOWN';
+      extBadge.style.background = 'rgba(239, 68, 68, 0.2)';
+      extBadge.style.color = '#ef4444';
+    }
+  }
+
+  // Pillar 4: Tampering Penalties
+  const penBadge = document.getElementById('ytPenaltiesBadge');
+  const extLockText = document.getElementById('ytExtLockText');
+  const sundayText = document.getElementById('ytRecoverySundayText');
+  const exitLockText = document.getElementById('ytExitLockText');
+  const effText = document.getElementById('ytEffectivePenaltyText');
+
+  if (penalties.extension_lock_active) {
+    const h = Math.floor(penalties.extension_lock_remaining_seconds / 3600);
+    const m = Math.floor((penalties.extension_lock_remaining_seconds % 3600) / 60);
+    if (extLockText) extLockText.textContent = `ACTIVE (${h}h ${m}m left)`;
+  } else {
+    if (extLockText) extLockText.textContent = 'None';
+  }
+  if (sundayText) sundayText.textContent = penalties.recovery_sunday ? `${penalties.recovery_sunday} 9:30 PM IST` : '—';
+
+  if (penalties.unclean_exit_lock_active) {
+    const h = Math.floor(penalties.unclean_exit_lock_remaining_seconds / 3600);
+    const m = Math.floor((penalties.unclean_exit_lock_remaining_seconds % 3600) / 60);
+    if (exitLockText) exitLockText.textContent = `ACTIVE (${h}h ${m}m left)`;
+  } else {
+    if (exitLockText) exitLockText.textContent = 'None';
+  }
+
+  if (penBadge) {
+    if (penalties.effective_lock_active) {
+      penBadge.textContent = 'LOCKED';
+      penBadge.style.background = 'rgba(239, 68, 68, 0.2)';
+      penBadge.style.color = '#ef4444';
+      if (effText) effText.textContent = `${penalties.effective_lock_reason}`;
+    } else {
+      penBadge.textContent = 'CLEAR';
+      penBadge.style.background = 'rgba(16, 185, 129, 0.2)';
+      penBadge.style.color = '#10b981';
+      if (effText) effText.textContent = 'No active tampering penalties';
+    }
+  }
+
+  // Render Incidents Table
+  const tbody = document.getElementById('ytIncidentsTableBody');
+  if (tbody && data.incident_history) {
+    if (data.incident_history.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" style="padding:10px; text-align:center; color:var(--text-muted);">No tampering incidents recorded.</td></tr>';
+    } else {
+      tbody.innerHTML = data.incident_history.map(inc => {
+        const isAct = inc.is_active && !inc.is_overridden;
+        const statusBadge = inc.is_overridden ? '<span class="badge" style="background:rgba(59,130,246,0.15); color:#60a5fa;">OVERRIDDEN</span>' :
+                            isAct ? '<span class="badge" style="background:rgba(239,68,68,0.15); color:#ef4444;">ACTIVE LOCK</span>' :
+                            '<span class="badge" style="background:rgba(107,114,128,0.15); color:#9ca3af;">EXPIRED</span>';
+        const overrideBtn = isAct ? `<button type="button" class="btn btn-outline btn-sm" onclick="openTamperOverrideModal('${inc.incident_id}')" style="padding:2px 8px; font-size:0.70rem; color:#ef4444; border-color:#ef4444;">Override</button>` : '—';
+        const ts = inc.timestamp ? new Date(inc.timestamp).toLocaleTimeString('en-IN', {timeZone: 'Asia/Kolkata', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'}) : '—';
+        return `
+          <tr style="border-bottom:1px solid rgba(255,255,255,0.05);">
+            <td style="padding:6px 8px;">${ts}</td>
+            <td style="padding:6px 8px; font-weight:700;">${inc.incident_type}</td>
+            <td style="padding:6px 8px;">${inc.browser || 'Windows EXE'}</td>
+            <td style="padding:6px 8px;">${inc.penalty_duration_hours || 0}h</td>
+            <td style="padding:6px 8px;">${statusBadge}</td>
+            <td style="padding:6px 8px;">${overrideBtn}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+  }
+}
+
+async function claimScheduledYoutubeRewardUI() {
+  if (!confirm('Claim 20-minute Scheduled YouTube Reward? (Alternate-day allowance. No points will be deducted).')) return;
+  try {
+    const res = await apiPost('/api/youtube/scheduled_reward/claim', {});
+    if (!res || !res.success) throw new Error(res?.error || 'Claim failed');
+    showToast('Scheduled YouTube Reward active for 20 minutes!', 'success');
+    await refreshYoutubePolicyUI(true);
+  } catch (err) {
+    showToast(err.message, 'err');
+  }
+}
+
+async function claimPointsYoutubeRewardUI() {
+  if (!confirm('Claim 20-minute Points-Based YouTube Reward? (Requires >= 80 pts. Points balance remains unchanged).')) return;
+  try {
+    const res = await apiPost('/api/youtube/points_reward/claim', {});
+    if (!res || !res.success) throw new Error(res?.error || 'Claim failed');
+    showToast('Points-Based YouTube Reward active for 20 minutes!', 'success');
+    await refreshYoutubePolicyUI(true);
+  } catch (err) {
+    showToast(err.message, 'err');
+  }
+}
+
+async function stopYoutubeRewardSessionUI() {
+  if (!confirm('End current YouTube reward session now?')) return;
+  try {
+    const res = await apiPost('/api/rewards/youtube/stop', { reward_id: 'active' });
+    if (!res || !res.success) throw new Error(res?.error || 'Failed to stop session');
+    showToast('YouTube reward session ended.', 'info');
+    await refreshYoutubePolicyUI(true);
+  } catch (err) {
+    showToast(err.message, 'err');
+  }
+}
+
+function openTamperOverrideModal(incidentId) {
+  const modal = document.getElementById('ytTamperOverrideModal');
+  const input = document.getElementById('ytTamperOverrideIncidentId');
+  if (input) input.value = incidentId;
+  if (modal) modal.style.display = 'flex';
+}
+
+async function submitTamperOverride() {
+  const pin = document.getElementById('ytTamperOverridePin')?.value?.trim();
+  const reason = document.getElementById('ytTamperOverrideReason')?.value?.trim();
+  const incId = document.getElementById('ytTamperOverrideIncidentId')?.value;
+  if (pin !== '1234') {
+    showToast('Invalid Admin PIN', 'err');
+    return;
+  }
+  if (!incId) {
+    showToast('Missing Incident ID', 'err');
+    return;
+  }
+  try {
+    const res = await apiPost('/api/youtube/tampering/override', {
+      incident_id: incId,
+      override_reason: reason || 'Admin override authorized'
+    });
+    if (!res || !res.success) throw new Error(res?.error || 'Override failed');
+    closeModal('ytTamperOverrideModal');
+    showToast('Tampering lock overridden successfully', 'success');
+    await refreshYoutubePolicyUI(true);
+  } catch (err) {
+    showToast(err.message, 'err');
+  }
+}
+
+setInterval(() => {
+  if (!ytActiveSessionDeadline) return;
+  const timerElem = document.getElementById('ytActiveSessionTimer');
+  if (!timerElem) return;
+  const nowMs = Date.now();
+  const remSec = Math.max(0, Math.floor((ytActiveSessionDeadline - nowMs) / 1000));
+  const m = Math.floor(remSec / 60);
+  const s = remSec % 60;
+  timerElem.textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')} remaining`;
+  if (remSec <= 0) {
+    ytActiveSessionDeadline = 0;
+    refreshYoutubePolicyUI();
+  }
+}, 1000);
 
 let earlySleepRewardData = null;
 async function refreshEarlySleepRewardUI() {
@@ -19765,28 +22790,64 @@ function renderIPadCameraAlert(camDiag) {
 
 
 let _lastSppNotifiedEventId = null;
-async function dismissSensitivePageProtectionNotice() {
+let _sppUserClosedNotice = false;
+let _sppDismissedRiskEventId = null;
+
+async function closeSensitivePageProtectionPopup(ev) {
+  if (ev) {
+    try { ev.preventDefault(); ev.stopPropagation(); } catch (_) {}
+  }
+  _sppUserClosedNotice = true;
+  const banner = document.getElementById('strictSensitivePageBanner');
+  if (banner) {
+    banner.style.display = 'none';
+  }
   try {
     const r = await fetch('/api/sensitive_page_protection/dismiss', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ admin_override: false })
+      body: JSON.stringify({ admin_override: true, user_dismiss: true })
     });
     if (r.ok) {
       const d = await r.json();
-      renderSensitivePageProtection(d);
+      if (d && d.sensitive_page_capture_risk_event) {
+        _sppDismissedRiskEventId = d.sensitive_page_capture_risk_event.event_id;
+      }
     }
   } catch (_) {}
 }
 
+async function dismissSensitivePageProtectionNotice(ev) {
+  return closeSensitivePageProtectionPopup(ev);
+}
+
 function renderSensitivePageProtection(spp) {
   let banner = document.getElementById('strictSensitivePageBanner');
-  const showPanel = spp && (
+  if (!spp) {
+    if (banner) banner.style.display = 'none';
+    return;
+  }
+
+  // Check if user dismissed this notice or if backend marks it dismissed
+  if (_sppUserClosedNotice || spp.ui_notice_dismissed || spp.alert_dismissed) {
+    const currRiskId = spp.sensitive_page_capture_risk_event && spp.sensitive_page_capture_risk_event.event_id;
+    // Only re-open if a brand new, distinct capture risk event has started
+    if (currRiskId && currRiskId !== _sppDismissedRiskEventId && spp.capture_risk_active) {
+      _sppUserClosedNotice = false;
+    } else {
+      if (banner) banner.style.display = 'none';
+      return;
+    }
+  }
+
+  const showPanel = Boolean(
     spp.persistent_alert_active ||
-    spp.protection_active ||
-    spp.visual_monitoring_paused ||
-    (spp.sensitive_page_capture_risk_event && !spp.alert_dismissed)
+    spp.capture_risk_active ||
+    (spp.protection_active && !spp.alert_dismissed && !_sppUserClosedNotice) ||
+    (spp.visual_monitoring_paused && !spp.alert_dismissed && !_sppUserClosedNotice) ||
+    (spp.sensitive_page_capture_risk_event && !spp.alert_dismissed && !_sppUserClosedNotice)
   );
+
   if (!showPanel) {
     if (banner) banner.style.display = 'none';
     return;
@@ -19833,9 +22894,22 @@ function renderSensitivePageProtection(spp) {
       <span style="font-size:12px;font-weight:800;letter-spacing:0.6px;color:${isRisk ? '#f87171' : '#38bdf8'};text-transform:uppercase;">
         🛡️ ${spp.panel_header || 'SENSITIVE PAGE PROTECTION'}
       </span>
-      <span style="background:${isRisk ? 'rgba(239,68,68,0.22)' : 'rgba(14,165,233,0.2)'};border:1px solid ${borderColor};color:${isRisk ? '#fecaca' : '#bae6fd'};padding:2px 8px;border-radius:6px;font-size:11px;font-weight:800;">
-        ${spp.panel_status_badge || 'PROTECTION ACTIVE'}
-      </span>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span style="background:${isRisk ? 'rgba(239,68,68,0.22)' : 'rgba(14,165,233,0.2)'};border:1px solid ${borderColor};color:${isRisk ? '#fecaca' : '#bae6fd'};padding:2px 8px;border-radius:6px;font-size:11px;font-weight:800;">
+          ${spp.panel_status_badge || 'PROTECTION ACTIVE'}
+        </span>
+        <button
+          type="button"
+          onclick="closeSensitivePageProtectionPopup(event)"
+          style="background:rgba(255,255,255,0.08);border:1px solid #475569;color:#cbd5e1;cursor:pointer;font-size:13px;font-weight:700;line-height:1;padding:3px 7px;border-radius:6px;display:flex;align-items:center;justify-content:center;transition:background 0.15s,color 0.15s;"
+          onmouseover="this.style.background='rgba(239,68,68,0.3)';this.style.color='#fecaca';this.style.borderColor='#ef4444';"
+          onmouseout="this.style.background='rgba(255,255,255,0.08)';this.style.color='#cbd5e1';this.style.borderColor='#475569';"
+          title="Close this popup"
+          aria-label="Close"
+        >
+          ✕
+        </button>
+      </div>
     </div>
     ${isRisk ? `
       <div style="margin-bottom:10px;padding:9px 11px;border-radius:8px;background:rgba(239,68,68,0.18);border:1px solid #ef4444;">
@@ -19860,10 +22934,12 @@ function renderSensitivePageProtection(spp) {
         <strong>Status:</strong> ${actionStatus}
       </div>
       <button
-        onclick="dismissSensitivePageProtectionNotice()"
-        ${canDismiss ? '' : 'disabled'}
-        style="padding:5px 10px;border-radius:6px;font-size:11px;font-weight:700;border:1px solid ${canDismiss ? '#38bdf8' : '#475569'};background:${canDismiss ? '#0284c7' : '#1e293b'};color:${canDismiss ? '#ffffff' : '#64748b'};cursor:${canDismiss ? 'pointer' : 'not-allowed'};white-space:nowrap;"
-        title="${canDismiss ? 'Dismiss resolved notice' : 'Close all sensitive pages and stop all capture activities first'}"
+        type="button"
+        onclick="closeSensitivePageProtectionPopup(event)"
+        style="padding:6px 14px;border-radius:6px;font-size:11.5px;font-weight:700;border:1px solid #38bdf8;background:#0284c7;color:#ffffff;cursor:pointer;white-space:nowrap;transition:background 0.15s;"
+        onmouseover="this.style.background='#0369a1';"
+        onmouseout="this.style.background='#0284c7';"
+        title="Dismiss and close this popup notice"
       >
         Dismiss
       </button>
@@ -19884,9 +22960,8 @@ setInterval(async () => {
 
 
 // =========================================================================
-// AI Services & 5-Profile OpenAI Fallback Manager
+// AI service status
 // =========================================================================
-let currentAiProfiles = [];
 let currentAiConfigVersion = 1;
 
 function updatePrimaryTaufaHeader(primaryInfo, activeProvider) {
@@ -19901,7 +22976,7 @@ function updatePrimaryTaufaHeader(primaryInfo, activeProvider) {
   const pill = document.getElementById('taufaStatusPill');
   const lat = document.getElementById('taufaLatencyText');
   const sub = document.getElementById('taufaStatusSubtext');
-  const st = (primaryInfo.status || 'CONNECTED').toUpperCase();
+  const st = (primaryInfo.status || 'NOT_CHECKED').toUpperCase();
   if (pill) {
     pill.textContent = st;
     if (st === 'CONNECTED') {
@@ -19919,7 +22994,7 @@ function updatePrimaryTaufaHeader(primaryInfo, activeProvider) {
     }
   }
   if (lat && primaryInfo.latency_ms !== undefined) {
-    lat.textContent = (primaryInfo.latency_ms > 0 ? primaryInfo.latency_ms : 45) + 'ms';
+    lat.textContent = primaryInfo.latency_ms > 0 ? primaryInfo.latency_ms + 'ms' : '';
   }
   if (sub && primaryInfo.last_error && st !== 'CONNECTED') {
     sub.textContent = primaryInfo.last_error;
@@ -19928,149 +23003,188 @@ function updatePrimaryTaufaHeader(primaryInfo, activeProvider) {
   }
 }
 
-async function loadAiFallbackConfig() {
+async function loadAiServiceStatus() {
   try {
     const res = await fetch('/api/ai/config');
     if (!res.ok) return;
     const data = await res.json();
     currentAiConfigVersion = data.config_version || 1;
-    currentAiProfiles = data.profiles || [];
 
     const badge = document.getElementById('aiConfigVersionBadge');
     if (badge) badge.textContent = 'v' + currentAiConfigVersion;
 
     updatePrimaryTaufaHeader(data.primary_provider, data.active_provider);
-    renderAiFallbackProfiles(currentAiProfiles);
   } catch (err) {
     console.error('Failed to load AI fallback config:', err);
   }
 }
 
-function renderAiFallbackProfiles(profiles) {
-  const container = document.getElementById('aiProfilesContainer');
-  if (!container) return;
-  container.innerHTML = '';
+// OLLAMA PROVIDER MANAGEMENT JAVASCRIPT
+// ─────────────────────────────────────────────────────────────────────────────
 
-  const models = ['gpt-4o-mini', 'gpt-4o', 'gpt-4o-2024-08-06', 'o3-mini'];
+function onOllamaModeChange() {
+  const modeSelect = document.getElementById('ollamaMode');
+  const urlInput = document.getElementById('ollamaBaseUrl');
+  const keyGroup = document.getElementById('ollamaApiKeyGroup');
+  const keyInput = document.getElementById('ollamaApiKey');
+  if (!modeSelect || !urlInput) return;
 
-  profiles.forEach((p, idx) => {
-    const isConfigured = p.is_configured;
-    const isEnabled = p.enabled !== false;
-    const status = p.status || (isConfigured ? 'CONNECTED' : 'NOT_CONFIGURED');
-    
-    let statusBg = 'rgba(100,116,139,0.15)';
-    let statusColor = '#94A3B8';
-    let statusBorder = 'rgba(100,116,139,0.3)';
+  const mode = modeSelect.value;
+  if (mode === 'cloud') {
+    if (!urlInput.value || urlInput.value.includes('localhost') || urlInput.value.includes('127.0.0.1')) {
+      urlInput.value = 'https://ollama.com/api';
+    }
+    if (keyGroup) keyGroup.style.opacity = '1';
+    if (keyInput) keyInput.disabled = false;
+  } else {
+    if (!urlInput.value || urlInput.value.includes('ollama.com')) {
+      urlInput.value = 'http://localhost:11434/api';
+    }
+    if (keyGroup) keyGroup.style.opacity = '0.6';
+    if (keyInput) {
+      keyInput.disabled = true;
+      keyInput.placeholder = 'Not required for local mode';
+    }
+  }
+}
 
-    if (!isEnabled) {
-      statusBg = 'rgba(100,116,139,0.1)';
-      statusColor = '#64748B';
-      statusBorder = 'rgba(100,116,139,0.2)';
-    } else if (status === 'CONNECTED') {
-      statusBg = 'rgba(16,185,129,0.15)';
-      statusColor = '#10B981';
-      statusBorder = 'rgba(16,185,129,0.3)';
-    } else if (status === 'DEGRADED') {
-      statusBg = 'rgba(245,158,11,0.15)';
-      statusColor = '#F59E0B';
-      statusBorder = 'rgba(245,158,11,0.3)';
-    } else if (status === 'UNAVAILABLE') {
-      statusBg = 'rgba(239,68,68,0.15)';
-      statusColor = '#EF4444';
-      statusBorder = 'rgba(239,68,68,0.3)';
+async function loadOllamaConfig() {
+  try {
+    const res = await fetch('/api/ai/ollama/config');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.success || !data.ollama) return;
+    const ol = data.ollama;
+
+    const modeSelect = document.getElementById('ollamaMode');
+    const urlInput = document.getElementById('ollamaBaseUrl');
+    const modelInput = document.getElementById('ollamaModelName');
+    const keyInput = document.getElementById('ollamaApiKey');
+    const prioritySelect = document.getElementById('ollamaPriority');
+    const timeoutInput = document.getElementById('ollamaTimeout');
+    const retriesInput = document.getElementById('ollamaMaxRetries');
+    const enabledCheck = document.getElementById('ollamaEnabled');
+    const ocrCheck = document.getElementById('ollamaOcrAssistance');
+
+    if (modeSelect) modeSelect.value = ol.connection_mode || 'local';
+    if (urlInput) urlInput.value = ol.base_url || 'http://localhost:11434/api';
+    if (modelInput) modelInput.value = ol.model_name || 'qwen3-vl:2b';
+    if (prioritySelect) prioritySelect.value = String(ol.priority || 2);
+    if (timeoutInput) timeoutInput.value = ol.request_timeout || 60;
+    if (retriesInput) retriesInput.value = ol.max_retries || 2;
+    if (enabledCheck) enabledCheck.checked = ol.enabled !== false;
+    if (ocrCheck) ocrCheck.checked = ol.ocr_assistance !== false;
+
+    if (keyInput) {
+      if (ol.connection_mode === 'cloud' && ol.has_key) {
+        keyInput.placeholder = '•••••••••••••••• (DPAPI Protected)';
+      } else if (ol.connection_mode === 'local') {
+        keyInput.placeholder = 'Not required for local mode';
+      }
     }
 
-    const row = document.createElement('div');
-    row.className = 'ai-profile-row';
-    row.style.cssText = 'background:rgba(30,41,59,0.5); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:12px; display:grid; grid-template-columns:36px 1fr 1fr 140px 100px 80px 70px; gap:10px; align-items:center;';
-
-    row.innerHTML = `
-      <div style="font-weight:800; font-size:0.85rem; color:#94A3B8; text-align:center;">
-        #${p.priority || (idx + 1)}
-      </div>
-      <div>
-        <input type="text" id="prof_name_${p.profile_id}" value="${p.name || ('OpenAI API ' + (idx + 1))}" 
-          style="width:100%; background:rgba(15,23,42,0.8); border:1px solid rgba(255,255,255,0.12); color:#F8FAFC; border-radius:6px; padding:6px 10px; font-size:0.82rem;" placeholder="Profile Name" />
-      </div>
-      <div>
-        <input type="password" id="prof_key_${p.profile_id}" 
-          placeholder="${isConfigured ? '•••••••••••••••• (DPAPI Protected)' : 'sk-proj-...'}" 
-          style="width:100%; background:rgba(15,23,42,0.8); border:1px solid rgba(255,255,255,0.12); color:#F8FAFC; border-radius:6px; padding:6px 10px; font-size:0.82rem;" />
-      </div>
-      <div>
-        <select id="prof_model_${p.profile_id}" style="width:100%; background:rgba(15,23,42,0.8); border:1px solid rgba(255,255,255,0.12); color:#F8FAFC; border-radius:6px; padding:6px 8px; font-size:0.8rem;">
-          ${models.map(m => `<option value="${m}" ${p.model === m ? 'selected' : ''}>${m}</option>`).join('')}
-        </select>
-      </div>
-      <div>
-        <span style="font-size:0.72rem; padding:3px 8px; border-radius:10px; background:${statusBg}; color:${statusColor}; border:1px solid ${statusBorder}; font-weight:700; display:inline-block; text-align:center; width:100%;">
-          ${status}
-        </span>
-      </div>
-      <div style="display:flex; align-items:center; justify-content:center; gap:6px;">
-        <label style="display:flex; align-items:center; gap:4px; font-size:0.75rem; color:#CBD5E1; cursor:pointer;">
-          <input type="checkbox" id="prof_enabled_${p.profile_id}" ${isEnabled ? 'checked' : ''} style="accent-color:#2563EB;" />
-          Enabled
-        </label>
-      </div>
-      <div style="display:flex; gap:4px; justify-content:flex-end;">
-        <button type="button" onclick="moveAiProfilePriority(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} style="padding:4px 6px; font-size:0.7rem; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.1); color:#94A3B8; border-radius:4px; cursor:pointer;">▲</button>
-        <button type="button" onclick="moveAiProfilePriority(${idx}, 1)" ${idx === profiles.length - 1 ? 'disabled' : ''} style="padding:4px 6px; font-size:0.7rem; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.1); color:#94A3B8; border-radius:4px; cursor:pointer;">▼</button>
-      </div>
-    `;
-    container.appendChild(row);
-  });
+    onOllamaModeChange();
+    updateOllamaBadges(ol);
+  } catch (err) {
+    console.error('Failed to load Ollama config:', err);
+  }
 }
 
-function moveAiProfilePriority(idx, delta) {
-  const targetIdx = idx + delta;
-  if (targetIdx < 0 || targetIdx >= currentAiProfiles.length) return;
-  const temp = currentAiProfiles[idx];
-  currentAiProfiles[idx] = currentAiProfiles[targetIdx];
-  currentAiProfiles[targetIdx] = temp;
-  currentAiProfiles.forEach((p, i) => { p.priority = i + 1; });
-  renderAiFallbackProfiles(currentAiProfiles);
+function updateOllamaBadges(ol) {
+  const healthBadge = document.getElementById('ollamaHealthBadge');
+  const visionBadge = document.getElementById('ollamaVisionBadge');
+  const lastTested = document.getElementById('ollamaLastTestedText');
+  const latencyText = document.getElementById('ollamaLatencyText');
+  const diagNotice = document.getElementById('ollamaDiagnosticNotice');
+
+  if (healthBadge) {
+    const st = ol.provider_health || 'NOT_CONFIGURED';
+    healthBadge.textContent = st;
+    if (st === 'CONNECTED') {
+      healthBadge.style.background = 'rgba(16,185,129,0.18)';
+      healthBadge.style.color = '#34D399';
+      healthBadge.style.borderColor = 'rgba(16,185,129,0.4)';
+    } else if (st === 'DISABLED') {
+      healthBadge.style.background = 'rgba(100,116,139,0.18)';
+      healthBadge.style.color = '#94A3B8';
+      healthBadge.style.borderColor = 'rgba(100,116,139,0.3)';
+    } else {
+      healthBadge.style.background = 'rgba(239,68,68,0.18)';
+      healthBadge.style.color = '#F87171';
+      healthBadge.style.borderColor = 'rgba(239,68,68,0.4)';
+    }
+  }
+
+  if (visionBadge) {
+    const vs = ol.vision_support || 'CAPABILITY_UNKNOWN';
+    visionBadge.textContent = vs;
+    if (vs === 'VISION_SUPPORTED') {
+      visionBadge.style.background = 'rgba(56,189,248,0.18)';
+      visionBadge.style.color = '#7DD3FC';
+      visionBadge.style.borderColor = 'rgba(56,189,248,0.4)';
+    } else if (vs === 'TEXT_ONLY') {
+      visionBadge.style.background = 'rgba(245,158,11,0.18)';
+      visionBadge.style.color = '#FCD34D';
+      visionBadge.style.borderColor = 'rgba(245,158,11,0.4)';
+    } else {
+      visionBadge.style.background = 'rgba(100,116,139,0.18)';
+      visionBadge.style.color = '#CBD5E1';
+      visionBadge.style.borderColor = 'rgba(100,116,139,0.3)';
+    }
+  }
+
+  if (lastTested && ol.last_connection_test) {
+    try {
+      const dt = new Date(ol.last_connection_test);
+      lastTested.textContent = dt.toLocaleTimeString();
+    } catch (_) {
+      lastTested.textContent = ol.last_connection_test.slice(11, 19);
+    }
+  }
+  if (latencyText) {
+    latencyText.textContent = (ol.average_response_time_ms || 0) + 'ms';
+  }
+  if (diagNotice) {
+    diagNotice.textContent = ol.last_error ? `⚠ ${ol.last_error.slice(0, 80)}` : '';
+  }
 }
 
-async function saveAiFallbackConfig() {
-  const btn = document.getElementById('btnSaveAiConfig');
+async function saveOllamaConfig() {
+  const btn = document.getElementById('btnSaveOllama');
   const fb = document.getElementById('aiConfigFeedback');
   if (btn) btn.disabled = true;
 
-  const payloadProfiles = currentAiProfiles.map((p, idx) => {
-    const nameInput = document.getElementById('prof_name_' + p.profile_id);
-    const keyInput = document.getElementById('prof_key_' + p.profile_id);
-    const modelSelect = document.getElementById('prof_model_' + p.profile_id);
-    const enabledCheck = document.getElementById('prof_enabled_' + p.profile_id);
-
-    return {
-      profile_id: p.profile_id,
-      name: nameInput ? nameInput.value.trim() : p.name,
-      api_key: keyInput && keyInput.value.trim() ? keyInput.value.trim() : '',
-      model: modelSelect ? modelSelect.value : p.model,
-      enabled: enabledCheck ? enabledCheck.checked : p.enabled,
-      priority: idx + 1,
-    };
-  });
+  const payload = {
+    connection_mode: document.getElementById('ollamaMode')?.value || 'local',
+    base_url: document.getElementById('ollamaBaseUrl')?.value.trim() || 'http://localhost:11434/api',
+    model_name: document.getElementById('ollamaModelName')?.value.trim() || 'qwen3-vl:2b',
+    api_key: document.getElementById('ollamaApiKey')?.value.trim() || '',
+    priority: parseInt(document.getElementById('ollamaPriority')?.value || '2', 10),
+    request_timeout: parseFloat(document.getElementById('ollamaTimeout')?.value || '60'),
+    max_retries: parseInt(document.getElementById('ollamaMaxRetries')?.value || '2', 10),
+    enabled: document.getElementById('ollamaEnabled')?.checked !== false,
+    ocr_assistance: document.getElementById('ollamaOcrAssistance')?.checked !== false,
+    test_connection: true,
+  };
 
   try {
-    const res = await fetch('/api/ai/config', {
+    const res = await fetch('/api/ai/ollama/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profiles: payloadProfiles }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json();
-    if (data.success) {
+    if (data.success && data.ollama) {
+      updateOllamaBadges(data.ollama);
       if (fb) {
         fb.style.display = 'block';
         fb.style.background = 'rgba(16,185,129,0.15)';
         fb.style.border = '1px solid rgba(16,185,129,0.4)';
         fb.style.color = '#34D399';
-        fb.textContent = `✓ Fallback profiles updated (Version ${data.config_version}). Synchronized to connected Android devices.`;
+        fb.textContent = `✓ Ollama settings saved. Model: ${data.ollama.model_name} (${data.ollama.vision_support}).`;
       }
-      loadAiFallbackConfig();
     } else {
-      throw new Error(data.error || 'Failed to save configuration');
+      throw new Error(data.error || 'Failed to save Ollama configuration');
     }
   } catch (err) {
     if (fb) {
@@ -20078,57 +23192,51 @@ async function saveAiFallbackConfig() {
       fb.style.background = 'rgba(239,68,68,0.15)';
       fb.style.border = '1px solid rgba(239,68,68,0.4)';
       fb.style.color = '#F87171';
-      fb.textContent = `✗ Error: ${err.message}`;
+      fb.textContent = `✗ Ollama save failed: ${err.message}`;
     }
   } finally {
     if (btn) btn.disabled = false;
   }
 }
 
-async function testAiFallbackProviders() {
-  const btn = document.getElementById('btnTestAiProviders');
+async function testOllamaCapability() {
+  const btn = document.getElementById('btnTestOllama');
   const fb = document.getElementById('aiConfigFeedback');
   if (btn) {
     btn.disabled = true;
-    btn.textContent = 'Testing Providers…';
+    btn.textContent = 'Testing…';
   }
 
-  const draftProfiles = currentAiProfiles.map((p, idx) => {
-    const nameInput = document.getElementById('prof_name_' + p.profile_id);
-    const keyInput = document.getElementById('prof_key_' + p.profile_id);
-    const modelSelect = document.getElementById('prof_model_' + p.profile_id);
-    const enabledCheck = document.getElementById('prof_enabled_' + p.profile_id);
-    return {
-      profile_id: p.profile_id,
-      name: nameInput ? nameInput.value.trim() : p.name,
-      api_key: keyInput && keyInput.value.trim() ? keyInput.value.trim() : '',
-      model: modelSelect ? modelSelect.value : p.model,
-      enabled: enabledCheck ? enabledCheck.checked : p.enabled,
-      priority: idx + 1,
-    };
-  });
+  const payload = {
+    base_url: document.getElementById('ollamaBaseUrl')?.value.trim() || 'http://localhost:11434/api',
+    model_name: document.getElementById('ollamaModelName')?.value.trim() || 'qwen3-vl:2b',
+    api_key: document.getElementById('ollamaApiKey')?.value.trim() || '',
+  };
 
   try {
-    const res = await fetch('/api/ai/probe_profiles', {
+    const res = await fetch('/api/ai/ollama/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profiles: draftProfiles }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json();
-    if (data.success && data.profiles) {
-      currentAiConfigVersion = data.config_version || currentAiConfigVersion;
-      const badge = document.getElementById('aiConfigVersionBadge');
-      if (badge) badge.textContent = 'v' + currentAiConfigVersion;
-      updatePrimaryTaufaHeader(data.primary_provider, data.active_provider);
-      currentAiProfiles = data.profiles;
-      renderAiFallbackProfiles(currentAiProfiles);
+    if (data.success) {
+      const vBadge = document.getElementById('ollamaVisionBadge');
+      const hBadge = document.getElementById('ollamaHealthBadge');
+      const latText = document.getElementById('ollamaLatencyText');
+      if (vBadge) vBadge.textContent = data.vision_support;
+      if (hBadge) hBadge.textContent = data.is_connected ? 'CONNECTED' : 'UNAVAILABLE';
+      if (latText) latText.textContent = data.latency_ms + 'ms';
+
       if (fb) {
         fb.style.display = 'block';
-        fb.style.background = 'rgba(59,130,246,0.15)';
-        fb.style.border = '1px solid rgba(59,130,246,0.4)';
-        fb.style.color = '#93C5FD';
-        fb.textContent = `✓ Diagnostic probe completed for ${data.profiles.length} profiles.`;
+        fb.style.background = data.is_connected ? 'rgba(56,189,248,0.15)' : 'rgba(245,158,11,0.15)';
+        fb.style.border = '1px solid ' + (data.is_connected ? 'rgba(56,189,248,0.4)' : 'rgba(245,158,11,0.4)');
+        fb.style.color = data.is_connected ? '#7DD3FC' : '#FCD34D';
+        fb.textContent = `🔍 ${data.vision_support}: ${data.diagnostic} (${data.latency_ms}ms)`;
       }
+    } else {
+      throw new Error(data.error || 'Diagnostic test failed');
     }
   } catch (err) {
     if (fb) {
@@ -20136,18 +23244,20 @@ async function testAiFallbackProviders() {
       fb.style.background = 'rgba(239,68,68,0.15)';
       fb.style.border = '1px solid rgba(239,68,68,0.4)';
       fb.style.color = '#F87171';
-      fb.textContent = `✗ Diagnostic test failed: ${err.message}`;
+      fb.textContent = `✗ Ollama test failed: ${err.message}`;
     }
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = '⚡ Test All Providers';
+      btn.textContent = '🔍 Test & Detect Modalities';
     }
   }
 }
 
+
 document.addEventListener('DOMContentLoaded', () => {
-  loadAiFallbackConfig();
+  loadAiServiceStatus();
+  if (typeof loadOllamaConfig === 'function') loadOllamaConfig();
 });
 
 
@@ -20229,6 +23339,1333 @@ async function loadMediaRestrictionsUI() {
   }
 }
 
+// ========================================================
+// DIET, FITNESS & GLOBAL HEALTH DASHBOARD CONTROLLER
+// ========================================================
+
+async function updateDashboardHealthSummary() {
+  try {
+    const today = new Date().toISOString().split('T')[0];
+    const res = await fetch(`/api/health/daily_summary?date=${today}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    
+    // Quick summary banner on main dashboard
+    const sleepEl = document.getElementById('quickHealthSleep');
+    if (sleepEl && data.recovery) {
+      sleepEl.innerText = data.recovery.sleep_summary || '--';
+    }
+    const hrEl = document.getElementById('quickHealthRestingHr');
+    if (hrEl && data.recovery) {
+      hrEl.innerText = data.recovery.resting_heart_rate_bpm ? `${data.recovery.resting_heart_rate_bpm} bpm` : '-- bpm';
+    }
+    const stepsEl = document.getElementById('quickHealthSteps');
+    if (stepsEl && data.activity) {
+      const v = data.activity.steps?.value;
+      stepsEl.innerText = v ? `${Number(v).toLocaleString()} steps` : '-- steps';
+    }
+    const swEl = document.getElementById('quickHealthSweatcoin');
+    if (swEl && data.activity?.sweatcoin_comparison) {
+      const sw = data.activity.sweatcoin_comparison;
+      const deltaStr = (sw.delta_percentage !== undefined && sw.delta_percentage !== null)
+        ? `${sw.delta_percentage > 0 ? '+' : ''}${sw.delta_percentage}%`
+        : '';
+      const bonusStr = sw.bonus_points_awarded ? ` (+${sw.bonus_points_awarded} pts)` : '';
+      swEl.innerText = (deltaStr || sw.comparison_status || '--') + bonusStr;
+    }
+    const intakeEl = document.getElementById('quickHealthIntake');
+    if (intakeEl && data.nutrition) {
+      const rng = data.nutrition.total_calories_kcal?.range || '--';
+      intakeEl.innerText = rng.includes('kcal') ? rng : `${rng} kcal`;
+    }
+  } catch (err) {
+    console.debug('updateDashboardHealthSummary error:', err);
+  }
+}
+
+async function refreshHealthUI(showToastNotice) {
+  try {
+    const dateInput = document.getElementById('healthTargetDate');
+    let targetDate = dateInput ? dateInput.value : '';
+    if (!targetDate) {
+      const now = new Date();
+      targetDate = now.toISOString().split('T')[0];
+      if (dateInput) dateInput.value = targetDate;
+    }
+
+    const res = await fetch(`/api/health/daily_summary?date=${targetDate}`);
+    if (!res.ok) throw new Error('Failed to fetch global health summary: ' + res.status);
+    const data = await res.json();
+    renderHealthSummary(data, targetDate);
+
+    // Also fetch detailed meals and gym workouts
+    loadHealthMeals(targetDate);
+    loadHealthWorkouts(targetDate);
+
+    // Also update top quick banner
+    updateDashboardHealthSummary();
+
+    if (showToastNotice) {
+      showToast('Health data synchronized successfully', 'info');
+    }
+  } catch (err) {
+    console.error('refreshHealthUI error:', err);
+    if (showToastNotice) {
+      showToast('Error syncing health data: ' + err.message, 'err');
+    }
+  }
+}
+
+async function renderHealthSummary(data, targetDate) {
+  if (!data) return;
+
+  // 1. Nutrition Pillar
+  const nutr = data.nutrition || {};
+  const calDisp = document.getElementById('healthTotalCaloriesDisplay');
+  if (calDisp) {
+    const rng = nutr.total_calories_kcal?.range || '-- kcal';
+    calDisp.innerText = rng.includes('kcal') ? rng : `${rng} kcal`;
+  }
+  const nutrBadge = document.getElementById('healthNutrSourceBadge');
+  if (nutrBadge) nutrBadge.innerText = nutr.total_calories_kcal?.source || 'GEMMA_ESTIMATE';
+
+  const protEl = document.getElementById('healthProteinVal');
+  if (protEl) protEl.innerText = nutr.protein_grams?.range || '--';
+  const carbsEl = document.getElementById('healthCarbsVal');
+  if (carbsEl) carbsEl.innerText = nutr.carbohydrates_grams?.range || '--';
+  const fatEl = document.getElementById('healthFatVal');
+  if (fatEl) fatEl.innerText = nutr.fat_grams?.range || '--';
+  const fiberEl = document.getElementById('healthFiberVal');
+  if (fiberEl) fiberEl.innerText = nutr.fiber_grams?.range || '--';
+
+  const bfStatus = document.getElementById('healthBfStatus');
+  if (bfStatus) bfStatus.innerText = nutr.breakfast?.status || 'PENDING';
+  const luStatus = document.getElementById('healthLuStatus');
+  if (luStatus) luStatus.innerText = nutr.lunch?.status || 'PENDING';
+  const dnStatus = document.getElementById('healthDnStatus');
+  if (dnStatus) dnStatus.innerText = nutr.dinner?.status || 'PENDING';
+
+  // 2. Activity & Gym Pillar
+  const act = data.activity || {};
+  const stepsDisp = document.getElementById('healthStepsDisplay');
+  if (stepsDisp) {
+    const val = act.steps?.value || 0;
+    stepsDisp.innerText = val > 0 ? `${Number(val).toLocaleString()} steps` : '-- steps';
+  }
+  const actBadge = document.getElementById('healthActSourceBadge');
+  if (actBadge) actBadge.innerText = act.steps?.source || 'MI_FITNESS';
+
+  const actCals = document.getElementById('healthActiveCalsDisplay');
+  if (actCals) actCals.innerText = act.active_calories_burned?.value || '--';
+  const totBurned = document.getElementById('healthTotalBurnedDisplay');
+  if (totBurned) totBurned.innerText = `${act.total_calories_burned?.value || '--'} kcal`;
+  const wkCount = document.getElementById('healthWorkoutCountDisplay');
+  if (wkCount) wkCount.innerText = act.workout_sessions_count || 0;
+  const wkDur = document.getElementById('healthWorkoutDurDisplay');
+  if (wkDur) wkDur.innerText = act.workout_duration_minutes || 0;
+
+  // Sweatcoin subcard
+  const swComp = act.sweatcoin_comparison || {};
+  const swBadge = document.getElementById('healthSweatcoinDeltaBadge');
+  if (swBadge) {
+    if (swComp.delta_percentage !== undefined && swComp.delta_percentage !== null) {
+      const deltaSign = swComp.delta_percentage > 0 ? '+' : '';
+      swBadge.innerText = `${deltaSign}${swComp.delta_percentage}% ${swComp.comparison_status || ''}`;
+      if (swComp.delta_percentage > 10) {
+        swBadge.style.background = 'rgba(16,185,129,0.2)';
+        swBadge.style.color = '#10b981';
+      } else if (swComp.delta_percentage < 0) {
+        swBadge.style.background = 'rgba(239,68,68,0.2)';
+        swBadge.style.color = '#ef4444';
+      }
+    } else {
+      swBadge.innerText = swComp.comparison_status || 'NO BASELINE';
+    }
+  }
+  const swToday = document.getElementById('healthSwToday');
+  if (swToday) swToday.innerText = swComp.today_steps ? `${Number(swComp.today_steps).toLocaleString()} steps` : '--';
+  const swYest = document.getElementById('healthSwYesterday');
+  if (swYest) swYest.innerText = swComp.yesterday_steps ? `${Number(swComp.yesterday_steps).toLocaleString()} steps` : '--';
+  const swBonus = document.getElementById('healthSwBonus');
+  if (swBonus) swBonus.innerText = `+${swComp.bonus_points_awarded || 0} pts`;
+
+  // 3. Recovery Pillar (Mi Fitness)
+  const rec = data.recovery || {};
+  const sleepDisp = document.getElementById('healthSleepDisplay');
+  if (sleepDisp) {
+    sleepDisp.innerText = rec.sleep_summary || '--';
+  }
+  const recBadge = document.getElementById('healthRecSourceBadge');
+  if (recBadge) recBadge.innerText = rec.source || 'MI_FITNESS';
+  const hrDisp = document.getElementById('healthRestingHrDisplay');
+  if (hrDisp) {
+    hrDisp.innerText = rec.resting_heart_rate_bpm ? `${rec.resting_heart_rate_bpm} bpm` : '-- bpm';
+  }
+  const hrObs = document.getElementById('healthHrObservation');
+  if (hrObs) hrObs.innerText = rec.heart_rate_observations || 'Resting heart rate data pending wearable sync.';
+
+  // 4. Hydration Pillar
+  const hyd = data.hydration || {};
+  const hydAppr = document.getElementById('healthHydrationApprovedDisplay');
+  if (hydAppr) {
+    const totalSlots = hyd.slots?.length || 15;
+    hydAppr.innerText = `${hyd.approved_submissions_count || 0} / ${totalSlots} Approved`;
+  }
+  const hydPts = document.getElementById('healthHydrationPointsDisplay');
+  if (hydPts) hydPts.innerText = `+${hyd.daily_hydration_points || 0} pts`;
+  const hydBadge = document.getElementById('healthHydSourceBadge');
+  if (hydBadge) hydBadge.innerText = hyd.source || 'GEMMA_VALIDATED';
+
+  // Render hydration slot pills
+  const slotsContainer = document.getElementById('healthHydrationSlotsPills');
+  if (slotsContainer && hyd.slots) {
+    slotsContainer.innerHTML = hyd.slots.map(s => {
+      let bg = 'rgba(100,116,139,0.2)';
+      let col = '#94a3b8';
+      if (s.status === 'ACCEPTED' || s.status === 'APPROVED') { bg = 'rgba(16,185,129,0.25)'; col = '#10b981'; }
+      else if (s.status === 'PENDING_VALIDATION' || s.status === 'PENDING') { bg = 'rgba(245,158,11,0.25)'; col = '#f59e0b'; }
+      else if (s.status === 'MISSED') { bg = 'rgba(239,68,68,0.25)'; col = '#ef4444'; }
+      else if (s.status === 'OPEN') { bg = 'rgba(14,165,233,0.3)'; col = '#0ea5e9'; }
+      return `<span style="font-size:0.65rem; padding:2px 6px; border-radius:4px; background:${bg}; color:${col}; font-weight:700;">${s.time_label || s.hour + ':00'}</span>`;
+    }).join('');
+  }
+
+  try {
+    const [faceRes, placesRes] = await Promise.all([fetch('/api/face/status'), fetch('/api/places')]);
+    const faceEl = document.getElementById('healthFaceSyncBadge');
+    if (faceRes.ok && faceEl) {
+      const f = await faceRes.json();
+      faceEl.innerHTML = f.registered
+        ? `Face Profile: <strong style="color:#10b981;">REGISTERED</strong> (${f.device_id || 'Synced'})`
+        : `Face Profile: <strong style="color:#f59e0b;">NOT REGISTERED</strong>`;
+    }
+    const placesEl = document.getElementById('healthVerifiedPlacesBadge');
+    if (placesRes.ok && placesEl) {
+      const p = await placesRes.json();
+      const cnt = (p.places || []).length;
+      placesEl.innerHTML = cnt > 0
+        ? `Location Policy: <strong style="color:#10b981;">Global Registry (${cnt} active)</strong>`
+        : `Location Policy: <span style="color:#f59e0b;">Manage Places on Home</span>`;
+    }
+    loadGlobalVerifiedPlaces();
+  } catch (_) {}
+}
+
+async function loadHealthMeals(targetDate) {
+  const container = document.getElementById('healthDetailedMealsContainer');
+  if (!container) return;
+  try {
+    const res = await fetch(`/api/health/journal?date=${targetDate}`);
+    if (!res.ok) return;
+    const journal = await res.json();
+    const meals = journal.meals || {};
+    const slots = ['BREAKFAST', 'LUNCH', 'DINNER'];
+    container.innerHTML = slots.map(slot => {
+      const m = meals[slot] || {};
+      const dishes = m.dishes || [];
+      const isCompleted = m.status === 'COMPLETED';
+      const isSkipped = m.status === 'SKIPPED';
+      const statusBadge = isCompleted ? '<span class="badge" style="background:#10b981; color:#fff;">COMPLETED</span>'
+                        : (isSkipped ? '<span class="badge" style="background:#64748b; color:#fff;">SKIPPED</span>'
+                        : '<span class="badge" style="background:#f59e0b; color:#fff;">' + (m.status || 'PENDING') + '</span>');
+      
+      const dishListHtml = dishes.length > 0 ? dishes.map(d => `
+        <div style="background:var(--surface); border:1px solid var(--border); border-radius:6px; padding:8px 10px; margin-top:6px; font-size:0.78rem;">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <strong>${d.dish_name || 'Dish'}</strong>
+            <span style="color:#10b981; font-weight:700;">${d.confirmed_calories_low || (d.final_nutrition?.calories_kcal?.low) || '--'} - ${d.confirmed_calories_high || (d.final_nutrition?.calories_kcal?.high) || '--'} kcal</span>
+          </div>
+          <div style="font-size:0.72rem; color:var(--text-secondary); margin-top:3px;">
+            Portion: ${d.serving_info || '1 serving'} · Photos: ${d.captured_views_count || 0}/3 · Status: ${d.status || 'CONFIRMED'}
+          </div>
+        </div>
+      `).join('') : '<div style="font-size:0.75rem; color:var(--text-secondary); margin-top:4px;">No dishes logged yet.</div>';
+
+      return `
+        <div style="background:var(--surface-alt); border:1px solid var(--border); border-radius:8px; padding:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div style="font-weight:700; font-size:0.90rem;">${slot === 'BREAKFAST' ? '🍳 Breakfast' : (slot === 'LUNCH' ? '🍲 Lunch' : '🥗 Dinner')}</div>
+            <div>${statusBadge}</div>
+          </div>
+          ${dishListHtml}
+        </div>
+      `;
+    }).join('');
+  } catch (e) {
+    console.debug('loadHealthMeals error:', e);
+  }
+}
+
+async function loadHealthWorkouts(targetDate) {
+  const container = document.getElementById('healthWorkoutsListContainer');
+  if (!container) return;
+  try {
+    const res = await fetch(`/api/health/gym?date=${targetDate}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const workouts = data.workouts_today || data.workouts || [];
+    if (workouts.length === 0) {
+      container.innerHTML = '<div style="font-size:0.78rem; color:var(--text-secondary); padding:10px 0;">No workout sessions recorded for this date.</div>';
+      return;
+    }
+    container.innerHTML = workouts.map(w => `
+      <div style="background:var(--surface-alt); border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:0.80rem;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+          <strong>🏋️ ${w.exercise_name || 'Workout'}</strong>
+          <span style="color:#0ea5e9; font-weight:700;">${w.active_calories_burned || 0} kcal</span>
+        </div>
+        <div style="font-size:0.72rem; color:var(--text-secondary);">
+          Duration: ${w.duration_minutes || 0} min · Sets: ${w.sets || 0} · Reps: ${w.repetitions || 0} · Weight: ${w.weight_kg || 0} kg
+        </div>
+      </div>
+    `).join('');
+  } catch (e) {
+    console.debug('loadHealthWorkouts error:', e);
+  }
+}
+
+let currentAddDishMealSlot = 'BREAKFAST';
+
+function openWebAddDishModal(mealSlot) {
+  currentAddDishMealSlot = mealSlot || 'BREAKFAST';
+  const modal = document.getElementById('webAddDishModal');
+  const title = document.getElementById('webAddDishModalTitle');
+  if (title) title.innerText = `Add Dish to ${currentAddDishMealSlot}`;
+  if (modal) modal.style.display = 'flex';
+}
+
+function closeWebAddDishModal() {
+  const modal = document.getElementById('webAddDishModal');
+  if (modal) modal.style.display = 'none';
+}
+
+async function submitWebAddDish() {
+  try {
+    const dishNameInput = document.getElementById('webDishNameInput');
+    const dishName = dishNameInput ? dishNameInput.value.trim() : '';
+    if (!dishName) {
+      showToast('Please enter a dish name', 'err');
+      return;
+    }
+    const calLow = parseFloat(document.getElementById('webDishCalLow')?.value) || 200;
+    const calHigh = parseFloat(document.getElementById('webDishCalHigh')?.value) || 300;
+    const protLow = parseFloat(document.getElementById('webDishProtLow')?.value) || 5;
+    const protHigh = parseFloat(document.getElementById('webDishProtHigh')?.value) || 10;
+    const carbsLow = parseFloat(document.getElementById('webDishCarbsLow')?.value) || 30;
+    const carbsHigh = parseFloat(document.getElementById('webDishCarbsHigh')?.value) || 45;
+    const fatLow = parseFloat(document.getElementById('webDishFatLow')?.value) || 5;
+    const fatHigh = parseFloat(document.getElementById('webDishFatHigh')?.value) || 12;
+    const fiberLow = parseFloat(document.getElementById('webDishFiberLow')?.value) || 2;
+    const fiberHigh = parseFloat(document.getElementById('webDishFiberHigh')?.value) || 4;
+
+    const dateVal = document.getElementById('healthTargetDate')?.value || new Date().toISOString().split('T')[0];
+
+    const createRes = await fetch('/api/health/dish/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        meal_slot: currentAddDishMealSlot,
+        dish_name: dishName,
+        date: dateVal,
+      })
+    });
+    const createData = await createRes.json();
+    if (!createData.success) {
+      showToast('Failed to create dish: ' + (createData.error || ''), 'err');
+      return;
+    }
+
+    const dishId = createData.dish?.dish_id || createData.dish_id;
+
+    await fetch('/api/health/dish/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dish_id: dishId,
+        confirmed_dish_name: dishName,
+        corrected_calories_low: calLow,
+        corrected_calories_high: calHigh,
+        corrected_protein_low: protLow,
+        corrected_protein_high: protHigh,
+        corrected_carbs_low: carbsLow,
+        corrected_carbs_high: carbsHigh,
+        corrected_fat_low: fatLow,
+        corrected_fat_high: fatHigh,
+        corrected_fiber_low: fiberLow,
+        corrected_fiber_high: fiberHigh,
+        allow_manual: true,
+      })
+    });
+
+    closeWebAddDishModal();
+    if (dishNameInput) dishNameInput.value = '';
+    showToast(`Added ${dishName} to ${currentAddDishMealSlot}`, 'info');
+    refreshHealthUI(false);
+  } catch (err) {
+    showToast('Failed to save dish: ' + err.message, 'err');
+  }
+}
+
+function openWebLogWorkoutModal() {
+  const modal = document.getElementById('webLogWorkoutModal');
+  if (modal) modal.style.display = 'flex';
+}
+
+function closeWebLogWorkoutModal() {
+  const modal = document.getElementById('webLogWorkoutModal');
+  if (modal) modal.style.display = 'none';
+}
+
+async function submitWebLogWorkout() {
+  try {
+    const nameInput = document.getElementById('webWorkoutNameInput');
+    const exerciseName = nameInput ? nameInput.value.trim() : '';
+    if (!exerciseName) {
+      showToast('Please enter an exercise or workout name', 'err');
+      return;
+    }
+    const cat = document.getElementById('webWorkoutCatSelect')?.value || 'GYM_STRENGTH';
+    const sets = parseInt(document.getElementById('webWorkoutSetsInput')?.value) || 3;
+    const reps = parseInt(document.getElementById('webWorkoutRepsInput')?.value) || 10;
+    const weight = parseFloat(document.getElementById('webWorkoutWeightInput')?.value) || 20.0;
+    const duration = parseFloat(document.getElementById('webWorkoutDurationInput')?.value) || 30.0;
+    const cals = parseFloat(document.getElementById('webWorkoutCaloriesInput')?.value) || (duration * 6.5);
+    const dateVal = document.getElementById('healthTargetDate')?.value || new Date().toISOString().split('T')[0];
+
+    const res = await fetch('/api/health/workout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        exercise_name: exerciseName,
+        exercise_category: cat,
+        sets: sets,
+        repetitions: reps,
+        weight_kg: weight,
+        duration_minutes: duration,
+        active_calories_burned: cals,
+        date: dateVal,
+      })
+    });
+    const data = await res.json();
+    if (data.success) {
+      closeWebLogWorkoutModal();
+      if (nameInput) nameInput.value = '';
+      showToast('Workout logged successfully', 'info');
+      refreshHealthUI(false);
+    } else {
+      showToast('Failed to log workout: ' + (data.error || ''), 'err');
+    }
+  } catch (err) {
+    showToast('Failed to log workout: ' + err.message, 'err');
+  }
+}
+
+
+const _webPlacesState = {
+  places: [],
+  defaultRadius: 150,
+  map: null,
+  layers: null,
+  currentLayerKey: 'dark',
+  currentTileLayer: null,
+  savedGroup: null,
+  activePinMarker: null,
+  activePinCircle: null,
+  gpsMarker: null,
+  gpsCircle: null,
+  distLine: null,
+  browserGps: null,
+  leafletLoading: false
+};
+
+function _srHaversineMeters(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
+  const toRad = d => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function _srCategoryLabel(cat) {
+  const map = { HOME: 'Home', COLLEGE: 'College', OFFICE: 'Office', GYM: 'Gym', TRAVEL: 'Travel', CUSTOM: 'Other' };
+  return map[String(cat || '').toUpperCase()] || 'Other';
+}
+
+function _srSetGpsStatusChip(label, tone) {
+  const chip = document.getElementById('overviewLiveGpsStatusChip');
+  if (!chip) return;
+  chip.textContent = label;
+  if (tone === 'ok') {
+    chip.style.background = 'rgba(16,185,129,0.18)';
+    chip.style.color = '#10b981';
+  } else if (tone === 'err') {
+    chip.style.background = 'rgba(239,68,68,0.18)';
+    chip.style.color = '#ef4444';
+  } else {
+    chip.style.background = 'rgba(245,158,11,0.18)';
+    chip.style.color = '#f59e0b';
+  }
+}
+
+function ensureWebLeafletLoaded() {
+  return new Promise(resolve => {
+    if (window.L) { resolve(true); return; }
+    if (!document.getElementById('srLeafletCss')) {
+      const link = document.createElement('link');
+      link.id = 'srLeafletCss';
+      link.rel = 'stylesheet';
+      link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+      document.head.appendChild(link);
+
+      const style = document.createElement('style');
+      style.id = 'srLeafletCustomCss';
+      style.textContent = `
+        .sr-web-tip { background: rgba(4,18,12,0.92); color: #d1fae5; border: 1px solid #10b981; border-radius: 6px; padding: 2px 6px; font-size: 11px; font-weight: 600; }
+        .sr-web-tip-active { background: rgba(28,20,4,0.95); color: #fde68a; border: 1px solid #f59e0b; }
+        .sr-web-gps-dot { width: 14px; height: 14px; border-radius: 50%; background: #38bdf8; border: 2.5px solid #fff; box-shadow: 0 0 0 6px rgba(56,189,248,0.28); }
+        .sr-web-pin-dot { width: 18px; height: 18px; border-radius: 50%; background: #f59e0b; border: 2.5px solid #fffbeb; box-shadow: 0 2px 8px rgba(0,0,0,0.55); }
+        .sr-web-saved-dot { width: 13px; height: 13px; border-radius: 50%; background: #10b981; border: 2px solid #ecfdf5; box-shadow: 0 1px 5px rgba(0,0,0,0.45); }
+      `;
+      document.head.appendChild(style);
+    }
+    const existingScript = document.getElementById('srLeafletJs');
+    if (existingScript) {
+      existingScript.addEventListener('load', () => resolve(Boolean(window.L)));
+      existingScript.addEventListener('error', () => resolve(false));
+      return;
+    }
+    const s = document.createElement('script');
+    s.id = 'srLeafletJs';
+    s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+    s.onload = () => resolve(Boolean(window.L));
+    s.onerror = () => resolve(false);
+    document.head.appendChild(s);
+  });
+}
+
+async function initWebPlacesMapIfNeeded() {
+  if (_webPlacesState.map) return true;
+  const container = document.getElementById('overviewPlacesMapContainer');
+  if (!container) return false;
+  const ok = await ensureWebLeafletLoaded();
+  const fb = document.getElementById('overviewPlacesMapFallback');
+  if (!ok || !window.L) {
+    if (fb) fb.textContent = 'OFFLINE — Interactive map tiles unreachable. Saved place coordinates & local distance checks remain active below.';
+    _srSetGpsStatusChip('OFFLINE', 'warn');
+    return false;
+  }
+  if (fb) fb.style.display = 'none';
+  const L = window.L;
+  const map = L.map(container, { zoomControl: true, attributionControl: false }).setView([12.8729, 80.2221], 13);
+  const layers = {
+    dark: L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd' }),
+    street: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }),
+    satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 })
+  };
+  _webPlacesState.map = map;
+  _webPlacesState.layers = layers;
+  _webPlacesState.currentTileLayer = layers.dark.addTo(map);
+  _webPlacesState.savedGroup = L.layerGroup().addTo(map);
+
+  map.on('click', e => {
+    const editor = document.getElementById('overviewPlaceEditor');
+    if (editor && editor.style.display !== 'none') {
+      setWebEditorCoordinates(e.latlng.lat, e.latlng.lng, false);
+    }
+  });
+  return true;
+}
+
+function setWebPlacesMapLayer(layerKey) {
+  _webPlacesState.currentLayerKey = layerKey;
+  ['dark', 'street', 'satellite'].forEach(k => {
+    const btn = document.getElementById('webMapLayer' + k.charAt(0).toUpperCase() + k.slice(1));
+    if (btn) {
+      btn.style.borderColor = (k === layerKey) ? '#10b981' : '';
+      btn.style.color = (k === layerKey) ? '#10b981' : '';
+    }
+  });
+  if (!_webPlacesState.map || !_webPlacesState.layers) return;
+  const next = _webPlacesState.layers[layerKey] || _webPlacesState.layers.dark;
+  if (_webPlacesState.currentTileLayer !== next) {
+    _webPlacesState.map.removeLayer(_webPlacesState.currentTileLayer);
+    _webPlacesState.currentTileLayer = next.addTo(_webPlacesState.map);
+  }
+}
+
+function setWebEditorCoordinates(lat, lon, focusOnMap) {
+  const latEl = document.getElementById('webPlaceLat');
+  const lonEl = document.getElementById('webPlaceLon');
+  const cb = document.getElementById('webPlaceConfirmPinCheckbox');
+  if (latEl) latEl.value = Number(lat).toFixed(6);
+  if (lonEl) lonEl.value = Number(lon).toFixed(6);
+  if (cb) cb.checked = false;
+  syncWebPlacesMapMarkers(focusOnMap ? 'focus_active' : 'none');
+  updateWebMapTelemetryBar();
+}
+
+function onWebPlaceManualCoordInput() {
+  const cb = document.getElementById('webPlaceConfirmPinCheckbox');
+  if (cb) cb.checked = false;
+  syncWebPlacesMapMarkers('none');
+  updateWebMapTelemetryBar();
+}
+
+function updateWebMapTelemetryBar() {
+  const bar = document.getElementById('overviewMapTelemetryBar');
+  if (!bar) return;
+  const gps = _webPlacesState.browserGps;
+  const eLat = parseFloat(document.getElementById('webPlaceLat')?.value || '');
+  const eLon = parseFloat(document.getElementById('webPlaceLon')?.value || '');
+  const eRad = parseFloat(document.getElementById('webPlaceRadius')?.value || String(_webPlacesState.defaultRadius)) || 150;
+  const hasEditorPin = !Number.isNaN(eLat) && !Number.isNaN(eLon) && !(eLat === 0 && eLon === 0);
+
+  let targetLat = hasEditorPin ? eLat : null;
+  let targetLon = hasEditorPin ? eLon : null;
+  let targetRad = hasEditorPin ? eRad : null;
+  let targetLabel = hasEditorPin ? (document.getElementById('webPlaceName')?.value || 'Selected Pin') : null;
+
+  if (targetLat === null && _webPlacesState.places.length > 0) {
+    const first = _webPlacesState.places[0];
+    targetLat = Number(first.latitude);
+    targetLon = Number(first.longitude);
+    targetRad = Number(first.geofence_radius_meters || 150);
+    targetLabel = first.place_name;
+  }
+
+  if (gps && targetLat !== null && targetLon !== null) {
+    const dist = _srHaversineMeters(gps.lat, gps.lon, targetLat, targetLon);
+    const inside = dist <= targetRad;
+    const accOk = gps.acc <= 500;
+    if (!accOk) {
+      _srSetGpsStatusChip('ACCURACY INSUFFICIENT', 'warn');
+    } else if (inside) {
+      _srSetGpsStatusChip('LOCATION MATCHED', 'ok');
+    } else {
+      _srSetGpsStatusChip('LOCATION MISMATCH', 'err');
+    }
+    bar.textContent = `Target: ${targetLabel} (${Math.round(targetRad)}m geofence) · Distance: ${Math.round(dist)} m (${inside ? 'INSIDE' : 'OUTSIDE'}) · GPS Accuracy: ±${Math.round(gps.acc)} m`;
+  } else if (gps) {
+    bar.textContent = `Current GPS: ${gps.lat.toFixed(5)}, ${gps.lon.toFixed(5)} (±${Math.round(gps.acc)} m) · Register or select a place to measure distance.`;
+  } else if (targetLat !== null) {
+    bar.textContent = `Focused Place: ${targetLabel} (${targetLat.toFixed(5)}, ${targetLon.toFixed(5)} · Radius ${Math.round(targetRad)} m) · Click '📍 My GPS' to compare live position.`;
+  }
+}
+
+function syncWebPlacesMapMarkers(fitMode) {
+  const map = _webPlacesState.map;
+  if (!map || !window.L) return;
+  const L = window.L;
+  _webPlacesState.savedGroup.clearLayers();
+  const boundsPts = [];
+  const editingId = document.getElementById('webEditingPlaceId')?.value || '';
+  const dirs = ['top', 'right', 'bottom', 'left'];
+  const offsets = [[0, -10], [10, 0], [0, 10], [-10, 0]];
+
+  _webPlacesState.places.forEach((pl, idx) => {
+    const lat = Number(pl.latitude);
+    const lon = Number(pl.longitude);
+    if (Number.isNaN(lat) || Number.isNaN(lon) || (lat === 0 && lon === 0)) return;
+    if (editingId && pl.place_id === editingId) return;
+    const ll = [lat, lon];
+    boundsPts.push(ll);
+    const rad = Number(pl.geofence_radius_meters || _webPlacesState.defaultRadius || 150);
+    L.circle(ll, { radius: rad, color: '#14b8a6', weight: 1.5, fillOpacity: 0.09 }).addTo(_webPlacesState.savedGroup);
+    const icon = L.divIcon({ className: '', html: '<div class="sr-web-saved-dot"></div>', iconSize: [13, 13], iconAnchor: [6, 6] });
+    const mk = L.marker(ll, { icon }).addTo(_webPlacesState.savedGroup);
+    const tip = L.tooltip({
+      permanent: _webPlacesState.places.length <= 8,
+      direction: dirs[idx % 4],
+      offset: offsets[idx % 4],
+      className: 'sr-web-tip'
+    });
+    tip.setContent(`${pl.place_name} (${_srCategoryLabel(pl.category)})`);
+    mk.bindTooltip(tip);
+    mk.on('click', () => focusWebVerifiedPlaceOnMap(pl.place_id));
+  });
+
+  const eLat = parseFloat(document.getElementById('webPlaceLat')?.value || '');
+  const eLon = parseFloat(document.getElementById('webPlaceLon')?.value || '');
+  const eRad = parseFloat(document.getElementById('webPlaceRadius')?.value || String(_webPlacesState.defaultRadius)) || 150;
+  const editorVisible = document.getElementById('overviewPlaceEditor')?.style.display !== 'none';
+  if (editorVisible && !Number.isNaN(eLat) && !Number.isNaN(eLon) && !(eLat === 0 && eLon === 0)) {
+    const pLL = [eLat, eLon];
+    boundsPts.push(pLL);
+    if (!_webPlacesState.activePinCircle) {
+      _webPlacesState.activePinCircle = L.circle(pLL, { radius: eRad, color: '#f59e0b', weight: 2, fillColor: '#10b981', fillOpacity: 0.16 }).addTo(map);
+    } else {
+      _webPlacesState.activePinCircle.setLatLng(pLL);
+      _webPlacesState.activePinCircle.setRadius(eRad);
+    }
+    if (!_webPlacesState.activePinMarker) {
+      const pIcon = L.divIcon({ className: '', html: '<div class="sr-web-pin-dot"></div>', iconSize: [18, 18], iconAnchor: [9, 9] });
+      _webPlacesState.activePinMarker = L.marker(pLL, { draggable: true, icon: pIcon }).addTo(map);
+      _webPlacesState.activePinMarker.on('dragend', () => {
+        const pos = _webPlacesState.activePinMarker.getLatLng();
+        if (_webPlacesState.activePinCircle) _webPlacesState.activePinCircle.setLatLng(pos);
+        setWebEditorCoordinates(pos.lat, pos.lng, false);
+      });
+    } else {
+      _webPlacesState.activePinMarker.setLatLng(pLL);
+    }
+    _webPlacesState.activePinMarker.unbindTooltip();
+    const aTip = L.tooltip({ permanent: true, direction: 'top', offset: [0, -12], className: 'sr-web-tip sr-web-tip-active' });
+    aTip.setContent(`${document.getElementById('webPlaceName')?.value || 'Selected Pin'} (${Math.round(eRad)}m)`);
+    _webPlacesState.activePinMarker.bindTooltip(aTip);
+  } else {
+    if (_webPlacesState.activePinMarker) { map.removeLayer(_webPlacesState.activePinMarker); _webPlacesState.activePinMarker = null; }
+    if (_webPlacesState.activePinCircle) { map.removeLayer(_webPlacesState.activePinCircle); _webPlacesState.activePinCircle = null; }
+  }
+
+  const gps = _webPlacesState.browserGps;
+  if (gps) {
+    const gLL = [gps.lat, gps.lon];
+    boundsPts.push(gLL);
+    if (!_webPlacesState.gpsCircle) {
+      _webPlacesState.gpsCircle = L.circle(gLL, { radius: Math.max(gps.acc || 15, 8), color: '#38bdf8', weight: 1, fillOpacity: 0.12 }).addTo(map);
+    } else {
+      _webPlacesState.gpsCircle.setLatLng(gLL);
+      _webPlacesState.gpsCircle.setRadius(Math.max(gps.acc || 15, 8));
+    }
+    if (!_webPlacesState.gpsMarker) {
+      const gIcon = L.divIcon({ className: '', html: '<div class="sr-web-gps-dot"></div>', iconSize: [14, 14], iconAnchor: [7, 7] });
+      _webPlacesState.gpsMarker = L.marker(gLL, { icon: gIcon }).addTo(map);
+      const gTip = L.tooltip({ direction: 'bottom', offset: [0, 8], className: 'sr-web-tip' });
+      gTip.setContent('Current GPS');
+      _webPlacesState.gpsMarker.bindTooltip(gTip);
+    } else {
+      _webPlacesState.gpsMarker.setLatLng(gLL);
+    }
+  }
+
+  if (gps && _webPlacesState.activePinMarker) {
+    const pPos = _webPlacesState.activePinMarker.getLatLng();
+    const pts = [[gps.lat, gps.lon], [pPos.lat, pPos.lng]];
+    if (!_webPlacesState.distLine) {
+      _webPlacesState.distLine = L.polyline(pts, { color: '#38bdf8', weight: 2, dashArray: '5,6' }).addTo(map);
+    } else {
+      _webPlacesState.distLine.setLatLngs(pts);
+    }
+  } else if (_webPlacesState.distLine) {
+    map.removeLayer(_webPlacesState.distLine);
+    _webPlacesState.distLine = null;
+  }
+
+  if (fitMode === 'focus_active' && !Number.isNaN(eLat) && !Number.isNaN(eLon)) {
+    map.setView([eLat, eLon], eRad <= 220 ? 17 : 15, { animate: true });
+  } else if (fitMode === 'recenter_gps' && gps) {
+    map.setView([gps.lat, gps.lon], 17, { animate: true });
+  } else if (fitMode === 'fit_all' && boundsPts.length > 0) {
+    if (boundsPts.length === 1) {
+      map.setView(boundsPts[0], 16, { animate: true });
+    } else {
+      map.fitBounds(L.latLngBounds(boundsPts), { padding: [34, 34], maxZoom: 16, animate: true });
+    }
+  }
+}
+
+function fitAllWebPlaceMarkers() {
+  syncWebPlacesMapMarkers('fit_all');
+}
+
+function focusWebVerifiedPlaceOnMap(placeId) {
+  const pl = _webPlacesState.places.find(x => x.place_id === placeId);
+  if (!pl || !_webPlacesState.map) return;
+  const rad = Number(pl.geofence_radius_meters || 150);
+  _webPlacesState.map.setView([Number(pl.latitude), Number(pl.longitude)], rad <= 220 ? 17 : 15, { animate: true });
+  updateWebMapTelemetryBar();
+}
+
+function acquireWebBrowserGps(setAsPin) {
+  if (!navigator.geolocation) {
+    showToast('Browser Geolocation API unavailable in this environment.', 'err');
+    return;
+  }
+  _srSetGpsStatusChip('GPS SEARCHING', 'warn');
+  navigator.geolocation.getCurrentPosition(
+    pos => {
+      _webPlacesState.browserGps = {
+        lat: pos.coords.latitude,
+        lon: pos.coords.longitude,
+        acc: pos.coords.accuracy || 25,
+        ts: new Date().toISOString()
+      };
+      _srSetGpsStatusChip(_webPlacesState.browserGps.acc <= 500 ? 'GPS ACQUIRED' : 'ACCURACY INSUFFICIENT', _webPlacesState.browserGps.acc <= 500 ? 'ok' : 'warn');
+      if (setAsPin) {
+        toggleWebPlaceEditor(true);
+        setWebEditorCoordinates(pos.coords.latitude, pos.coords.longitude, true);
+      } else {
+        syncWebPlacesMapMarkers('recenter_gps');
+        updateWebMapTelemetryBar();
+      }
+    },
+    err => {
+      _srSetGpsStatusChip('OFFLINE', 'err');
+      showToast('GPS acquisition failed: ' + err.message, 'err');
+    },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+  );
+}
+
+function prefillSuggestedSathyabamaSearch() {
+  toggleWebPlaceEditor(true);
+  const sEl = document.getElementById('webPlaceSearchInput');
+  const catEl = document.getElementById('webPlaceCategory');
+  if (sEl) sEl.value = 'Sathyabama Institute of Science and Technology, Semmencheri, Chennai';
+  if (catEl) catEl.value = 'COLLEGE';
+  runWebPlaceGeocodingSearch();
+}
+
+async function runWebPlaceGeocodingSearch(areaParams) {
+  const input = document.getElementById('webPlaceSearchInput');
+  const box = document.getElementById('webPlaceSearchResults');
+  const btn = document.getElementById('webPlaceSearchBtn');
+  if (!box) return;
+  let q = (input?.value || '').trim();
+  if (q.length < 2 && areaParams) {
+    q = _srCategoryLabel(document.getElementById('webPlaceCategory')?.value || 'COLLEGE');
+  }
+  if (q.length < 2) {
+    showToast('Enter at least 2 characters to search map places.', 'err');
+    return;
+  }
+  if (btn) btn.textContent = 'Searching…';
+  box.style.display = 'flex';
+  box.replaceChildren();
+  const loadingRow = document.createElement('div');
+  loadingRow.style.cssText = 'font-size:0.72rem; color:var(--text-muted); padding:4px 6px;';
+  loadingRow.textContent = `Searching map & geocoding results for "${q}"…`;
+  box.appendChild(loadingRow);
+
+  try {
+    const params = new URLSearchParams({ q });
+    if (areaParams && areaParams.lat !== undefined) {
+      params.set('lat', String(areaParams.lat));
+      params.set('lon', String(areaParams.lon));
+      if (areaParams.viewbox) params.set('viewbox', areaParams.viewbox);
+    }
+    const res = await fetch('/api/places/search?' + params.toString());
+    const data = await res.json();
+    const candidates = data.candidates || [];
+    box.replaceChildren();
+    if (candidates.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'font-size:0.72rem; color:#f59e0b; padding:5px 6px;';
+      empty.textContent = 'No matching locations returned. Try refining the address or use Pin = My GPS.';
+      box.appendChild(empty);
+    } else {
+      candidates.forEach(c => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.style.cssText = 'text-align:left; background:rgba(16,42,31,0.72); border:1px solid rgba(16,185,129,0.3); border-radius:6px; padding:6px 8px; cursor:pointer; color:var(--text);';
+        const title = document.createElement('div');
+        title.style.cssText = 'font-size:0.75rem; font-weight:700; color:#10b981;';
+        title.textContent = `${c.place_name} · ${String(c.source || 'map').toUpperCase()}`;
+        row.appendChild(title);
+
+        if (c.address) {
+          const addr = document.createElement('div');
+          addr.style.cssText = 'font-size:0.69rem; color:var(--text-secondary); margin-top:2px;';
+          addr.textContent = c.address;
+          row.appendChild(addr);
+        }
+        const meta = document.createElement('div');
+        meta.style.cssText = 'font-size:0.67rem; color:#f59e0b; margin-top:2px;';
+        meta.textContent = `Coords: ${Number(c.latitude).toFixed(5)}, ${Number(c.longitude).toFixed(5)}${c.external_place_id ? ' · ID ' + c.external_place_id : ''}`;
+        row.appendChild(meta);
+
+        row.addEventListener('click', () => {
+          document.getElementById('webPlaceName').value = c.place_name || '';
+          document.getElementById('webPlaceAddress').value = c.address || '';
+          document.getElementById('webPlaceExternalId').value = c.external_place_id || '';
+          if (c.category && !document.getElementById('webEditingPlaceId').value) {
+            document.getElementById('webPlaceCategory').value = c.category;
+          }
+          box.style.display = 'none';
+          if (Number(c.latitude) !== 0 || Number(c.longitude) !== 0) {
+            setWebEditorCoordinates(Number(c.latitude), Number(c.longitude), true);
+          }
+        });
+        box.appendChild(row);
+      });
+    }
+  } catch (err) {
+    box.replaceChildren();
+    const errDiv = document.createElement('div');
+    errDiv.style.cssText = 'font-size:0.72rem; color:#ef4444; padding:4px 6px;';
+    errDiv.textContent = 'Search unavailable (' + err.message + ').';
+    box.appendChild(errDiv);
+  } finally {
+    if (btn) btn.textContent = '🔍 Search Map';
+  }
+}
+
+function searchWebPlacesThisArea() {
+  toggleWebPlaceEditor(true);
+  if (_webPlacesState.map) {
+    const c = _webPlacesState.map.getCenter();
+    const b = _webPlacesState.map.getBounds();
+    const vb = `${b.getWest().toFixed(5)},${b.getNorth().toFixed(5)},${b.getEast().toFixed(5)},${b.getSouth().toFixed(5)}`;
+    runWebPlaceGeocodingSearch({ lat: c.lat, lon: c.lng, viewbox: vb });
+  } else {
+    runWebPlaceGeocodingSearch();
+  }
+}
+
+function resetWebPlaceEditor() {
+  document.getElementById('webEditingPlaceId').value = '';
+  document.getElementById('webEditingPlaceVersion').value = '';
+  document.getElementById('webPlaceExternalId').value = '';
+  document.getElementById('webPlaceName').value = '';
+  document.getElementById('webPlaceLat').value = '';
+  document.getElementById('webPlaceLon').value = '';
+  document.getElementById('webPlaceRadius').value = String(_webPlacesState.defaultRadius || 150);
+  document.getElementById('webPlaceAddress').value = '';
+  document.getElementById('webPlaceNotes').value = '';
+  const cb = document.getElementById('webPlaceConfirmPinCheckbox');
+  if (cb) cb.checked = false;
+  const h = document.getElementById('webPlaceEditorHeading');
+  if (h) h.textContent = 'Register Location (Confirm Map Pin Required)';
+}
+
+function editWebVerifiedPlace(placeId) {
+  const pl = _webPlacesState.places.find(x => x.place_id === placeId);
+  if (!pl) return;
+  toggleWebPlaceEditor(true);
+  document.getElementById('webEditingPlaceId').value = pl.place_id;
+  document.getElementById('webEditingPlaceVersion').value = String(pl.version || 1);
+  document.getElementById('webPlaceExternalId').value = pl.external_place_id || '';
+  document.getElementById('webPlaceName').value = pl.place_name || '';
+  document.getElementById('webPlaceCategory').value = pl.category || 'CUSTOM';
+  document.getElementById('webPlaceLat').value = Number(pl.latitude).toFixed(6);
+  document.getElementById('webPlaceLon').value = Number(pl.longitude).toFixed(6);
+  document.getElementById('webPlaceRadius').value = String(Math.round(pl.geofence_radius_meters || _webPlacesState.defaultRadius || 150));
+  document.getElementById('webPlaceAddress').value = pl.address || '';
+  document.getElementById('webPlaceNotes').value = pl.notes || '';
+  const cb = document.getElementById('webPlaceConfirmPinCheckbox');
+  if (cb) cb.checked = true;
+  const h = document.getElementById('webPlaceEditorHeading');
+  if (h) h.textContent = `Edit ${pl.place_name} (v${pl.version || 1} → v${(pl.version || 1) + 1} · Historical evidence preserved)`;
+  syncWebPlacesMapMarkers('focus_active');
+  updateWebMapTelemetryBar();
+}
+
+function toggleWebPlaceEditor(forceOpen) {
+  const el = document.getElementById('overviewPlaceEditor');
+  if (!el) return;
+  const open = (typeof forceOpen === 'boolean') ? forceOpen : (el.style.display === 'none');
+  el.style.display = open ? 'block' : 'none';
+  if (_webPlacesState.map) {
+    setTimeout(() => {
+      _webPlacesState.map.invalidateSize();
+      syncWebPlacesMapMarkers('none');
+    }, 60);
+  }
+}
+
+async function saveAdminDefaultGeofenceRadius() {
+  const rad = parseFloat(document.getElementById('webPlaceRadius')?.value || '150');
+  if (Number.isNaN(rad) || rad < 50 || rad > 5000) {
+    showToast('Enter a valid radius between 50m and 5000m.', 'err');
+    return;
+  }
+  try {
+    const res = await fetch('/api/places/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ default_geofence_radius_meters: rad, admin_authorized: true })
+    });
+    const out = await res.json();
+    if (out.success) {
+      _webPlacesState.defaultRadius = out.default_geofence_radius_meters || rad;
+      showToast(`Default geofence radius updated to ${Math.round(_webPlacesState.defaultRadius)} m.`, 'info');
+    } else {
+      showToast(out.error || 'Could not update default radius.', 'err');
+    }
+  } catch (e) {
+    showToast('Failed to save default radius: ' + e.message, 'err');
+  }
+}
+
+async function loadGlobalVerifiedPlaces() {
+  const listEl = document.getElementById('overviewGlobalPlacesList');
+  const evListEl = document.getElementById('overviewLocationEvidenceList');
+  const sumEl = document.getElementById('overviewPlacesSummaryLine');
+  const badgeEl = document.getElementById('overviewPlacesCountBadge');
+  const auditEl = document.getElementById('overviewPlaceAuditTail');
+  if (!listEl && !sumEl) return;
+
+  await initWebPlacesMapIfNeeded();
+
+  try {
+    const res = await fetch('/api/places');
+    if (!res.ok) return;
+    const data = await res.json();
+    const places = data.places || [];
+    const lastVer = data.last_verified_place;
+    const events = data.recent_verifications || [];
+    const evidence = data.recent_evidence || [];
+    if (data.default_geofence_radius_meters) {
+      _webPlacesState.defaultRadius = Number(data.default_geofence_radius_meters) || 150;
+      const radInput = document.getElementById('webPlaceRadius');
+      if (radInput && !document.getElementById('webEditingPlaceId')?.value) {
+        radInput.value = String(Math.round(_webPlacesState.defaultRadius));
+      }
+    }
+    _webPlacesState.places = places;
+
+    if (badgeEl) badgeEl.textContent = `${places.length} Place${places.length === 1 ? '' : 's'}`;
+    if (sumEl) {
+      sumEl.replaceChildren();
+      if (lastVer) {
+        const prefix = document.createTextNode('Last verified: ');
+        const strong = document.createElement('strong');
+        strong.style.color = '#10b981';
+        strong.textContent = lastVer.place_name || 'Place';
+        const tail = document.createTextNode(` (${_srCategoryLabel(lastVer.category)} · v${lastVer.version || 1}) · ${lastVer.last_verified_at_ist || lastVer.last_verified_at || ''} · Device: ${lastVer.device_id || 'synced'}`);
+        sumEl.append(prefix, strong, tail);
+      } else if (places.length > 0) {
+        sumEl.textContent = `${places.length} registered place(s) synced across APK, Windows EXE & Web (Default geofence: ${Math.round(_webPlacesState.defaultRadius)}m).`;
+      } else {
+        const span = document.createElement('span');
+        span.style.color = '#f59e0b';
+        span.textContent = 'Suggested College Search: Sathyabama Institute of Science and Technology, Semmencheri, Chennai — open + Register / Edit Place to search & confirm pin.';
+        sumEl.appendChild(span);
+      }
+    }
+
+    if (listEl) {
+      listEl.replaceChildren();
+      if (places.length === 0) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'font-size:0.74rem; color:var(--text-muted); padding:6px 0;';
+        empty.textContent = 'No registered places saved yet.';
+        listEl.appendChild(empty);
+      } else {
+        places.forEach(pl => {
+          const card = document.createElement('div');
+          card.style.cssText = 'background:var(--surface-alt); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:0.74rem; display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;';
+
+          const info = document.createElement('div');
+          info.style.flex = '1';
+
+          const titleRow = document.createElement('div');
+          titleRow.style.cssText = 'font-weight:700; color:var(--text); display:flex; align-items:center; gap:6px; flex-wrap:wrap;';
+          const nm = document.createElement('span');
+          nm.textContent = pl.place_name;
+          const catBadge = document.createElement('span');
+          catBadge.className = 'badge';
+          catBadge.style.cssText = 'background:rgba(16,185,129,0.15); color:#10b981; font-size:0.64rem;';
+          catBadge.textContent = `${_srCategoryLabel(pl.category)} · v${pl.version || 1}`;
+          const stBadge = document.createElement('span');
+          stBadge.className = 'badge';
+          stBadge.style.cssText = 'background:rgba(56,189,248,0.14); color:#38bdf8; font-size:0.64rem;';
+          stBadge.textContent = pl.confirmation_status || 'CONFIRMED';
+          titleRow.append(nm, catBadge, stBadge);
+          info.appendChild(titleRow);
+
+          if (pl.address) {
+            const addrDiv = document.createElement('div');
+            addrDiv.style.cssText = 'color:var(--text-primary); font-size:0.70rem; margin-top:2px;';
+            addrDiv.textContent = pl.address;
+            info.appendChild(addrDiv);
+          }
+
+          const acc = pl.gps_accuracy_meters ? `±${Math.round(pl.gps_accuracy_meters)}m` : 'confirmed pin';
+          const metaDiv = document.createElement('div');
+          metaDiv.style.cssText = 'color:var(--text-secondary); font-size:0.69rem; margin-top:2px;';
+          metaDiv.textContent = `${Number(pl.latitude).toFixed(5)}, ${Number(pl.longitude).toFixed(5)} · Geofence ${Math.round(pl.geofence_radius_meters || 150)}m · ${acc} · Confirmed ${pl.confirmed_at_ist || pl.confirmed_at || ''}`;
+          info.appendChild(metaDiv);
+
+          const actions = document.createElement('div');
+          actions.style.cssText = 'display:flex; gap:5px; align-items:center;';
+
+          const mapBtn = document.createElement('button');
+          mapBtn.type = 'button';
+          mapBtn.className = 'btn btn-outline btn-sm';
+          mapBtn.style.cssText = 'padding:2px 7px; font-size:0.66rem; color:#f59e0b; border-color:rgba(245,158,11,0.4);';
+          mapBtn.textContent = '🗺 Map';
+          mapBtn.addEventListener('click', () => focusWebVerifiedPlaceOnMap(pl.place_id));
+
+          const editBtn = document.createElement('button');
+          editBtn.type = 'button';
+          editBtn.className = 'btn btn-outline btn-sm';
+          editBtn.style.cssText = 'padding:2px 7px; font-size:0.66rem; color:#10b981; border-color:rgba(16,185,129,0.4);';
+          editBtn.textContent = 'Edit';
+          editBtn.addEventListener('click', () => editWebVerifiedPlace(pl.place_id));
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-outline btn-sm';
+          delBtn.style.cssText = 'padding:2px 7px; font-size:0.66rem; color:#ef4444; border-color:rgba(239,68,68,0.4);';
+          delBtn.textContent = 'Delete';
+          delBtn.addEventListener('click', () => removeWebVerifiedPlace(pl.place_id));
+
+          actions.append(mapBtn, editBtn, delBtn);
+          card.append(info, actions);
+          listEl.appendChild(card);
+        });
+      }
+    }
+
+    if (evListEl) {
+      evListEl.replaceChildren();
+      if (evidence.length > 0) {
+        const hdr = document.createElement('div');
+        hdr.style.cssText = 'font-size:0.73rem; font-weight:700; color:#10b981; margin-top:4px;';
+        hdr.textContent = 'Recent GPS + Camera + Gemma Verifications';
+        evListEl.appendChild(hdr);
+        evidence.slice(0, 6).forEach(ev => {
+          const row = document.createElement('div');
+          row.style.cssText = 'background:rgba(6,22,16,0.65); border:1px solid var(--border); border-radius:6px; padding:6px 8px; font-size:0.70rem; color:var(--text-secondary);';
+          const snap = ev.place_snapshot || {};
+          const distStr = (ev.distance_meters !== null && ev.distance_meters !== undefined) ? `${Math.round(ev.distance_meters)}m` : '--';
+          const accStr = (ev.accuracy_meters !== null && ev.accuracy_meters !== undefined) ? `±${Math.round(ev.accuracy_meters)}m` : '--';
+          const shaShort = String(ev.image_sha256 || '').slice(0, 10);
+          row.textContent = `${ev.activity_type || 'CHECK'} · ${snap.place_name || ev.place_id} (v${ev.place_version || 1}) → ${ev.final_status} [GPS: ${ev.gps_status} · Dist ${distStr} · Acc ${accStr} · Gemma: ${ev.gemma_verdict}] · SHA ${shaShort}… · ${ev.captured_at_ist || ev.captured_at_utc || ''}`;
+          evListEl.appendChild(row);
+        });
+      }
+    }
+
+    if (auditEl) {
+      auditEl.textContent = events.length > 0
+        ? `Recent location check: ${events[0].activity_type || 'CHECK'} → ${events[0].status} (${events[0].captured_at_ist || ''})`
+        : '';
+    }
+
+    syncWebPlacesMapMarkers('fit_all');
+    updateWebMapTelemetryBar();
+  } catch (err) {
+    console.debug('loadGlobalVerifiedPlaces error:', err);
+  }
+}
+
+async function submitWebPlaceForm() {
+  try {
+    const editingId = (document.getElementById('webEditingPlaceId')?.value || '').trim();
+    const editingVerRaw = (document.getElementById('webEditingPlaceVersion')?.value || '').trim();
+    const extId = (document.getElementById('webPlaceExternalId')?.value || '').trim();
+    const name = (document.getElementById('webPlaceName')?.value || '').trim();
+    const cat = document.getElementById('webPlaceCategory')?.value || 'CUSTOM';
+    const lat = parseFloat(document.getElementById('webPlaceLat')?.value || '');
+    const lon = parseFloat(document.getElementById('webPlaceLon')?.value || '');
+    const rad = parseFloat(document.getElementById('webPlaceRadius')?.value || String(_webPlacesState.defaultRadius || 150));
+    const addr = (document.getElementById('webPlaceAddress')?.value || '').trim();
+    const notes = (document.getElementById('webPlaceNotes')?.value || '').trim();
+    const pinConfirmed = Boolean(document.getElementById('webPlaceConfirmPinCheckbox')?.checked);
+
+    if (!name || Number.isNaN(lat) || Number.isNaN(lon) || (lat === 0 && lon === 0)) {
+      showToast('Search/select a place and verify valid latitude & longitude on the map.', 'err');
+      return;
+    }
+    if (!pinConfirmed) {
+      showToast('Confirm that the pin on the map represents the exact physical location before saving.', 'err');
+      return;
+    }
+
+    const payload = {
+      place_name: name,
+      category: cat,
+      latitude: lat,
+      longitude: lon,
+      geofence_radius_meters: Number.isNaN(rad) ? (_webPlacesState.defaultRadius || 150) : rad,
+      address: addr,
+      notes: notes,
+      external_place_id: extId,
+      gps_accuracy_meters: _webPlacesState.browserGps?.acc || null,
+      device_id: 'windows_pc',
+      confirmation_status: 'CONFIRMED'
+    };
+    if (editingId) {
+      payload.place_id = editingId;
+      if (editingVerRaw) payload.expected_version = parseInt(editingVerRaw, 10);
+    }
+
+    const res = await fetch('/api/places/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const out = await res.json();
+    if (out.success) {
+      showToast(`Saved verified place '${name}' (v${out.place?.version || 1})`, 'info');
+      resetWebPlaceEditor();
+      toggleWebPlaceEditor(false);
+      await loadGlobalVerifiedPlaces();
+    } else {
+      showToast(out.error || 'Failed to save place', 'err');
+    }
+  } catch (e) {
+    showToast('Error saving place: ' + e.message, 'err');
+  }
+}
+
+async function removeWebVerifiedPlace(placeId) {
+  try {
+    const res = await fetch('/api/places/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ place_id: placeId })
+    });
+    const out = await res.json();
+    if (out.success) {
+      showToast('Place removed (historical GPS evidence preserved).', 'info');
+      await loadGlobalVerifiedPlaces();
+    }
+  } catch (_) {}
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const searchInput = document.getElementById('webPlaceSearchInput');
+  if (searchInput) {
+    searchInput.addEventListener('keydown', event => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (event.isComposing || event.keyCode === 229) {
+          return;
+        }
+        runWebPlaceGeocodingSearch();
+      }
+    });
+  }
+  setTimeout(loadGlobalVerifiedPlaces, 400);
+});
+
+// ─── FIREBASE NOTIFICATION CENTRE ─────────────────────────────────────────
+const notificationCategoryDefinitions = [
+  ['accessibility','Accessibility monitoring'], ['daily_points','Daily points summary'],
+  ['proof','Proof validation'], ['focus_session','Focus Session'],
+  ['windows_enforcement','Windows enforcement'], ['device_connectivity','Device connectivity'],
+  ['browser_extension','Browser extension'], ['daily_digest','Daily digest']
+];
+let notificationSettingsSnapshot = null;
+function notificationSetMessage(message, isError=false) {
+  const node=document.getElementById('notificationSettingsMessage'); if(!node)return;
+  node.textContent=String(message||''); node.style.color=isError?'var(--red,#ef4444)':'var(--text-secondary,#9ba8bb)';
+}
+function renderNotificationCategoryRows(preferences={}) {
+  const host=document.getElementById('notificationCategoryRows'); if(!host)return;
+  host.replaceChildren();
+  const header=document.createElement('div'); header.className='notify-row header';
+  for(const text of ['Category','Push','Email','SMS']) {const span=document.createElement('span');span.textContent=text;header.appendChild(span);} host.appendChild(header);
+  for(const [key,label] of notificationCategoryDefinitions) {
+    const row=document.createElement('div'); row.className='notify-row'; row.dataset.category=key;
+    const name=document.createElement('span'); name.textContent=label; row.appendChild(name);
+    for(const channel of ['push','email','sms']) {
+      const lab=document.createElement('label'); lab.className='notify-check'; lab.title=`${channel} notifications for ${label}`;
+      const input=document.createElement('input'); input.type='checkbox'; input.dataset.channel=channel;
+      input.checked=preferences.categories?.[key]?.[channel] !== false;
+      input.setAttribute('aria-label',`${channel} notifications for ${label}`); lab.appendChild(input); row.appendChild(lab);
+    }
+    host.appendChild(row);
+  }
+}
+function notificationFillSettings(data) {
+  const prefs=data.preferences||{}; const contact=data.contact||{}; const channels=prefs.channels||{};
+  document.getElementById('notifyEmail').value=contact.email||'';
+  document.getElementById('notifyPhone').value=contact.phone_e164||'';
+  document.getElementById('notifySmsOptIn').checked=contact.sms_opt_in===true;
+  document.getElementById('notifyPushEnabled').checked=channels.push===true;
+  document.getElementById('notifyEmailEnabled').checked=channels.email===true;
+  document.getElementById('notifySmsEnabled').checked=channels.sms===true;
+  document.getElementById('notifyDigestEnabled').checked=prefs.dailyDigest?.enabled===true;
+  document.getElementById('notifyDigestTime').value=prefs.dailyDigest?.time||'20:00';
+  document.getElementById('notifyTimezone').value=prefs.dailyDigest?.timezone||'Asia/Kolkata';
+  document.getElementById('notifyQuietEnabled').checked=prefs.quietHours?.enabled===true;
+  document.getElementById('notifyQuietStart').value=prefs.quietHours?.start||'22:00';
+  document.getElementById('notifyQuietEnd').value=prefs.quietHours?.end||'07:00';
+  document.getElementById('notifyCriticalBypass').checked=prefs.allowCriticalOutsideQuietHours===true;
+  renderNotificationCategoryRows(prefs);
+  document.getElementById('notifyEmailStatus').textContent=contact.email_verified?'Email verified':'Email not verified';
+  document.getElementById('notifyPhoneStatus').textContent=contact.phone_verified?'Phone verified':(contact.sms_opt_in?'Phone not verified · SMS consent saved':'Phone not verified · SMS opt-in off');
+  const provider=data.provider_status||{};
+  const email=provider.email||{}, sms=provider.sms||{}, push=provider.push||{};
+  document.getElementById('notifyProviderStatus').textContent=
+    `Email: ${email.configured?'provider configured':'provider not configured'} · ${email.verified?'verified':'unverified'}\n`+
+    `SMS: ${sms.configured?'gateway configured':'gateway not configured'} · ${sms.verified?'verified':'unverified'} · ${sms.optedIn===true||sms.opted_in===true?'opted in':'opted out'}\n`+
+    `Push: ${Number(push.registeredDevices??push.registered_devices??0)} registered Android device(s) · ${push.configured?'Firebase available':'not configured'}`;
+  const badge=document.getElementById('notificationBackendStatus');
+  const state=data.backend==='deployed'?'Firebase Functions connected':data.backend==='firebase_not_configured'?'Firebase sign-in required':'Functions not available';
+  badge.textContent=state; badge.style.color=data.backend==='deployed'?'var(--green,#10b981)':'var(--amber,#f59e0b)';
+  badge.style.background=data.backend==='deployed'?'rgba(16,185,129,.12)':'rgba(245,158,11,.12)';
+  if(data.error)notificationSetMessage(data.error,true);
+}
+async function loadNotificationSettings() {
+  const badge=document.getElementById('notificationBackendStatus'); if(badge)badge.textContent='Checking Firebase…';
+  try { const data=await apiGet('/api/notification-settings'); notificationSettingsSnapshot=data; notificationFillSettings(data); }
+  catch(error) { if(badge)badge.textContent='Settings unavailable'; notificationSetMessage(error.message||'Could not load notification settings.',true); }
+}
+function collectNotificationSettings() {
+  const categories={};
+  document.querySelectorAll('#notificationCategoryRows .notify-row[data-category]').forEach(row=>{
+    categories[row.dataset.category]={}; row.querySelectorAll('input[data-channel]').forEach(input=>{categories[row.dataset.category][input.dataset.channel]=input.checked;});
+  });
+  return {
+    preferences:{channels:{push:document.getElementById('notifyPushEnabled').checked,email:document.getElementById('notifyEmailEnabled').checked,sms:document.getElementById('notifySmsEnabled').checked},categories,
+      dailyDigest:{enabled:document.getElementById('notifyDigestEnabled').checked,time:document.getElementById('notifyDigestTime').value||'20:00',timezone:document.getElementById('notifyTimezone').value.trim()||'Asia/Kolkata'},
+      quietHours:{enabled:document.getElementById('notifyQuietEnabled').checked,start:document.getElementById('notifyQuietStart').value||'22:00',end:document.getElementById('notifyQuietEnd').value||'07:00'},
+      allowCriticalOutsideQuietHours:document.getElementById('notifyCriticalBypass').checked},
+    contact:{email:document.getElementById('notifyEmail').value.trim(),phone_e164:document.getElementById('notifyPhone').value.trim(),sms_opt_in:document.getElementById('notifySmsOptIn').checked}
+  };
+}
+async function saveNotificationSettings(silent=false) {
+  const payload=collectNotificationSettings();
+  if(payload.contact.phone_e164&&!/^\+[1-9]\d{7,14}$/.test(payload.contact.phone_e164)){notificationSetMessage('Use E.164 phone format, such as +919876543210.',true);return false;}
+  try {
+    const result=await apiPost('/api/notification-settings/save',payload);
+    if(!result?.success)throw new Error(result?.error||'Notification settings were not saved.');
+    if(!silent)notificationSetMessage('Settings saved. Provider availability and verification are shown separately.');
+    await loadNotificationSettings(); return true;
+  } catch(error) { notificationSetMessage(error.message||'Could not save notification settings.',true); return false; }
+}
+async function sendNotificationVerification(purpose) {
+  if(purpose==='sms'&&!document.getElementById('notifySmsOptIn').checked){notificationSetMessage('Turn on explicit SMS consent before requesting a verification code.',true);return;}
+  if(!(await saveNotificationSettings(true)))return;
+  const path=purpose==='sms'?'/api/notification-settings/send-sms-code':'/api/notification-settings/send-email-code';
+  try { const result=await apiPost(path,{}); if(!result?.success)throw new Error(result?.error||'Verification code was not sent.');
+    document.getElementById('notifyVerifyPurpose').value=purpose; notificationSetMessage(`Verification code requested by ${purpose}. Check provider status if it does not arrive.`);
+  } catch(error) { notificationSetMessage(error.message||'Could not request a verification code.',true); }
+}
+async function verifyNotificationContact() {
+  const code=document.getElementById('notifyVerifyCode').value.trim(); const purpose=document.getElementById('notifyVerifyPurpose').value;
+  try { const result=await apiPost('/api/notification-settings/verify-code',{purpose,code}); if(!result?.success)throw new Error(result?.error||'Contact verification failed.');
+    document.getElementById('notifyVerifyCode').value=''; notificationSetMessage(`${purpose==='sms'?'Phone':'Email'} verified.`); await loadNotificationSettings();
+  } catch(error) { notificationSetMessage(error.message||'Contact verification failed.',true); }
+}
+async function optOutNotificationSms() {
+  try { const result=await apiPost('/api/notification-settings/opt-out-sms',{}); if(!result?.success)throw new Error(result?.error||'SMS opt-out could not be recorded.');
+    notificationSetMessage('SMS opt-out recorded on Firebase.'); await loadNotificationSettings();
+  } catch(error) { notificationSetMessage(error.message||'SMS opt-out could not be recorded.',true); }
+}
+function notificationHistoryDate(value) {
+  if(!value)return '—'; if(typeof value==='object'&&value.seconds)value=new Date(value.seconds*1000); const date=value instanceof Date?value:new Date(value); return Number.isNaN(date.getTime())?String(value):date.toLocaleString();
+}
+async function loadNotificationHistory() {
+  const host=document.getElementById('notificationHistoryList'); if(!host)return;
+  host.textContent='Loading delivery history…';
+  const params=new URLSearchParams({limit:'100'}); const category=document.getElementById('notifyHistoryCategory')?.value||''; const channel=document.getElementById('notifyHistoryChannel')?.value||'';
+  if(category)params.set('category',category); if(channel)params.set('channel',channel);
+  try { const data=await apiGet(`/api/notification-delivery-history?${params}`); host.replaceChildren(); const events=data.events||[];
+    if(!events.length){host.textContent='No delivery attempts match this filter yet.';return;}
+    for(const event of events){const row=document.createElement('div');row.className='notify-history-item';
+      const name=document.createElement('span');name.textContent=`${String(event.event_type||event.notification_id||'Notification').replaceAll('_',' ')} · ${String(event.category||'').replaceAll('_',' ')}`;
+      const route=document.createElement('span');route.textContent=String(event.channel||'').toUpperCase();
+      const state=document.createElement('span');
+      if(String(event.channel||'').toLowerCase()==='push'){
+        const provider=String(event.provider_status||event.status||'PENDING').replaceAll('_',' ');
+        const appPosted=event.app_posted_at?'APP POSTED':'APP POST NOT CONFIRMED';
+        const read=event.read_at?'READ':'READ NOT CONFIRMED';
+        state.textContent=`${provider} · ${appPosted} · ${read}`;
+      } else state.textContent=String(event.delivery_status||event.status||event.provider_status||'PENDING').replaceAll('_',' ');
+      const reason=document.createElement('span');reason.className='notify-muted';reason.textContent=event.failure_reason?`Reason: ${event.failure_reason}`:'';
+      const date=document.createElement('span');date.className='notify-muted';date.textContent=notificationHistoryDate(event.read_at||event.app_posted_at||event.accepted_at||event.updated_at||event.created_at);
+      row.append(name,route,state,reason,date);host.appendChild(row);
+    }
+  } catch(error) { host.textContent=error.message||'Delivery history is not available until Firebase Functions are configured.'; }
+}
+
 </script>
 </body>
 </html>
@@ -20237,4 +24674,29 @@ async function loadMediaRestrictionsUI() {
 from core.strict_session_views import augment_dashboard
 DASHBOARD_HTML = augment_dashboard(DASHBOARD_HTML)
 
+
+
+from core.full_page_capture_ui import augment as augment_page_capture
+DASHBOARD_HTML = augment_page_capture(DASHBOARD_HTML)
+
+from core.prebooking_ui import augment as augment_prebooking
+DASHBOARD_HTML = augment_prebooking(DASHBOARD_HTML)
+
+from core.family_mode_ui import augment as augment_family_mode
+DASHBOARD_HTML = augment_family_mode(DASHBOARD_HTML)
+
+from core.marketplace_ui import augment_marketplace
+DASHBOARD_HTML = augment_marketplace(DASHBOARD_HTML)
+
+from core.compact_marketplace_ui import augment_compact_marketplace_ui
+DASHBOARD_HTML = augment_compact_marketplace_ui(DASHBOARD_HTML)
+
+from core.nav_budget_client import augment_navigation_budget
+DASHBOARD_HTML = augment_navigation_budget(DASHBOARD_HTML)
+
+from core.light_theme_tokens import augment_light_dark_theme
+DASHBOARD_HTML = augment_light_dark_theme(DASHBOARD_HTML)
+
+from core.admin_console_sanitizer import strip_embedded_admin_console
+DASHBOARD_HTML = strip_embedded_admin_console(DASHBOARD_HTML)
 

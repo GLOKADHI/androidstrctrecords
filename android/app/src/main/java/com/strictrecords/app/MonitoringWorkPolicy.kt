@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 /** Scheduling only: does not decide eligibility, scores or financial protection. */

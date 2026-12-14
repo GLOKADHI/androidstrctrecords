@@ -1,0 +1,589 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
+package com.strictrecords.app
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.UUID
+
+/**
+ * Durable end-to-end coordinator for Wake-Up Verification evidence & points reconciliation:
+ *   Camera capture -> durable image persistence (filesDir/wakeup_evidence/) ->
+ *   upload queue -> explicit backend acknowledgement -> Gemini/Gemma analysis ->
+ *   validation result -> approval -> verified points ledger transaction.
+ *
+ * Guarantees:
+ * - Every captured photo is persisted atomically in `filesDir/wakeup_evidence/` with a
+ *   unique `wk_ev_<date>_<uuid12>` ID and SHA-256 digest before any network upload.
+ * - Navigating away or restarting the app never loses captured images or pending state.
+ * - Upload failures remain `RETRY_PENDING` (never marked uploaded without explicit ack).
+ * - Approved verifications require a verified ledger transaction ID under idempotency key
+ *   `wakeup_award_<account_id>_<date>`, or surface `POINTS_CREDIT_RECONCILIATION_ERROR`
+ *   with a `Retry Points Credit` recovery action.
+ */
+object WakeUpSubmissionCoordinator {
+
+    const val EVIDENCE_FOLDER_NAME = "wakeup_evidence"
+    const val RECOVERY_ACTION_RETRY_POINTS = "Retry Points Credit"
+
+    data class DurableWakeUpSubmission(
+        val evidenceId: String,
+        val submissionId: String,
+        val sessionId: String,
+        val date: String,
+        val accountId: String,
+        val direction: String,
+        val filePath: String,
+        val sha256: String,
+        val fileSizeBytes: Long,
+        val state: WakeUpVerificationState.SubmissionPipelineState,
+        val acknowledged: Boolean = false,
+        val retryCount: Int = 0,
+        val validationStatus: String = "PENDING",
+        val pointsAwarded: Int = 0,
+        val transactionId: String = "",
+        val idempotencyKey: String = ProofAwardLedger.wakeUpIdempotencyKey(accountId, date),
+        val lastError: String = "",
+        val isDemoMode: Boolean = false,
+        val createdAtMs: Long = System.currentTimeMillis(),
+        val updatedAtMs: Long = System.currentTimeMillis()
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("evidence_id", evidenceId)
+            put("submission_id", submissionId)
+            put("session_id", sessionId)
+            put("date", date)
+            put("account_id", accountId)
+            put("direction", direction)
+            put("file_path", filePath)
+            put("sha256", sha256)
+            put("file_size_bytes", fileSizeBytes)
+            put("state", state.name)
+            put("acknowledged", acknowledged)
+            put("retry_count", retryCount)
+            put("validation_status", validationStatus)
+            put("points_awarded", pointsAwarded)
+            put("transaction_id", transactionId)
+            put("idempotency_key", idempotencyKey)
+            put("last_error", lastError)
+            put("is_demo_mode", isDemoMode)
+            put("created_at_ms", createdAtMs)
+            put("updated_at_ms", updatedAtMs)
+        }
+
+        companion object {
+            fun fromJson(json: JSONObject): DurableWakeUpSubmission {
+                val stateName = json.optString("state", WakeUpVerificationState.SubmissionPipelineState.SAVED_LOCALLY.name)
+                val parsedState = runCatching {
+                    WakeUpVerificationState.SubmissionPipelineState.valueOf(stateName)
+                }.getOrDefault(WakeUpVerificationState.SubmissionPipelineState.SAVED_LOCALLY)
+                val acc = json.optString("account_id", "user_lok").ifBlank { "user_lok" }
+                val dt = json.optString("date", "")
+                return DurableWakeUpSubmission(
+                    evidenceId = json.optString("evidence_id"),
+                    submissionId = json.optString("submission_id"),
+                    sessionId = json.optString("session_id"),
+                    date = dt,
+                    accountId = acc,
+                    direction = json.optString("direction", "REFERENCE"),
+                    filePath = json.optString("file_path"),
+                    sha256 = json.optString("sha256"),
+                    fileSizeBytes = json.optLong("file_size_bytes", 0L),
+                    state = parsedState,
+                    acknowledged = json.optBoolean("acknowledged", false),
+                    retryCount = json.optInt("retry_count", 0),
+                    validationStatus = json.optString("validation_status", "PENDING"),
+                    pointsAwarded = json.optInt("points_awarded", 0),
+                    transactionId = json.optString("transaction_id"),
+                    idempotencyKey = json.optString(
+                        "idempotency_key",
+                        ProofAwardLedger.wakeUpIdempotencyKey(acc, dt)
+                    ),
+                    lastError = json.optString("last_error"),
+                    isDemoMode = json.optBoolean("is_demo_mode", false),
+                    createdAtMs = json.optLong("created_at_ms", 0L),
+                    updatedAtMs = json.optLong("updated_at_ms", 0L)
+                )
+            }
+        }
+    }
+
+    fun evidenceDir(filesDir: File): File =
+        File(filesDir, EVIDENCE_FOLDER_NAME).apply { mkdirs() }
+
+    fun generateEvidenceId(date: String, deterministicSeed: String? = null): String {
+        val dateCompact = date.replace("-", "").ifBlank { "00000000" }
+        val uuid = if (!deterministicSeed.isNullOrBlank()) {
+            UUID.nameUUIDFromBytes(deterministicSeed.toByteArray(Charsets.UTF_8))
+        } else {
+            UUID.randomUUID()
+        }
+        val hex12 = uuid.toString().replace("-", "").take(12)
+        return "wk_ev_${dateCompact}_$hex12"
+    }
+
+    fun generateSubmissionId(date: String, deterministicSeed: String? = null): String {
+        val dateCompact = date.replace("-", "").ifBlank { "00000000" }
+        val uuid = if (!deterministicSeed.isNullOrBlank()) {
+            UUID.nameUUIDFromBytes(deterministicSeed.toByteArray(Charsets.UTF_8))
+        } else {
+            UUID.randomUUID()
+        }
+        val hex12 = uuid.toString().replace("-", "").take(12)
+        return "wk_sub_${dateCompact}_$hex12"
+    }
+
+    fun computeSha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun metaFileFor(baseDir: File, evidenceId: String): File =
+        File(baseDir, "$evidenceId.meta.json")
+
+    private fun writeBytesAtomically(target: File, bytes: ByteArray) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        FileOutputStream(tmp).use { fos ->
+            fos.write(bytes)
+            fos.flush()
+            runCatching { fos.fd.sync() }
+        }
+        if (!tmp.renameTo(target)) {
+            target.writeBytes(bytes)
+            tmp.delete()
+        }
+    }
+
+    /**
+     * Step 1: Durably persist captured photo in `filesDir/wakeup_evidence/` with unique
+     * `evidence_id`, SHA-256 digest, and `SAVED_LOCALLY` metadata BEFORE any network call.
+     */
+    @Synchronized
+    fun preserveCapturedPhoto(
+        filesDir: File,
+        date: String,
+        accountId: String,
+        sessionId: String,
+        direction: String,
+        imageBytes: ByteArray,
+        isDemoMode: Boolean = false,
+        evidenceIdOverride: String? = null,
+        submissionIdOverride: String? = null
+    ): DurableWakeUpSubmission {
+        require(imageBytes.isNotEmpty()) { "Captured wake-up image bytes must not be empty" }
+        val dir = evidenceDir(filesDir)
+        val cleanAcc = accountId.trim().ifBlank { "user_lok" }
+        val evidenceId = evidenceIdOverride?.takeIf { it.isNotBlank() } ?: generateEvidenceId(date)
+        val submissionId = submissionIdOverride?.takeIf { it.isNotBlank() } ?: generateSubmissionId(date)
+        val sha256 = computeSha256Hex(imageBytes)
+        val photoFile = File(dir, "$evidenceId.jpg")
+        writeBytesAtomically(photoFile, imageBytes)
+
+        val nowMs = System.currentTimeMillis()
+        val record = DurableWakeUpSubmission(
+            evidenceId = evidenceId,
+            submissionId = submissionId,
+            sessionId = sessionId,
+            date = date,
+            accountId = cleanAcc,
+            direction = direction,
+            filePath = photoFile.absolutePath,
+            sha256 = sha256,
+            fileSizeBytes = photoFile.length(),
+            state = WakeUpVerificationState.SubmissionPipelineState.SAVED_LOCALLY,
+            acknowledged = false,
+            retryCount = 0,
+            validationStatus = "PENDING",
+            pointsAwarded = 0,
+            transactionId = "",
+            idempotencyKey = ProofAwardLedger.wakeUpIdempotencyKey(cleanAcc, date),
+            lastError = "",
+            isDemoMode = isDemoMode,
+            createdAtMs = nowMs,
+            updatedAtMs = nowMs
+        )
+        saveRecord(filesDir, record)
+        return record
+    }
+
+    @Synchronized
+    fun saveRecord(filesDir: File, record: DurableWakeUpSubmission) {
+        val dir = evidenceDir(filesDir)
+        val metaFile = metaFileFor(dir, record.evidenceId)
+        writeBytesAtomically(metaFile, record.toJson().toString(2).toByteArray(Charsets.UTF_8))
+    }
+
+    @Synchronized
+    fun loadRecord(filesDir: File, evidenceId: String): DurableWakeUpSubmission? {
+        if (evidenceId.isBlank()) return null
+        val metaFile = metaFileFor(evidenceDir(filesDir), evidenceId)
+        if (!metaFile.isFile) return null
+        return runCatching {
+            DurableWakeUpSubmission.fromJson(JSONObject(metaFile.readText(Charsets.UTF_8)))
+        }.getOrNull()
+    }
+
+    @Synchronized
+    fun listAllRecords(filesDir: File): List<DurableWakeUpSubmission> {
+        val dir = evidenceDir(filesDir)
+        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".meta.json") } ?: return emptyList()
+        return files.mapNotNull { f ->
+            runCatching {
+                DurableWakeUpSubmission.fromJson(JSONObject(f.readText(Charsets.UTF_8)))
+            }.getOrNull()
+        }.sortedByDescending { it.updatedAtMs }
+    }
+
+    @Synchronized
+    fun listPendingOrRecoverableRecords(filesDir: File): List<DurableWakeUpSubmission> =
+        listAllRecords(filesDir).filter {
+            it.state != WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED &&
+                it.state != WakeUpVerificationState.SubmissionPipelineState.REJECTED
+        }
+
+    @Synchronized
+    fun latestRecordForDate(filesDir: File, date: String, accountId: String = "user_lok"): DurableWakeUpSubmission? {
+        val cleanAcc = accountId.trim().ifBlank { "user_lok" }
+        return listAllRecords(filesDir).firstOrNull {
+            it.date == date && (it.accountId == cleanAcc || it.accountId.isBlank())
+        }
+    }
+
+    /**
+     * Step 2: Upload preserved photo and require explicit server acknowledgement
+     * (`acknowledged = true`, non-blank `evidenceId` and `submissionId`).
+     * Never marks failed uploads as successful; keeps them in `RETRY_PENDING`.
+     */
+    fun uploadWithAcknowledgement(
+        filesDir: File,
+        record: DurableWakeUpSubmission,
+        uploader: (DurableWakeUpSubmission) -> WakeUpGeminiVisionClient.EvidenceUploadResult
+    ): DurableWakeUpSubmission {
+        val file = File(record.filePath)
+        if (!file.isFile || file.length() <= 0L) {
+            val failed = record.copy(
+                state = WakeUpVerificationState.SubmissionPipelineState.RETRY_PENDING,
+                acknowledged = false,
+                retryCount = record.retryCount + 1,
+                lastError = "Local evidence file missing on disk at ${record.filePath}",
+                updatedAtMs = System.currentTimeMillis()
+            )
+            saveRecord(filesDir, failed)
+            return failed
+        }
+
+        val uploading = record.copy(
+            state = WakeUpVerificationState.SubmissionPipelineState.UPLOADING,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        saveRecord(filesDir, uploading)
+
+        val awaiting = uploading.copy(
+            state = WakeUpVerificationState.SubmissionPipelineState.AWAITING_ACK,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        saveRecord(filesDir, awaiting)
+
+        val res = runCatching { uploader(awaiting) }.getOrElse { err ->
+            WakeUpGeminiVisionClient.EvidenceUploadResult(
+                uploaded = false,
+                acknowledged = false,
+                retryPending = true,
+                error = err.message ?: "Upload exception"
+            )
+        }
+
+        val ackValid = res.uploaded &&
+            res.acknowledged &&
+            res.evidenceId.isNotBlank() &&
+            res.submissionId.isNotBlank()
+
+        val next = if (ackValid) {
+            awaiting.copy(
+                evidenceId = res.evidenceId,
+                submissionId = res.submissionId,
+                state = WakeUpVerificationState.SubmissionPipelineState.ANALYZING_AI,
+                acknowledged = true,
+                lastError = "",
+                updatedAtMs = System.currentTimeMillis()
+            )
+        } else {
+            awaiting.copy(
+                state = WakeUpVerificationState.SubmissionPipelineState.RETRY_PENDING,
+                acknowledged = false,
+                retryCount = awaiting.retryCount + 1,
+                lastError = res.error.ifBlank { "Backend acknowledgement missing" },
+                updatedAtMs = System.currentTimeMillis()
+            )
+        }
+        saveRecord(filesDir, next)
+        return next
+    }
+
+    /**
+     * Step 3: Apply AI/validation outcome and reconcile authoritative points ledger transaction.
+     * If validation is APPROVED but the points ledger credit fails or cannot be verified,
+     * transitions to `POINTS_CREDIT_RECONCILIATION_ERROR` (recoverable via Retry Points Credit).
+     */
+    internal fun applyValidationAndReconcilePoints(
+        filesDir: File,
+        record: DurableWakeUpSubmission,
+        validationStatus: String,
+        rejectionReason: String = "",
+        reconcilePointsFn: (DurableWakeUpSubmission) -> ProofAwardLedger.WakeUpCreditReconciliationResult
+    ): DurableWakeUpSubmission {
+        val norm = validationStatus.trim().uppercase()
+        if (norm == "REJECTED" || norm == "NEEDS_RETRY") {
+            val rejected = record.copy(
+                state = WakeUpVerificationState.SubmissionPipelineState.REJECTED,
+                validationStatus = norm,
+                pointsAwarded = 0,
+                transactionId = "",
+                lastError = rejectionReason.ifBlank { "Wake-up verification rejected" },
+                updatedAtMs = System.currentTimeMillis()
+            )
+            saveRecord(filesDir, rejected)
+            return rejected
+        }
+
+        if (norm != "APPROVED") {
+            val pending = record.copy(
+                state = WakeUpVerificationState.SubmissionPipelineState.RETRY_PENDING,
+                validationStatus = norm.ifBlank { "PENDING" },
+                lastError = rejectionReason,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            saveRecord(filesDir, pending)
+            return pending
+        }
+
+        if (record.isDemoMode) {
+            val demoDone = record.copy(
+                state = WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED,
+                validationStatus = "APPROVED",
+                pointsAwarded = 0,
+                transactionId = "",
+                lastError = "",
+                updatedAtMs = System.currentTimeMillis()
+            )
+            saveRecord(filesDir, demoDone)
+            return demoDone
+        }
+
+        val creditRes = runCatching { reconcilePointsFn(record) }.getOrElse { err ->
+            ProofAwardLedger.WakeUpCreditReconciliationResult(
+                success = false,
+                status = "POINTS_CREDIT_RECONCILIATION_ERROR",
+                transactionVerified = false,
+                transactionId = null,
+                idempotencyKey = record.idempotencyKey,
+                pointsAwarded = 0,
+                recoverable = true,
+                recoveryAction = RECOVERY_ACTION_RETRY_POINTS,
+                errorMessage = err.message ?: "Points ledger credit exception"
+            )
+        }
+
+        val verified = creditRes.success &&
+            creditRes.transactionVerified &&
+            !creditRes.transactionId.isNullOrBlank()
+
+        val updated = if (verified) {
+            record.copy(
+                state = WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED,
+                validationStatus = "APPROVED",
+                pointsAwarded = creditRes.pointsAwarded,
+                transactionId = creditRes.transactionId.orEmpty(),
+                idempotencyKey = creditRes.idempotencyKey.ifBlank { record.idempotencyKey },
+                lastError = "",
+                updatedAtMs = System.currentTimeMillis()
+            )
+        } else {
+            record.copy(
+                state = WakeUpVerificationState.SubmissionPipelineState.POINTS_CREDIT_RECONCILIATION_ERROR,
+                validationStatus = "APPROVED",
+                pointsAwarded = 0,
+                transactionId = "",
+                idempotencyKey = creditRes.idempotencyKey.ifBlank { record.idempotencyKey },
+                lastError = creditRes.errorMessage.ifBlank { "Points credit could not be verified in ledger" },
+                updatedAtMs = System.currentTimeMillis()
+            )
+        }
+        saveRecord(filesDir, updated)
+        return updated
+    }
+
+    /**
+     * Explicit recovery action for `POINTS_CREDIT_RECONCILIATION_ERROR` / `APPROVED_POINTS_CREDIT_ERROR`.
+     */
+    internal fun retryPointsCredit(
+        filesDir: File,
+        evidenceId: String,
+        reconcilePointsFn: (DurableWakeUpSubmission) -> ProofAwardLedger.WakeUpCreditReconciliationResult
+    ): DurableWakeUpSubmission? {
+        val current = loadRecord(filesDir, evidenceId) ?: return null
+        if (current.validationStatus.uppercase() != "APPROVED") return current
+        return applyValidationAndReconcilePoints(
+            filesDir = filesDir,
+            record = current,
+            validationStatus = "APPROVED",
+            reconcilePointsFn = reconcilePointsFn
+        )
+    }
+
+    /**
+     * Android Context-backed convenience reconciliation:
+     * 1. Attempts authoritative backend `/api/wakeup/points/reconcile` if reachable.
+     * 2. Credits and verifies the local `ProofAwardLedger` under `wakeup_award_<account_id>_<date>`
+     *    only when backend confirmed or local policy is approved, and verifies transaction ID exists
+     *    in `score_events` before returning `APPROVED_POINTS_CREDITED`.
+     */
+    fun reconcileApprovedWakeUpWithContext(
+        context: Context,
+        record: DurableWakeUpSubmission,
+        points: Int = 15,
+        completedAtIso: String? = null
+    ): DurableWakeUpSubmission {
+        val app = context.applicationContext
+        val db = StrictRecordsLocalDb.getInstance(app)
+        return applyValidationAndReconcilePoints(
+            filesDir = app.filesDir,
+            record = record,
+            validationStatus = "APPROVED"
+        ) { rec ->
+            val backend = WakeUpGeminiVisionClient.reconcileWakeUpPointsWithBackend(
+                context = app,
+                date = rec.date,
+                accountId = rec.accountId,
+                evidenceId = rec.evidenceId,
+                submissionId = rec.submissionId,
+                validationStatus = "APPROVED",
+                isDevMode = rec.isDemoMode,
+                completedAt = completedAtIso
+            )
+            if (backend.reachable && !backend.transactionVerified) {
+                return@applyValidationAndReconcilePoints ProofAwardLedger.WakeUpCreditReconciliationResult(
+                    success = false,
+                    status = "POINTS_CREDIT_RECONCILIATION_ERROR",
+                    transactionVerified = false,
+                    transactionId = null,
+                    idempotencyKey = backend.idempotencyKey.ifBlank { rec.idempotencyKey },
+                    pointsAwarded = 0,
+                    recoverable = true,
+                    recoveryAction = RECOVERY_ACTION_RETRY_POINTS,
+                    errorMessage = backend.error.ifBlank { "Backend points ledger verification failed" }
+                )
+            }
+            if (!backend.reachable) {
+                // Offline/Gemma path: credit PROVISIONAL points locally and push immediately to Firestore
+                val localProvisionalRes = ProofAwardLedger.reconcileAndCreditWakeUp(
+                    store = db.writableDatabase,
+                    accountId = rec.accountId,
+                    date = rec.date,
+                    evidenceId = rec.evidenceId,
+                    submissionId = rec.submissionId,
+                    points = points.coerceAtLeast(1),
+                    validationStatus = "APPROVED",
+                    dev = rec.isDemoMode,
+                    timestamp = completedAtIso.orEmpty(),
+                    ledgerState = "PROVISIONAL"
+                )
+                if (!localProvisionalRes.transactionVerified) {
+                    return@applyValidationAndReconcilePoints localProvisionalRes
+                }
+                val txId = localProvisionalRes.transactionId.orEmpty()
+                runCatching {
+                    FirebaseFirestoreSyncEngine.enqueuePointsTransaction(
+                        context = app,
+                        idempotencyKey = txId,
+                        txPayload = org.json.JSONObject().apply {
+                            put("event_id", txId)
+                            put("tx_date", rec.date)
+                            put("date", rec.date)
+                            put("event_type", "PROOF_APPROVED")
+                            put("description", "Wake-up verification AI/biometric approved (Provisional +${localProvisionalRes.pointsAwarded} pts)")
+                            put("points", localProvisionalRes.pointsAwarded)
+                            put("ledger_state", "PROVISIONAL")
+                            put("created_at", completedAtIso ?: db.nowIso())
+                            put("audit", org.json.JSONObject().apply {
+                                put("idempotency_key", localProvisionalRes.idempotencyKey)
+                                put("evidence_id", rec.evidenceId)
+                                put("submission_id", rec.submissionId)
+                                put("ledger_state", "PROVISIONAL")
+                                put("source", "ANDROID_ON_DEVICE_GEMMA")
+                            })
+                        }
+                    )
+                    FirebaseFirestoreSyncEngine.enqueueProfileSummary(app)
+                }
+                return@applyValidationAndReconcilePoints localProvisionalRes.copy(
+                    status = "APPROVED_POINTS_CREDITED"
+                )
+            }
+            val ptsToRecord = if (backend.pointsAwarded > 0) backend.pointsAwarded else points
+            val localLedgerRes = ProofAwardLedger.reconcileAndCreditWakeUp(
+                store = db.writableDatabase,
+                accountId = rec.accountId,
+                date = rec.date,
+                evidenceId = rec.evidenceId,
+                submissionId = rec.submissionId,
+                points = ptsToRecord,
+                validationStatus = "APPROVED",
+                dev = rec.isDemoMode,
+                timestamp = completedAtIso.orEmpty(),
+                ledgerState = "CONFIRMED"
+            )
+            if (!localLedgerRes.transactionVerified) {
+                return@applyValidationAndReconcilePoints localLedgerRes
+            }
+            localLedgerRes.copy(
+                transactionId = backend.transactionId ?: localLedgerRes.transactionId,
+                pointsAwarded = ptsToRecord
+            )
+        }
+    }
+
+    /**
+     * Retries any pending `SAVED_LOCALLY` / `RETRY_PENDING` / `AWAITING_ACK` wake-up records
+     * preserved in `filesDir/wakeup_evidence/` (e.g. on app resume or controller open).
+     */
+    fun retryPendingEvidenceUploads(context: Context): List<DurableWakeUpSubmission> {
+        val app = context.applicationContext
+        val pending = listPendingOrRecoverableRecords(app.filesDir).filter {
+            it.state == WakeUpVerificationState.SubmissionPipelineState.SAVED_LOCALLY ||
+                it.state == WakeUpVerificationState.SubmissionPipelineState.RETRY_PENDING ||
+                it.state == WakeUpVerificationState.SubmissionPipelineState.AWAITING_ACK
+        }
+        val results = mutableListOf<DurableWakeUpSubmission>()
+        for (rec in pending) {
+            val photoFile = File(rec.filePath)
+            if (!photoFile.isFile) continue
+            val req = WakeUpGeminiVisionClient.ChallengeAnalysisRequest(
+                verificationSessionId = rec.sessionId,
+                challengeId = rec.direction.lowercase(),
+                requestedDirection = runCatching {
+                    WakeUpEyeScanAnalyzer.Direction.valueOf(rec.direction)
+                }.getOrDefault(WakeUpEyeScanAnalyzer.Direction.LEFT),
+                captureTimestampIso = rec.createdAtMs.toString(),
+                frameId = rec.createdAtMs,
+                imageChecksum = rec.sha256,
+                localHeadPoseResult = JSONObject().put("resumed_retry", true),
+                challengeFile = photoFile,
+                referenceFile = photoFile,
+                referenceChecksum = rec.sha256,
+                date = rec.date,
+                evidenceId = rec.evidenceId,
+                submissionId = rec.submissionId
+            )
+            val updated = uploadWithAcknowledgement(app.filesDir, rec) {
+                WakeUpGeminiVisionClient.uploadChallengeEvidence(app, req)
+            }
+            results.add(updated)
+        }
+        return results
+    }
+}

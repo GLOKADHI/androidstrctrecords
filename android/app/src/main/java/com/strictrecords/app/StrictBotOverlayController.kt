@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.accessibilityservice.AccessibilityService
@@ -15,6 +17,10 @@ import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
@@ -139,8 +145,31 @@ object StrictBotOverlayController {
         if (!activity.isChangingConfigurations && entrySession.isPresentationCurrent(pkg, entry)) entrySession.release(pkg)
     }
 
-    fun pauseMediaAudio(context: Context, targetPackage: String) {
-        BackgroundMusicRestrictionManager.pauseRestrictedPlayback(context, targetPackage)
+    fun pauseMediaAudio(context: Context, targetPackage: String = "") {
+        if (WakeUpPlaybackService.isPlaybackActive()) return
+        val app = context.applicationContext
+        try {
+            val am = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(false)
+                    .build()
+                am?.requestAudioFocus(focusReq)
+            } else {
+                @Suppress("DEPRECATION")
+                am?.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            }
+            am?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            am?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+        } catch (_: Throwable) {}
+
+        BackgroundMusicRestrictionManager.pauseRestrictedPlayback(app, targetPackage)
     }
 
     fun closeRestrictedApp(context: Context, targetPackage: String) {
@@ -176,6 +205,7 @@ object StrictBotOverlayController {
         context: Context,
         decision: DisciplineScoringRules.RestrictionDecision
     ) {
+        if (ExamProtectionManager.isSuspended(context) || FamilyModeManager.isFamilyModeActive(context)) { hidePopupImmediate(); return }
         val now = System.currentTimeMillis()
         val pkg = decision.target.packageName
         if (!decision.isRestricted) {

@@ -688,3 +688,56 @@ class TestPersistentSensitivePageCaptureRiskScenariosAtoK:
         assert nv["ios_front_camera_proctoring"] is True
         assert nv["android_app_usage_monitoring"] is True
 
+    def test_screen_recorder_stopped_while_sensitive_tab_open_clears_capture_risk_heading(self):
+        """
+        When external screen recording stops (e.g. Snipping Tool closes),
+        capture_risk_active must clear, risk_alert_heading must be None,
+        and visual monitoring stays paused because Gmail remains open.
+        """
+        clock = FakeClock(initial=12000.0)
+        mgr = SensitivePageProtectionManager.get_instance()
+        mgr.set_clock(clock)
+        mgr.set_process_scanner(lambda: ["snippingtool.exe"])
+
+        st_open = mgr.classify_and_handle_navigation("https://mail.google.com/mail/u/0/#inbox", tab_id=888, browser="chrome")
+        assert st_open["capture_risk_active"] is True
+        assert st_open["risk_alert_heading"] == "SENSITIVE PAGE + SCREEN RECORDING DETECTED"
+        assert st_open["visual_monitoring_paused"] is True
+
+        # Now Snipping Tool exits
+        mgr.set_process_scanner(lambda: [])
+        mgr.detect_external_screen_recorders_detailed(force_refresh=True)
+        st_stopped = mgr.get_status()
+
+        assert st_stopped["capture_risk_active"] is False
+        assert st_stopped["risk_alert_heading"] is None
+        assert st_stopped["visual_monitoring_paused"] is True
+        # Incident has resolved, capture activity summary has no active captures
+        assert len(st_stopped["capture_activity_summary"]) == 0
+
+    def test_user_can_dismiss_persistent_alert_from_desktop_ui(self):
+        """
+        User in desktop EXE UI can click Close / Dismiss, which passes
+        user_dismiss=True or admin_override=True, successfully clearing the UI alert
+        without disabling visual capture protection.
+        """
+        clock = FakeClock(initial=13000.0)
+        mgr = SensitivePageProtectionManager.get_instance()
+        mgr.set_clock(clock)
+        mgr.set_process_scanner(lambda: [])
+
+        st = mgr.classify_and_handle_navigation("https://mail.google.com/mail/u/0/#inbox", tab_id=999, browser="chrome")
+        assert st["visual_monitoring_paused"] is True
+        assert st["persistent_alert_active"] is True
+
+        # Ordinary non-user dismissal while tab is open is rejected
+        st_rejected = mgr.dismiss_persistent_alert(admin_override=False, user_dismiss=False)
+        assert st_rejected["dismissed"] is False
+
+        # Desktop UI user dismissal is accepted
+        st_dismissed = mgr.dismiss_persistent_alert(admin_override=False, user_dismiss=True)
+        assert st_dismissed["dismissed"] is True
+        assert st_dismissed["ui_notice_dismissed"] is True
+        assert st_dismissed["persistent_alert_active"] is False
+        assert st_dismissed["visual_monitoring_paused"] is True
+

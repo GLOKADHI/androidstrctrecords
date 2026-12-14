@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 /** queryEvents uses an inclusive start and exclusive end. Persist the exclusive

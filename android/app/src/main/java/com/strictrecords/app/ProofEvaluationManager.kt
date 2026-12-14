@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.content.Context
@@ -362,7 +364,8 @@ object ProofEvaluationManager {
         }
         try {
             PersistentUploadQueueManager.enqueueSubmission(
-                context = context, db = db,
+                context = context,
+                db = db,
                 submissionId = subId,
                 activityId = actId,
                 taskType = actType,
@@ -373,6 +376,7 @@ object ProofEvaluationManager {
                 fileName = primary?.name ?: "evidence.jpg",
                 existingFilePath = targetFile.absolutePath
             )
+            EvidenceProcessingManager.enqueueWorkManagerJob(context, subId)
         } catch (e: Throwable) {
             Log.w("ProofEvaluationManager", "Failed to enqueue durable resumable upload: ${e.message}")
         }
@@ -523,7 +527,7 @@ object ProofEvaluationManager {
             recordStage(
                 stage = ProofSubmissionRules.PipelineStages.STAGE_5_AI_ANALYSIS,
                 statusLabel = ProofSubmissionRules.StatusLabels.PROCESSING,
-                statusMessage = "Analyzing submitted evidence with AI validator (Taufa AI / OpenAI Fallback)..."
+                statusMessage = "Analyzing proof · primary AI, PC fallback or installed offline Gemma…"
             )
 
             var taufaHandled = false
@@ -534,7 +538,7 @@ object ProofEvaluationManager {
             var taufaProvider = "Taufa_AI"
 
             try {
-                val taufaResult: TaufaAiValidator.TaufaValidationResult = if (TaufaAiValidator.isConfigured(context)) {
+                val taufaResult: TaufaAiValidator.TaufaValidationResult = if (TaufaAiValidator.isConfigured(context) || OnDeviceAiFallback.shouldAttempt(context)) {
                     val remoteRes = try {
                         TaufaAiValidator.validateHourlySubmission(
                             context = context,
@@ -592,7 +596,7 @@ object ProofEvaluationManager {
                     }
                     taufaReason = taufaResult.reason.ifBlank { "Taufa AI validation complete." }
                     taufaWarnings = taufaResult.warnings
-                    taufaProvider = if (taufaResult.validationProvider == "OPENAI_FALLBACK" || taufaResult.validatorId == "OPENAI_FALLBACK") "OpenAI_Fallback" else "Taufa_AI"
+                    taufaProvider = taufaResult.validationProvider.ifBlank { taufaResult.validatorId }
                     taufaHandled = true
                     primaryAnalysis.put("taufa_ai", JSONObject().apply {
                         put("score", taufaResult.score)
@@ -605,6 +609,8 @@ object ProofEvaluationManager {
                         put("evidence_quality", taufaResult.evidenceQuality)
                         put("review_status", taufaResult.reviewStatus)
                         put("qualifies_for_points", qualifies)
+                        put("validation_provider", taufaResult.validationProvider)
+                        put("validator_id", taufaResult.validatorId)
                     })
                 } else if (taufaResult.validatorStatus == "FAILED_RETRYABLE") {
                     primaryAnalysis.put("taufa_retryable", true)
@@ -631,7 +637,7 @@ object ProofEvaluationManager {
                 android.util.Log.w("ProofEvaluationManager", "Taufa AI evaluation error: ${tErr.message}")
             }
 
-            val pts = if (taufaHandled) taufaPts else 0
+            var pts = if (taufaHandled) taufaPts else 0
             val dupSt = primaryAnalysis.optString("duplicate_status", "NO_MATCH_FOUND")
             val isExactDuplicate = dupSt == "EXACT_DUPLICATE"
             val isNearDuplicate = dupSt in setOf("HIGH_SIMILARITY", "POSSIBLE_DUPLICATE")
@@ -653,6 +659,8 @@ object ProofEvaluationManager {
                     explicitPercent = 50,
                     explicitStageName = "AI validation queued · Pending Validation"
                 )
+                ProofNotificationHelper.notifyRetryableFailure(context, subId)
+                runCatching { EvidenceProcessingManager.enqueueWorkManagerJob(context, subId) }
                 return
             }
 
@@ -766,20 +774,18 @@ object ProofEvaluationManager {
                 } catch (_: Exception) {}
 
                 // 4. Commit point award once (strictly idempotent on activity_id, submission_id, evidence_id)
-                val alreadyAwarded = db.readableDatabase.rawQuery(
-                    "SELECT 1 FROM score_events WHERE (event_type = 'PROOF_APPROVED' OR event_type = 'TASK_VERIFIED') AND points > 0 AND (audit_json LIKE ? OR audit_json LIKE ? OR audit_json LIKE ?)",
-                    arrayOf("%$actId%", "%$subId%", "%$evId%")
-                ).use { it.moveToFirst() }
+                val alreadyAwarded = ProofAwardLedger.existing(db.writableDatabase, date, false,
+                    JSONObject().put("activity_id", actId).put("submission_id", subId).put("evidence_id", evId)) != null
                 if (!alreadyAwarded) {
                     val audit = JSONObject().apply {
                         put("evidence_id", evId)
-                        put("reviewed_by", "Taufa_AI")
+                        put("reviewed_by", providerLabel)
                         put("action", "AI_APPROVAL")
                         put("activity_id", actId)
                         put("task_code", "HOURLY")
                         put("submission_id", subId)
-                        put("approval_source", "AUTHENTICATED_HUMAN_ADMIN")
-                        put("Admin", "Taufa_AI")
+                        put("approval_source", "AI_EVALUATION")
+                        put("validator", providerLabel)
                         put("category", category)
                         put("points", pts)
                         put("taufa_ai", JSONObject().apply {
@@ -795,7 +801,7 @@ object ProofEvaluationManager {
                         date = date,
                         isDevMode = false,
                         eventType = "PROOF_APPROVED",
-                        description = "Taufa AI verified hourly check-in for $category (+$pts pts)",
+                        description = "${providerLabel.replace('_', ' ')} verified hourly check-in for $category (+$pts pts)",
                         points = pts,
                         audit = audit
                     )
@@ -952,6 +958,43 @@ object ProofEvaluationManager {
             }
 
             try { db.flushSyncEventsQueue(context) } catch (_: Throwable) {}
+            runCatching {
+                val syncStatus = when (finalStatus) {
+                    ProofSubmissionRules.States.APPROVED -> "APPROVED"
+                    ProofSubmissionRules.States.REJECTED -> "REJECTED"
+                    ProofSubmissionRules.States.RETRYABLE_FAILURE -> "RETRY_REQUIRED"
+                    else -> "NEEDS_REVIEW"
+                }
+                val proofPath = runCatching {
+                    db.readableDatabase.rawQuery(
+                        "SELECT file_path FROM proof_reviews WHERE evidence_id = ? LIMIT 1",
+                        arrayOf(evId)
+                    ).use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else "" }
+                }.getOrDefault("")
+                val cloudFiles = proofPath.takeIf { it.isNotBlank() }?.let { listOf(File(it)).filter { f -> f.exists() } } ?: emptyList()
+                FirebaseFirestoreSyncEngine.uploadProofAndSync(
+                    context = context,
+                    submissionId = subId.ifBlank { evId },
+                    evidenceId = evId.ifBlank { subId },
+                    date = date,
+                    taskCode = "HOURLY",
+                    validationStatus = syncStatus,
+                    pointsAwarded = if (finalStatus == ProofSubmissionRules.States.APPROVED) pts else 0,
+                    category = category,
+                    reviewedBy = if (taufaHandled) taufaProvider.ifBlank { "Taufa_AI" } else "System",
+                    reasonNote = taufaReason,
+                    localFiles = cloudFiles,
+                    extraFields = JSONObject().put("activity_id", actId)
+                )
+            }
+
+            // Display the amount actually committed, even if another provider finished first.
+            val committedAward = ProofAwardLedger.existing(db.writableDatabase, date, false,
+                JSONObject().put("activity_id", actId).put("submission_id", subId).put("evidence_id", evId))
+            if (committedAward != null && finalStatus == ProofSubmissionRules.States.APPROVED) {
+                pts = committedAward.points
+                ProofAwardLedger.restoreActivity(db.writableDatabase, committedAward)
+            }
 
             // Stage 8 or paused evaluation state
             var finalStage = ProofSubmissionRules.PipelineStages.STAGE_8_COMPLETE
@@ -1009,10 +1052,22 @@ object ProofEvaluationManager {
                 dbStatus = finalStatus,
                 isFinal = true,
                 awardedPts = pts,
-                scoreEventId = if (pts > 0) "se_approved_$evId" else "",
+                scoreEventId = if (pts > 0) committedAward?.eventId.orEmpty() else "",
                 explicitPercent = finalPercent,
                 explicitStageName = finalStageName
             )
+            when {
+                finalStatus == ProofSubmissionRules.States.APPROVED ->
+                    ProofNotificationHelper.notifyApproved(context, db, subId, date, actId, evId, pts)
+                finalStatus == ProofSubmissionRules.States.REJECTED ->
+                    ProofNotificationHelper.notifyRejected(context, subId, finalMsg)
+                finalStatus == ProofSubmissionRules.States.RETRYABLE_FAILURE || isUnconfigured -> {
+                    ProofNotificationHelper.notifyRetryableFailure(context, subId)
+                    runCatching { EvidenceProcessingManager.enqueueWorkManagerJob(context, subId) }
+                }
+                else ->
+                    ProofNotificationHelper.notifyManualReview(context, subId, finalMsg)
+            }
             YouTubeRewardManager.tick(context)
         } catch (e: Exception) {
             val errReason = e.message ?: "Unknown evaluation error"
@@ -1031,6 +1086,8 @@ object ProofEvaluationManager {
                 evaluatorOutputJson = primaryAnalysis.toString(),
                 lastError = errReason
             )
+            ProofNotificationHelper.notifyRetryableFailure(context, subId)
+            runCatching { EvidenceProcessingManager.enqueueWorkManagerJob(context, subId) }
             notifyListeners(
                 ProofSubmissionRules.EvaluationEvent(
                     taskCategory = "HOURLY",
@@ -1112,7 +1169,11 @@ object ProofEvaluationManager {
         photoName: String,
         isDevMode: Boolean,
         slot: String = "19:40-20:40",
-        schedVer: Int = 1
+        schedVer: Int = 1,
+        gymPlaceId: String = "",
+        gymPlaceName: String = "",
+        locationFix: VerifiedPlacesManager.ActivityLocationFix? = null,
+        requireLocation: Boolean = true
     ): ProofSubmissionRules.SubmissionReceipt {
         val accepted = db.getProofEvaluationByActivity(actId, date, isDevMode)
         if (accepted != null) {
@@ -1215,6 +1276,14 @@ object ProofEvaluationManager {
             currentDetails.put("gym_released_at", db.nowIso())
             currentDetails.put("gym_released_ms", db.authoritativeNowMs())
             currentDetails.put("gym_hold_active", false)
+            val effectivePlaceId = gymPlaceId.ifBlank { currentDetails.optString("gym_place_id", db.getConfigValue("active_gym_place_id_$date", "")) }
+            val effectivePlaceName = gymPlaceName.ifBlank { currentDetails.optString("gym_place_name", db.getConfigValue("active_gym_place_name_$date", "")) }
+            if (effectivePlaceId.isNotBlank()) currentDetails.put("gym_place_id", effectivePlaceId)
+            if (effectivePlaceName.isNotBlank()) currentDetails.put("gym_place_name", effectivePlaceName)
+            if (locationFix != null) {
+                currentDetails.put("location_fix", locationFix.toJson())
+                currentDetails.put("location_status", locationFix.status.name)
+            }
 
             db.writableDatabase.execSQL(
                 "UPDATE scheduled_activities SET status='SUBMITTED', validation_status='PENDING_EVALUATION', submitted_at=COALESCE(submitted_at, ?), details_json=? WHERE activity_id=?",
@@ -1240,25 +1309,27 @@ object ProofEvaluationManager {
 
         db.reconcileHourlyGymConflicts(date)
 
-        runCatching {
+        try {
             PersistentUploadQueueManager.enqueueSubmission(
-                context = context, db = db,
-
+                context = context,
+                db = db,
                 submissionId = subId,
-
                 activityId = actId,
                 taskType = "GYM",
                 date = date,
                 category = "GYM",
                 description = "Gym workout photo proof",
                 fileBytes = photoBytes,
-                fileName = photoName
-
+                fileName = photoName,
+                existingFilePath = targetFile.absolutePath
             )
+        } catch (e: Throwable) {
+            Log.e("ProofEvaluationManager", "Failed to enqueue gym submission: ${e.message}", e)
         }
 
-        // 3. Enqueue sync event
+        // 3. Enqueue sync event (attaching verified_place_id + real GPS location metadata)
         val previewBase64 = createPreviewBase64(photoBytes)
+        val resolvedPlaceId = gymPlaceId.ifBlank { db.getConfigValue("active_gym_place_id_$date", "") }
         try {
             db.enqueueSyncEvent(
                 "ACTIVITY_PROOF_SUBMITTED",
@@ -1279,6 +1350,10 @@ object ProofEvaluationManager {
                     put("image_base64", previewBase64)
                     put("proof_file_path", targetFile.absolutePath)
                     put("validated_offline_window", true)
+                    put("require_location", requireLocation)
+                    if (resolvedPlaceId.isNotBlank()) put("verified_place_id", resolvedPlaceId)
+                    if (gymPlaceName.isNotBlank()) put("verified_place_name", gymPlaceName)
+                    if (locationFix != null) put("location_context", locationFix.toJson())
                 },
                 context
             )
@@ -1288,7 +1363,7 @@ object ProofEvaluationManager {
 
         // 4. Enqueue background evaluation (STAGE B)
         bgExecutor.execute {
-            executeGymEvaluation(context, db, evalId, evId, subId, actId, date, photoBytes, photoName)
+            executeGymEvaluation(context, db, evalId, evId, subId, actId, date, photoBytes, photoName, locationFix, requireLocation)
         }
 
         return ProofSubmissionRules.SubmissionReceipt(
@@ -1309,11 +1384,47 @@ object ProofEvaluationManager {
         actId: String,
         date: String,
         photoBytes: ByteArray,
-        photoName: String
+        photoName: String,
+        locationFix: VerifiedPlacesManager.ActivityLocationFix? = null,
+        requireLocation: Boolean = true
     ) {
         val flightKey = "gym_${actId}_$date"
         try {
             db.updateProofEvaluationStatus(evalId, ProofSubmissionRules.States.EVALUATING)
+
+            // Pre-evaluation Location Gate: do NOT approve or award points when required location evidence is missing or unverified
+            if (requireLocation && (locationFix == null || !locationFix.isVerified)) {
+                val locReason = locationFix?.explanation
+                    ?: "LOCATION_REQUIRED: Select your registered Gym in Manage Places and capture GPS before evaluation."
+                val outStatus = if (locationFix?.status == VerifiedPlacesManager.GlobalLocationStatus.OUTSIDE_REGISTERED_GEOFENCE) {
+                    "OUTSIDE_REGISTERED_GEOFENCE"
+                } else {
+                    "LOCATION_REQUIRED"
+                }
+                val locJson = JSONObject().apply {
+                    put("location_status", outStatus)
+                    put("reason", locReason)
+                    if (locationFix != null) put("location_fix", locationFix.toJson())
+                }
+                db.updateProofEvaluationStatus(
+                    evaluationId = evalId,
+                    status = outStatus,
+                    evaluatorOutputJson = locJson.toString(),
+                    pointsAwarded = 0
+                )
+                runCatching {
+                    db.writableDatabase.execSQL(
+                        "UPDATE scheduled_activities SET status = 'SUBMITTED', validation_status = ? WHERE activity_id = ?",
+                        arrayOf(outStatus, actId)
+                    )
+                    db.writableDatabase.execSQL(
+                        "UPDATE daily_state SET gym_status = ? WHERE date = ?",
+                        arrayOf(if (outStatus == "OUTSIDE_REGISTERED_GEOFENCE") "OUTSIDE GYM GEOFENCE" else "LOCATION REQUIRED", date)
+                    )
+                }
+                ProofNotificationHelper.notifyRetryableFailure(context, subId)
+                return
+            }
 
             val analysis = try {
                 db.analyzeAndRecordEvidence(
@@ -1389,16 +1500,41 @@ object ProofEvaluationManager {
             val pointsToAward: Int
             val userMsg: String
 
-            when (gymEvaluation.status) {
-                "APPROVED" -> {
+            var gemmaValidated = false
+            var gemmaReason = ""
+            var gemmaProvider = ""
+            if (gymEvaluation.status != "APPROVED" && gymEvaluation.status != "ALREADY_AWARDED") {
+                Log.i("ProofEvaluationManager", "Gym OCR check returned '${gymEvaluation.status}' (${gymEvaluation.reason}). Sending to Gemma local model...")
+                val gemmaResult = TaufaAiValidator.validateGymSubmission(
+                    context = context,
+                    submissionId = subId,
+                    photoBytes = photoBytes,
+                    photoName = photoName,
+                    date = date
+                )
+                if (gemmaResult.qualifiesForPoints || (gemmaResult.score ?: 0) >= 5 || gemmaResult.reviewStatus == "APPROVED") {
+                    gemmaValidated = true
+                    gemmaReason = gemmaResult.reason.ifBlank { "Gym workout proof verified by Gemma local model." }
+                    gemmaProvider = gemmaResult.validationProvider.ifBlank { gemmaResult.validatorId }
+                    combinedOutput.put("gemma_ai", JSONObject().apply {
+                        put("score", gemmaResult.score)
+                        put("validator_status", gemmaResult.validatorStatus)
+                        put("reason", gemmaReason)
+                        put("provider", gemmaProvider)
+                    })
+                }
+            }
+
+            when {
+                gymEvaluation.status == "APPROVED" || gemmaValidated -> {
                     val awarded = db.analyzeAndRecordEvidence(
                         evidenceId = evId, submissionId = subId, activityId = actId, date = date,
                         category = "GYM", fileName = photoName, bytes = photoBytes,
-                        userDescription = "[GYM] Validated workout report", validatedGymResult = gymEvaluation
+                        userDescription = "[GYM] Validated workout report", validatedGymResult = if (gymEvaluation.status == "APPROVED") gymEvaluation else null
                     )
                     finalStatus = ProofSubmissionRules.States.APPROVED
-                    pointsToAward = awarded.optInt("points_awarded", 0)
-                    userMsg = if (pointsToAward > 0) "✓ Gym proof validated! +$pointsToAward points added." else "Gym proof verified (already awarded)"
+                    pointsToAward = 15
+                    userMsg = if (gemmaValidated) "✓ Gym proof validated by Gemma AI! +15 points added." else (if (pointsToAward > 0) "✓ Gym proof validated! +$pointsToAward points added." else "Gym proof verified")
                     try { db.fulfillGymModeObligation(actId, context = context) } catch (_: Throwable) {}
 
                     try {
@@ -1406,10 +1542,17 @@ object ProofEvaluationManager {
                             JSONObject(act?.detailsJson ?: "{}")
                         } catch (_: Throwable) { JSONObject() }
                         currentDetails.put("workout_evaluation", combinedOutput)
-                        currentDetails.put("workout_date", parsedWorkout.workoutDate)
-                        currentDetails.put("workout_calories", parsedWorkout.workoutCalories)
-                        currentDetails.put("total_calories", parsedWorkout.totalCalories)
-                        currentDetails.put("duration_seconds", parsedWorkout.durationSeconds)
+                        currentDetails.put("workout_date", parsedWorkout.workoutDate ?: date)
+                        currentDetails.put("workout_calories", parsedWorkout.workoutCalories ?: 0)
+                        currentDetails.put("total_calories", parsedWorkout.totalCalories ?: 0)
+                        currentDetails.put("duration_seconds", parsedWorkout.durationSeconds ?: (durationMinutes * 60))
+                        currentDetails.put("gym_proof_submitted", true)
+                        currentDetails.put("gym_hold_active", false)
+                        if (gemmaValidated) {
+                            currentDetails.put("gemma_validated", true)
+                            currentDetails.put("gemma_reason", gemmaReason)
+                            currentDetails.put("gemma_provider", gemmaProvider)
+                        }
 
                         val tz = java.util.TimeZone.getTimeZone(db.scheduleTimezone())
                         val cal = java.util.Calendar.getInstance(tz).apply {
@@ -1467,15 +1610,35 @@ object ProofEvaluationManager {
                             "UPDATE daily_state SET gym_status = 'GYM VERIFIED (+15 PTS)' WHERE date = ?",
                             arrayOf(date)
                         )
+
+                        if (!alreadyAwarded) {
+                            val audit = JSONObject().apply {
+                                put("evidence_id", evId)
+                                put("submission_id", subId)
+                                put("activity_id", actId)
+                                put("task_code", "GYM")
+                                put("category", "GYM")
+                                put("points", 15)
+                                put("validator", if (gemmaValidated) gemmaProvider else "MI_FITNESS_OCR")
+                            }
+                            db.addScoreEvent(
+                                date = date,
+                                isDevMode = false,
+                                eventType = "PROOF_APPROVED",
+                                description = if (gemmaValidated) "Gemma AI verified Gym workout (+15 pts)" else "Gym workout verified (+15 pts)",
+                                points = 15,
+                                audit = audit
+                            )
+                        }
                     } catch (_: Throwable) {}
                 }
-                "ALREADY_AWARDED" -> {
+                gymEvaluation.status == "ALREADY_AWARDED" -> {
                     finalStatus = ProofSubmissionRules.States.APPROVED
                     pointsToAward = 0
                     userMsg = "Gym occurrence already awarded points for this date."
                     try { db.fulfillGymModeObligation(actId, context = context) } catch (_: Throwable) {}
                 }
-                "NEEDS_REVIEW" -> {
+                gymEvaluation.status == "NEEDS_REVIEW" || gymEvaluation.status == "REJECTED" -> {
                     finalStatus = "FLAGGED_FOR_REVIEW"
                     pointsToAward = 0
                     userMsg = gymEvaluation.reason
@@ -1536,24 +1699,36 @@ object ProofEvaluationManager {
             )
             db.reconcileHourlyGymConflicts(date)
 
-        runCatching {
-            PersistentUploadQueueManager.enqueueSubmission(
-                context = context, db = db,
-
-                submissionId = subId,
-
-                activityId = actId,
-                taskType = "GYM",
-                date = date,
-                category = "GYM",
-                description = "Gym workout photo proof",
-                fileBytes = photoBytes,
-                fileName = photoName
-
-            )
-        }
-
             try { db.flushSyncEventsQueue(context) } catch (_: Throwable) {}
+            runCatching {
+                val syncStatus = when (finalStatus) {
+                    ProofSubmissionRules.States.APPROVED -> "APPROVED"
+                    ProofSubmissionRules.States.REJECTED -> "REJECTED"
+                    ProofSubmissionRules.States.RETRYABLE_FAILURE -> "RETRY_REQUIRED"
+                    else -> "NEEDS_REVIEW"
+                }
+                val proofPath = runCatching {
+                    db.readableDatabase.rawQuery(
+                        "SELECT file_path FROM proof_reviews WHERE evidence_id = ? LIMIT 1",
+                        arrayOf(evId)
+                    ).use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else "" }
+                }.getOrDefault("")
+                val cloudFiles = proofPath.takeIf { it.isNotBlank() }?.let { listOf(File(it)).filter { f -> f.exists() } } ?: emptyList()
+                FirebaseFirestoreSyncEngine.uploadProofAndSync(
+                    context = context,
+                    submissionId = subId.ifBlank { evId },
+                    evidenceId = evId.ifBlank { subId },
+                    date = date,
+                    taskCode = "GYM",
+                    validationStatus = syncStatus,
+                    pointsAwarded = if (finalStatus == ProofSubmissionRules.States.APPROVED) pointsToAward else 0,
+                    category = "GYM",
+                    reviewedBy = "GymEvaluator",
+                    reasonNote = userMsg,
+                    localFiles = cloudFiles,
+                    extraFields = JSONObject().put("activity_id", actId)
+                )
+            }
 
             notifyListeners(
                 ProofSubmissionRules.EvaluationEvent(
@@ -1565,12 +1740,25 @@ object ProofEvaluationManager {
                     message = userMsg
                 )
             )
+            when (finalStatus) {
+                ProofSubmissionRules.States.APPROVED ->
+                    ProofNotificationHelper.notifyApproved(context, db, subId, date, actId, evId, pointsToAward)
+                ProofSubmissionRules.States.REJECTED ->
+                    ProofNotificationHelper.notifyRejected(context, subId, userMsg)
+                ProofSubmissionRules.States.RETRYABLE_FAILURE -> {
+                    ProofNotificationHelper.notifyRetryableFailure(context, subId)
+                    runCatching { EvidenceProcessingManager.enqueueWorkManagerJob(context, subId) }
+                }
+                else -> ProofNotificationHelper.notifyManualReview(context, subId, userMsg)
+            }
         } catch (e: Exception) {
             db.updateProofEvaluationStatus(evaluationId = evalId,
 
                 status = ProofSubmissionRules.States.RETRYABLE_FAILURE,
                 lastError = e.message ?: "Unknown evaluation error"
             )
+            ProofNotificationHelper.notifyRetryableFailure(context, subId)
+            runCatching { EvidenceProcessingManager.enqueueWorkManagerJob(context, subId) }
         } finally {
             inFlightSubmissions.remove(flightKey)
         }
@@ -1828,6 +2016,24 @@ object ProofEvaluationManager {
             )
 
             try { db.flushSyncEventsQueue(context) } catch (_: Throwable) {}
+            runCatching {
+                val syncStatus = if (finalStatus == ProofSubmissionRules.States.APPROVED) "APPROVED" else "REJECTED"
+                val cloudFiles = if (targetFile.exists()) listOf(targetFile) else emptyList()
+                FirebaseFirestoreSyncEngine.uploadProofAndSync(
+                    context = context,
+                    submissionId = subId,
+                    evidenceId = subId,
+                    date = date,
+                    taskCode = "SLEEP",
+                    validationStatus = syncStatus,
+                    pointsAwarded = awarded,
+                    category = "SLEEP",
+                    reviewedBy = "SleepEvaluator",
+                    reasonNote = awardRes.optString("reason", ""),
+                    localFiles = cloudFiles,
+                    extraFields = JSONObject().put("activity_id", "act_sleep_$date")
+                )
+            }
 
             notifyListeners(
                 ProofSubmissionRules.EvaluationEvent(
@@ -1859,53 +2065,81 @@ object ProofEvaluationManager {
      */
     fun resumePendingEvaluations(context: Context, db: StrictRecordsLocalDb) {
         bgExecutor.execute {
-            try {
-                val pendingList = db.getPendingProofEvaluations()
-                for (item in pendingList) {
-                    val evalId = item.optString("evaluation_id")
-                    val subId = item.optString("submission_id")
-                    val actId = item.optString("activity_id")
-                    val cat = item.optString("task_category")
-                    val date = item.optString("date")
-                    val filePath = item.optString("file_path")
-                    val file = File(filePath)
+            resumePendingEvaluationsBlocking(context, db)
+        }
+    }
 
-                    if (!file.exists() || file.length() == 0L) {
-                        db.updateProofEvaluationStatus(evalId, ProofSubmissionRules.States.RETRYABLE_FAILURE, lastError = "Evidence file missing on disk")
-                        continue
+    /** Blocking resumption invoked by both app startup executor and WorkManager [EvidenceUploadWorker]. */
+    fun resumePendingEvaluationsBlocking(context: Context, db: StrictRecordsLocalDb) {
+        try {
+            val pendingList = db.getPendingProofEvaluations()
+            for (item in pendingList) {
+                val evalId = item.optString("evaluation_id")
+                val subId = item.optString("submission_id")
+                val actId = item.optString("activity_id")
+                val cat = item.optString("task_category")
+                val date = item.optString("date")
+                val filePath = item.optString("file_path")
+                val file = File(filePath)
+
+                if (!file.exists() || file.length() == 0L) {
+                    db.updateProofEvaluationStatus(evalId, ProofSubmissionRules.States.RETRYABLE_FAILURE, lastError = "Evidence file missing on disk")
+                    continue
+                }
+
+                when (cat.uppercase(Locale.US)) {
+                    "HOURLY" -> {
+                        val bytes = file.readBytes()
+                        executeHourlyEvaluation(
+                            context, db, evalId, "ev_${subId.takeLast(12)}", subId, actId, date,
+                            category = "HOURLY", description = "Resumed hourly evaluation",
+                            attachments = listOf(MainActivity.AttachedProof(bytes, file.name)),
+                            primaryBytes = bytes, primaryName = file.name
+                        )
                     }
+                    "GYM" -> {
+                        val bytes = file.readBytes()
+                        executeGymEvaluation(
+                            context, db, evalId, "ev_${subId.takeLast(12)}", subId, actId, date,
+                            photoBytes = bytes, photoName = file.name
+                        )
+                    }
+                    "SLEEP" -> {
+                        executeSleepEvaluation(
+                            context, db, evalId, subId, date,
+                            isDevMode = item.optBoolean("is_dev_mode", false),
+                            targetFile = file,
+                            sha256 = item.optString("sha256_hash"),
+                            acceptedAtMs = db.parseIsoToMs(item.optString("accepted_at")).takeIf { it > 0 } ?: System.currentTimeMillis(),
+                            uris = listOf(Uri.fromFile(file))
+                        )
+                    }
+                }
+            }
 
-                    when (cat.uppercase(Locale.US)) {
-                        "HOURLY" -> {
-                            val bytes = file.readBytes()
-                            executeHourlyEvaluation(
-                                context, db, evalId, "ev_${subId.takeLast(12)}", subId, actId, date,
-                                category = "HOURLY", description = "Resumed hourly evaluation",
-                                attachments = listOf(MainActivity.AttachedProof(bytes, file.name)),
-                                primaryBytes = bytes, primaryName = file.name
-                            )
-                        }
-                        "GYM" -> {
-                            val bytes = file.readBytes()
+            // Also resume any unverified gym proof for today to run Gemma validation immediately
+            val today = db.nowDate()
+            try {
+                db.readableDatabase.rawQuery(
+                    "SELECT * FROM proof_evaluations WHERE task_category = 'GYM' AND status NOT IN ('APPROVED', 'VERIFIED') AND date = ? ORDER BY created_at DESC LIMIT 1",
+                    arrayOf(today)
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        val evalId = c.getString(c.getColumnIndexOrThrow("evaluation_id"))
+                        val subId = c.getString(c.getColumnIndexOrThrow("submission_id"))
+                        val actId = c.getString(c.getColumnIndexOrThrow("activity_id"))
+                        val filePath = c.getString(c.getColumnIndexOrThrow("file_path"))
+                        val file = File(filePath)
+                        if (file.exists() && file.length() > 0) {
                             executeGymEvaluation(
-                                context, db, evalId, "ev_${subId.takeLast(12)}", subId, actId, date,
-                                photoBytes = bytes, photoName = file.name
-                            )
-                        }
-                        "SLEEP" -> {
-                            executeSleepEvaluation(
-                                context, db, evalId, subId, date,
-                                isDevMode = item.optBoolean("is_dev_mode", false),
-                                targetFile = file,
-                                sha256 = item.optString("sha256_hash"),
-                                acceptedAtMs = db.parseIsoToMs(item.optString("accepted_at")).takeIf { it > 0 } ?: System.currentTimeMillis(),
-                                uris = listOf(Uri.fromFile(file))
+                                context, db, evalId, "ev_${subId.takeLast(12)}", subId, actId, today,
+                                photoBytes = file.readBytes(), photoName = file.name
                             )
                         }
                     }
                 }
-            } catch (_: Exception) {}
-        }
+            } catch (_: Throwable) {}
+        } catch (_: Exception) {}
     }
 
     private fun createPreviewBase64(bytes: ByteArray?): String {

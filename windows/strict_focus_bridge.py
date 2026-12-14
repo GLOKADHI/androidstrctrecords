@@ -48,7 +48,9 @@ class RemoteEmbeddedStrictFocus:
 
     def owns_foreground(self,pid):
         if self._owner_pid is None:self.available()
-        return pid==self._owner_pid
+        if self._owner_pid is None:return False
+        from windows.strict_focus_process import owns_focus_process
+        return owns_focus_process(pid,self._owner_pid)
 
     def focus(self):
         try:return self._call('focus').get('success') is True

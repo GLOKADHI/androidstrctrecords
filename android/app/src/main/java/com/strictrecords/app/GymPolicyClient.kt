@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import org.json.JSONObject
@@ -144,6 +146,13 @@ object GymPolicyClient {
     fun state(db: StrictRecordsLocalDb): JSONObject = runCatching {
         JSONObject(db.getConfigValue("gym_authoritative_state_${account(db)}", "{}"))
     }.getOrDefault(JSONObject())
+
+    /** Reads the authoritative configured point consequence; never substitutes a client default. */
+    fun configuredGymMissedPenalty(db: StrictRecordsLocalDb): Int? = runCatching {
+        val response = request(db, "/api/gym/decision?date=${db.nowDate()}")
+        if (!response.optBoolean("success") || !response.has("gym_missed_penalty")) null
+        else response.getInt("gym_missed_penalty")
+    }.getOrNull()
 
     private fun request(db: StrictRecordsLocalDb, path: String, body: JSONObject? = null): JSONObject {
         val registration = db.getDeviceRegistration() ?: error("Register this phone with the PC first")
@@ -309,11 +318,25 @@ object GymPolicyClient {
     fun activeSession(db: StrictRecordsLocalDb, nowMs: Long): GymModeRules.GymModeSession? =
         if (isMusicAllowed(db,nowMs)) state(db).optJSONObject("active_session")?.let { GymModeRules.GymModeSession.fromJson(it) } else null
 
-    fun activate(db: StrictRecordsLocalDb, activityId: String): GymModeRules.ActivationResult = try {
+    fun activate(
+        db: StrictRecordsLocalDb,
+        activityId: String,
+        locationContext: JSONObject? = null,
+        gymPlaceId: String = ""
+    ): GymModeRules.ActivationResult = try {
         refresh(db)
         check(db.getConfigValue(pendingKey(db,db.nowDate()), "").isBlank()) { "Confirm the daily Gym decision with the PC first" }
-        val response = request(db,"/api/gym_mode/activate", JSONObject().put("gym_activity_id",activityId)
-            .put("expected_revision",decision(db,db.nowDate()).optInt("revision")).put("request_id","gym_activate_$activityId"))
+        val payload = JSONObject().put("gym_activity_id", activityId)
+            .put("expected_revision", decision(db, db.nowDate()).optInt("revision"))
+            .put("request_id", "gym_activate_$activityId")
+        val resolvedPlaceId = gymPlaceId.ifBlank {
+            locationContext?.optString("verified_place_id", "").orEmpty().ifBlank {
+                locationContext?.optString("place_id", "").orEmpty()
+            }
+        }
+        if (resolvedPlaceId.isNotBlank()) payload.put("gym_place_id", resolvedPlaceId)
+        if (locationContext != null) payload.put("location_context", locationContext)
+        val response = request(db, "/api/gym_mode/activate", payload)
         if (response.optBoolean("success")) {
             db.setConfigValue("gym_music_locally_off","false"); accept(db,response)
             val active=activeSession(db,db.authoritativeNowMs())

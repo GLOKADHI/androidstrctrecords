@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.content.Context
@@ -95,7 +97,12 @@ class DisciplineBotWalkingView @JvmOverloads constructor(
     private fun scheduleFrame(){
         if(!running || posted || !isAttachedToWindow || !isShown || windowVisibility!=VISIBLE)return
         posted=true
-        postDelayed(frame,if(motion.state==PremiumBotMotion.BotAnimState.IDLE)66L else 33L)
+        val delayMs = when {
+            !StrictRecordsPowerManager.getCurrentConfig(context).animationsAllowed -> 500L
+            motion.state == PremiumBotMotion.BotAnimState.IDLE -> 120L
+            else -> 45L
+        }
+        postDelayed(frame, delayMs)
     }
     fun startAnimation(){
         if(!running){running=true;lastFrame=0L}

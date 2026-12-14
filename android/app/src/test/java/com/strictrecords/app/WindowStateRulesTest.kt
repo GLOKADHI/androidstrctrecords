@@ -13,10 +13,16 @@ class WindowStateRulesTest {
         for (saved in listOf("SUBMITTED", "PENDING_SYNC", "VERIFIED", "REJECTED", "EXCUSED"))
             assertEquals(saved, WindowStateRules.state(saved, 1000, 100, 200, false))
     }
-    @Test fun cutoffIs0930() {
-        assertFalse(WindowStateRules.wakeUpWindowOpen(419))
-        assertTrue(WindowStateRules.wakeUpWindowOpen(420))
-        assertTrue(WindowStateRules.wakeUpWindowOpen(569))
-        assertFalse(WindowStateRules.wakeUpWindowOpen(570))
+    @Test fun cutoffIs0900HolidayAnd1100College() {
+        assertFalse(WindowStateRules.wakeUpWindowOpen(419, isCollegeDay = false))
+        assertTrue(WindowStateRules.wakeUpWindowOpen(420, isCollegeDay = false))
+        assertTrue(WindowStateRules.wakeUpWindowOpen(539, isCollegeDay = false))
+        assertFalse(WindowStateRules.wakeUpWindowOpen(540, isCollegeDay = false))
+
+        assertTrue(WindowStateRules.wakeUpWindowOpen(540, isCollegeDay = true))
+        assertTrue(WindowStateRules.wakeUpWindowOpen(659, isCollegeDay = true))
+        assertFalse(WindowStateRules.wakeUpWindowOpen(660, isCollegeDay = true))
+        assertEquals("07:00 AM – 09:00 AM", WindowStateRules.wakeUpWindowLabel12h(false))
+        assertEquals("07:00 AM – 11:00 AM", WindowStateRules.wakeUpWindowLabel12h(true))
     }
 }

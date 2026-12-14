@@ -154,6 +154,111 @@ if sys.platform == "win32":
             ("hIconSm", wintypes.HICON),
         ]
 
+    # Private 64-bit-safe WinDLL instances so pointer/handle return values
+    # (HMODULE, HWND, HICON, HMENU, HDESK) are never truncated to 32-bit c_int
+    # and argtypes can never be clobbered by other modules using ctypes.windll.
+    _U32 = ctypes.WinDLL("user32", use_last_error=True)
+    _K32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _S32 = ctypes.WinDLL("shell32", use_last_error=True)
+
+    _K32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    _K32.GetModuleHandleW.restype = wintypes.HMODULE
+    _K32.GetCurrentThreadId.argtypes = []
+    _K32.GetCurrentThreadId.restype = wintypes.DWORD
+
+    _U32.OpenDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _U32.OpenDesktopW.restype = wintypes.HANDLE
+    _U32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _U32.OpenInputDesktop.restype = wintypes.HANDLE
+    _U32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
+    _U32.SetThreadDesktop.restype = wintypes.BOOL
+
+    _U32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+    _U32.RegisterWindowMessageW.restype = wintypes.UINT
+    _U32.RegisterClassExW.argtypes = [ctypes.POINTER(WNDCLASSEXW)]
+    _U32.RegisterClassExW.restype = wintypes.ATOM
+    _U32.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+    ]
+    _U32.CreateWindowExW.restype = wintypes.HWND
+    _U32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    _U32.DefWindowProcW.restype = LRESULT
+    _U32.DestroyWindow.argtypes = [wintypes.HWND]
+    _U32.DestroyWindow.restype = wintypes.BOOL
+    _U32.PostQuitMessage.argtypes = [ctypes.c_int]
+    _U32.PostQuitMessage.restype = None
+
+    _U32.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
+    _U32.SetTimer.restype = ctypes.c_size_t
+    _U32.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
+    _U32.KillTimer.restype = wintypes.BOOL
+    _U32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+    _U32.GetMessageW.restype = wintypes.BOOL
+    _U32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    _U32.TranslateMessage.restype = wintypes.BOOL
+    _U32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    _U32.DispatchMessageW.restype = LRESULT
+
+    _U32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    _U32.GetSystemMetrics.restype = ctypes.c_int
+    _U32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    _U32.LoadImageW.restype = wintypes.HANDLE
+    _U32.LoadIconW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR]
+    _U32.LoadIconW.restype = wintypes.HICON
+
+    _U32.CreatePopupMenu.argtypes = []
+    _U32.CreatePopupMenu.restype = wintypes.HMENU
+    _U32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
+    _U32.AppendMenuW.restype = wintypes.BOOL
+    _U32.SetMenuDefaultItem.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.UINT]
+    _U32.SetMenuDefaultItem.restype = wintypes.BOOL
+    _U32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    _U32.GetCursorPos.restype = wintypes.BOOL
+    _U32.TrackPopupMenu.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, ctypes.c_void_p]
+    _U32.TrackPopupMenu.restype = wintypes.BOOL
+    _U32.DestroyMenu.argtypes = [wintypes.HMENU]
+    _U32.DestroyMenu.restype = wintypes.BOOL
+
+    _U32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    _U32.PostMessageW.restype = wintypes.BOOL
+    _U32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    _U32.SendMessageW.restype = LRESULT
+
+    _U32.IsWindow.argtypes = [wintypes.HWND]
+    _U32.IsWindow.restype = wintypes.BOOL
+    _U32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    _U32.FindWindowW.restype = wintypes.HWND
+    _U32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    _U32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    _U32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _U32.GetClassNameW.restype = ctypes.c_int
+    _U32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _U32.GetWindowTextW.restype = ctypes.c_int
+    _U32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    _U32.ShowWindow.restype = wintypes.BOOL
+    _U32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
+    _U32.ShowWindowAsync.restype = wintypes.BOOL
+    _U32.GetForegroundWindow.argtypes = []
+    _U32.GetForegroundWindow.restype = wintypes.HWND
+    _U32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    _U32.SetForegroundWindow.restype = wintypes.BOOL
+    _U32.BringWindowToTop.argtypes = [wintypes.HWND]
+    _U32.BringWindowToTop.restype = wintypes.BOOL
+    _U32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    _U32.AttachThreadInput.restype = wintypes.BOOL
+    _U32.SetWindowPos.argtypes = [wintypes.HWND, ctypes.c_ssize_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    _U32.SetWindowPos.restype = wintypes.BOOL
+    try:
+        _U32.SwitchToThisWindow.argtypes = [wintypes.HWND, wintypes.BOOL]
+        _U32.SwitchToThisWindow.restype = None
+    except Exception:
+        pass
+
+    _S32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
+    _S32.Shell_NotifyIconW.restype = wintypes.BOOL
+
 
 class StrictRecordsTrayManager:
     """
@@ -252,13 +357,12 @@ class StrictRecordsTrayManager:
         if sys.platform != "win32":
             return
         try:
-            u32 = ctypes.windll.user32
             DESKTOP_ALL = 0x01FF
-            h_desk = u32.OpenDesktopW("Default", 0, False, DESKTOP_ALL)
+            h_desk = _U32.OpenDesktopW("Default", 0, False, DESKTOP_ALL)
             if not h_desk:
-                h_desk = u32.OpenInputDesktop(0, False, DESKTOP_ALL)
+                h_desk = _U32.OpenInputDesktop(0, False, DESKTOP_ALL)
             if h_desk:
-                u32.SetThreadDesktop(h_desk)
+                _U32.SetThreadDesktop(h_desk)
         except Exception:
             pass
 
@@ -273,7 +377,7 @@ class StrictRecordsTrayManager:
             except Exception:
                 pass
             try:
-                ctypes.windll.user32.PostMessageW(self._hwnd, WM_CLOSE, 0, 0)
+                _U32.PostMessageW(self._hwnd, WM_CLOSE, 0, 0)
             except Exception:
                 pass
 
@@ -505,7 +609,7 @@ class StrictRecordsTrayManager:
     # =========================================================================
 
     def _load_icon_handle(self) -> int:
-        user32 = ctypes.windll.user32
+        user32 = _U32
         hicon = 0
         if self.icon_path and os.path.exists(self.icon_path):
             # Load at system small icon size for crisp notification area rendering
@@ -530,7 +634,7 @@ class StrictRecordsTrayManager:
                 )
         if not hicon:
             hicon = user32.LoadIconW(None, ctypes.cast(IDI_APPLICATION, wintypes.LPCWSTR))
-        return hicon
+        return int(hicon or 0)
 
     def _build_nid(self, flags: int = NIF_MESSAGE | NIF_ICON | NIF_TIP) -> "NOTIFYICONDATAW":
         nid = NOTIFYICONDATAW()
@@ -546,7 +650,7 @@ class StrictRecordsTrayManager:
     def _register_tray_icon(self, is_recreate: bool = False) -> bool:
         if sys.platform != "win32" or not self._hwnd:
             return False
-        shell32 = ctypes.windll.shell32
+        shell32 = _S32
         if not self._hicon:
             self._hicon = self._load_icon_handle()
 
@@ -577,7 +681,7 @@ class StrictRecordsTrayManager:
         """Verifies the tray icon is still registered in Explorer; recreates it if missing."""
         if sys.platform != "win32" or not self._hwnd or not self.is_running:
             return False
-        shell32 = ctypes.windll.shell32
+        shell32 = _S32
         nid = self._build_nid(NIF_TIP | NIF_ICON | NIF_MESSAGE)
         ok = shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
         if not ok:
@@ -591,7 +695,7 @@ class StrictRecordsTrayManager:
             return
         try:
             nid = self._build_nid(0)
-            ctypes.windll.shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+            _S32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
             self.icon_registered = False
             logger.info("StrictRoutines system tray icon removed cleanly.")
         except Exception as e:
@@ -610,10 +714,10 @@ class StrictRecordsTrayManager:
             nid.szInfo = (message or "")[:255]
             nid.uTimeoutOrVersion = 4500
             nid.dwInfoFlags = (NIIF_WARNING if warning else NIIF_INFO) | 0x00000020
-            res = ctypes.windll.shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
+            res = _S32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
             if not res:
                 if self._register_tray_icon(is_recreate=True):
-                    res = ctypes.windll.shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
+                    res = _S32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
             logger.info(f"_do_show_balloon_on_tray_thread Shell_NotifyIconW returned: {res}")
             return bool(res)
         except Exception as e:
@@ -646,7 +750,7 @@ class StrictRecordsTrayManager:
         try:
             self._ensure_interactive_desktop()
             self._pending_balloon = (title, message, warning)
-            res = ctypes.windll.user32.SendMessageW(self._hwnd, WM_TRAYICON + 1, 0, 0)
+            res = _U32.SendMessageW(self._hwnd, WM_TRAYICON + 1, 0, 0)
             logger.info(f"show_balloon SendMessageW returned: {res}")
             return bool(res)
         except Exception as e:
@@ -669,8 +773,8 @@ class StrictRecordsTrayManager:
         if sys.platform == "win32":
             try:
                 my_pid = os.getpid()
-                u32 = ctypes.windll.user32
-                k32 = ctypes.windll.kernel32
+                u32 = _U32
+                k32 = _K32
                 found_hwnd = 0
 
                 try:
@@ -871,7 +975,7 @@ class StrictRecordsTrayManager:
         """Creates and displays the native Win32 right-click tray menu at the cursor."""
         if sys.platform != "win32" or not self._hwnd:
             return
-        user32 = ctypes.windll.user32
+        user32 = _U32
         hmenu = user32.CreatePopupMenu()
         if not hmenu:
             return
@@ -934,114 +1038,116 @@ class StrictRecordsTrayManager:
     # =========================================================================
 
     def _win32_message_loop(self) -> None:
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
-        shell32 = ctypes.windll.shell32
+        user32 = _U32
+        kernel32 = _K32
 
-        # Ensure thread is attached to the interactive user desktop (WinSta0\Default)
         try:
-            DESKTOP_ALL = 0x01FF
-            h_desk = user32.OpenDesktopW("Default", 0, False, DESKTOP_ALL)
-            if not h_desk:
-                h_desk = user32.OpenInputDesktop(0, False, DESKTOP_ALL)
-            if h_desk:
-                user32.SetThreadDesktop(h_desk)
-        except Exception as e:
-            logger.debug(f"OpenDesktop/SetThreadDesktop note: {e}")
+            # Ensure thread is attached to the interactive user desktop (WinSta0\Default)
+            try:
+                DESKTOP_ALL = 0x01FF
+                h_desk = user32.OpenDesktopW("Default", 0, False, DESKTOP_ALL)
+                if not h_desk:
+                    h_desk = user32.OpenInputDesktop(0, False, DESKTOP_ALL)
+                if h_desk:
+                    user32.SetThreadDesktop(h_desk)
+            except Exception as e:
+                logger.debug(f"OpenDesktop/SetThreadDesktop note: {e}")
 
-        user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-        user32.DefWindowProcW.restype = LRESULT
-        shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
-        shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+            self._wm_taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
 
-        self._wm_taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
-
-        def _wnd_proc(hwnd, msg, wparam, lparam):
-            if msg == WM_TRAYICON:
-                event_code = lparam & 0xFFFF
-                # ONLY trigger on explicit user clicks / selections:
-                # WM_LBUTTONUP (0x0202), WM_LBUTTONDBLCLK (0x0203), NIN_SELECT (0x0400), NIN_KEYSELECT (0x0401), NIN_BALLOONUSERCLICK (0x0405)
-                # CRITICAL: NEVER include 0x0402 (NIN_BALLOONSHOW) as it triggers on balloon display!
-                if event_code in (WM_LBUTTONUP, WM_LBUTTONDBLCLK, 0x0400, 0x0401, 0x0405):
-                    self.execute_menu_command(IDM_OPEN_DASHBOARD, confirm_exit=False)
+            def _wnd_proc(hwnd, msg, wparam, lparam):
+                if msg == WM_TRAYICON:
+                    event_code = lparam & 0xFFFF
+                    # ONLY trigger on explicit user clicks / selections:
+                    # WM_LBUTTONUP (0x0202), WM_LBUTTONDBLCLK (0x0203), NIN_SELECT (0x0400), NIN_KEYSELECT (0x0401), NIN_BALLOONUSERCLICK (0x0405)
+                    # CRITICAL: NEVER include 0x0402 (NIN_BALLOONSHOW) as it triggers on balloon display!
+                    if event_code in (WM_LBUTTONUP, WM_LBUTTONDBLCLK, 0x0400, 0x0401, 0x0405):
+                        self.execute_menu_command(IDM_OPEN_DASHBOARD, confirm_exit=False)
+                        return 0
+                    elif event_code in (WM_RBUTTONUP, WM_CONTEXTMENU):
+                        self._show_context_menu()
+                        return 0
+                elif msg == WM_TRAYICON + 1:
+                    return 1 if self._do_show_balloon_on_tray_thread() else 0
+                elif self._wm_taskbar_created and msg == self._wm_taskbar_created:
+                    logger.info("Explorer.exe TaskbarCreated message received — re-registering StrictRecords tray icon.")
+                    self._register_tray_icon(is_recreate=True)
                     return 0
-                elif event_code in (WM_RBUTTONUP, WM_CONTEXTMENU):
-                    self._show_context_menu()
+                elif msg == WM_TIMER and wparam == TIMER_WATCHDOG_ID:
+                    self._verify_or_recreate_tray_icon()
                     return 0
-            elif msg == WM_TRAYICON + 1:
-                return 1 if self._do_show_balloon_on_tray_thread() else 0
-            elif self._wm_taskbar_created and msg == self._wm_taskbar_created:
-                logger.info("Explorer.exe TaskbarCreated message received — re-registering StrictRecords tray icon.")
-                self._register_tray_icon(is_recreate=True)
-                return 0
-            elif msg == WM_TIMER and wparam == TIMER_WATCHDOG_ID:
-                self._verify_or_recreate_tray_icon()
-                return 0
-            elif msg == WM_CLOSE:
-                self._remove_tray_icon()
-                user32.DestroyWindow(hwnd)
-                return 0
-            elif msg == WM_DESTROY:
-                self._remove_tray_icon()
-                user32.PostQuitMessage(0)
-                return 0
-            return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+                elif msg == WM_CLOSE:
+                    self._remove_tray_icon()
+                    user32.DestroyWindow(hwnd)
+                    return 0
+                elif msg == WM_DESTROY:
+                    self._remove_tray_icon()
+                    user32.PostQuitMessage(0)
+                    return 0
+                return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
-        self._wnd_proc_ref = WNDPROC(_wnd_proc)
-        hinst = kernel32.GetModuleHandleW(None)
+            self._wnd_proc_ref = WNDPROC(_wnd_proc)
+            hinst = kernel32.GetModuleHandleW(None)
 
-        wc = WNDCLASSEXW()
-        wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
-        wc.style = 0
-        wc.lpfnWndProc = self._wnd_proc_ref
-        wc.cbClsExtra = 0
-        wc.cbWndExtra = 0
-        wc.hInstance = hinst
-        wc.hIcon = 0
-        wc.hCursor = 0
-        wc.hbrBackground = 0
-        wc.lpszMenuName = None
-        wc.lpszClassName = self._class_name
-        wc.hIconSm = 0
+            wc = WNDCLASSEXW()
+            wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
+            wc.style = 0
+            wc.lpfnWndProc = self._wnd_proc_ref
+            wc.cbClsExtra = 0
+            wc.cbWndExtra = 0
+            wc.hInstance = hinst
+            wc.hIcon = 0
+            wc.hCursor = 0
+            wc.hbrBackground = 0
+            wc.lpszMenuName = None
+            wc.lpszClassName = self._class_name
+            wc.hIconSm = 0
 
-        user32.RegisterClassExW(ctypes.byref(wc))
+            atom = user32.RegisterClassExW(ctypes.byref(wc))
+            if not atom:
+                err = ctypes.get_last_error()
+                # ERROR_CLASS_ALREADY_EXISTS (1410) is safe to reuse
+                if err != 1410:
+                    logger.error(f"RegisterClassExW failed with Win32 error {err}.")
 
-        self._hwnd = user32.CreateWindowExW(
-            0,
-            self._class_name,
-            "SR_TrayMsgHost",
-            0,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            hinst,
-            None,
-        )
+            self._hwnd = user32.CreateWindowExW(
+                0,
+                self._class_name,
+                "SR_TrayMsgHost",
+                0,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                hinst,
+                None,
+            )
 
-        if not self._hwnd:
-            logger.error("Failed to create Win32 hidden tray host window.")
-            self.is_running = False
+            if not self._hwnd:
+                logger.error(f"Failed to create Win32 hidden tray host window (err={ctypes.get_last_error()}).")
+                return
+
+            self._register_tray_icon(is_recreate=False)
+            user32.SetTimer(self._hwnd, TIMER_WATCHDOG_ID, WATCHDOG_INTERVAL_MS, None)
             self._ready_event.set()
-            return
 
-        self._register_tray_icon(is_recreate=False)
-        user32.SetTimer(self._hwnd, TIMER_WATCHDOG_ID, WATCHDOG_INTERVAL_MS, None)
-        self._ready_event.set()
+            msg = wintypes.MSG()
+            while not self._stop_event.is_set():
+                ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                if ret <= 0:
+                    break
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
 
-        msg = wintypes.MSG()
-        while not self._stop_event.is_set():
-            ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
-            if ret <= 0:
-                break
-            user32.TranslateMessage(ctypes.byref(msg))
-            user32.DispatchMessageW(ctypes.byref(msg))
-
-        try:
-            user32.KillTimer(self._hwnd, TIMER_WATCHDOG_ID)
+            try:
+                user32.KillTimer(self._hwnd, TIMER_WATCHDOG_ID)
+            except Exception:
+                pass
+            self._remove_tray_icon()
         except Exception:
-            pass
-        self._remove_tray_icon()
-        self.is_running = False
+            logger.exception("Win32 tray message loop encountered an unexpected error.")
+        finally:
+            self._ready_event.set()
+            self.is_running = False

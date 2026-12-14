@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.AppOpsManager
@@ -63,7 +65,8 @@ object DisciplineScoringRules {
         val eventType: String,
         val points: Int,
         val evidenceId: String = "",
-        val approvedWithRetainedProof: Boolean = false
+        val approvedWithRetainedProof: Boolean = false,
+        val isProvisional: Boolean = false
     )
 
     const val DEFAULT_WAKEUP_TIME = "07:00"
@@ -212,7 +215,8 @@ object DisciplineScoringRules {
             eventType == "REVERSAL" ||
             eventType == "ADMIN_SCORE_ADJUSTMENT" ||
             eventType == "MI_FITNESS_SLEEP_BONUS" ||
-            eventType == "POST_EXAM_CLASS_BONUS") && (approvedWithRetainedProof || eventType == "SCORE_CORRECTION" || eventType == "INITIAL_RESET" || eventType == "REVERSAL" || eventType == "ADMIN_SCORE_ADJUSTMENT" || eventType == "PC_SHUTDOWN_BONUS" || eventType == "MI_FITNESS_SLEEP_BONUS" || eventType == "POST_EXAM_CLASS_BONUS")
+            eventType == "POST_EXAM_CLASS_BONUS" ||
+            eventType == "HOURLY_WATER_INTAKE") && (approvedWithRetainedProof || eventType == "SCORE_CORRECTION" || eventType == "INITIAL_RESET" || eventType == "REVERSAL" || eventType == "ADMIN_SCORE_ADJUSTMENT" || eventType == "PC_SHUTDOWN_BONUS" || eventType == "MI_FITNESS_SLEEP_BONUS" || eventType == "POST_EXAM_CLASS_BONUS" || eventType == "HOURLY_WATER_INTAKE")
 
     /**
      * Section 4 & 6: Evaluates whether a recorded Windows shutdown timestamp qualifies
@@ -245,8 +249,8 @@ object DisciplineScoringRules {
         allowOverflow: Boolean = false
     ): Int {
         val eligiblePoints = entries.filter { entry ->
-            entry.points <= 0 || (
-                (entry.evidenceId.isNotBlank() || entry.eventType == "SCORE_CORRECTION" || entry.eventType == "INITIAL_RESET" || entry.eventType == "REVERSAL" || entry.eventType == "ADMIN_SCORE_ADJUSTMENT" || entry.eventType == "PC_SHUTDOWN_BONUS" || entry.eventType == "MI_FITNESS_SLEEP_BONUS" || entry.eventType == "POST_EXAM_CLASS_BONUS") &&
+            entry.points <= 0 || entry.isProvisional || (
+                (entry.evidenceId.isNotBlank() || entry.eventType == "SCORE_CORRECTION" || entry.eventType == "INITIAL_RESET" || entry.eventType == "REVERSAL" || entry.eventType == "ADMIN_SCORE_ADJUSTMENT" || entry.eventType == "PC_SHUTDOWN_BONUS" || entry.eventType == "MI_FITNESS_SLEEP_BONUS" || entry.eventType == "POST_EXAM_CLASS_BONUS" || entry.eventType == "HOURLY_WATER_INTAKE") &&
                     canAwardPositiveProofPoints(entry.eventType, entry.approvedWithRetainedProof)
                 )
         }.map { it.points }
@@ -811,9 +815,9 @@ object DisciplineScoringRules {
         val isAccessibilityEnabledInSettings = HardwareDeviceVerifier.isAccessibilityServiceEnabled(context, StrictAccessibilityService::class.java)
 
         return when {
-            isAccessibilityActive && hasOverlay -> "APPLIED"
+            isAccessibilityActive -> "APPLIED"
+            hasOverlay -> "APPLIED"
             isAccessibilityEnabledInSettings && !isAccessibilityActive -> "FAILED"
-            !hasOverlay -> "FAILED"
             !isAccessibilityEnabledInSettings -> "NOT_CONNECTED"
             else -> "UNKNOWN"
         }
@@ -918,15 +922,25 @@ object DisciplineScoringRules {
         val isEntertainmentApp = target.key in setOf("youtube", "instagram", "samsung_music", "spotify", "gaana", "jiosaavn")
         val youtubeReward = isEntertainmentApp && (isYouTubeRewardActive ?: YouTubeRewardManager.isYouTubeActive(context))
         val isEducationalVideoAllowed = target.key == "youtube" && EducationalVideoPlaybackTracker.activeVideoId != null && !EducationalVideoPlaybackTracker.isCompleted && EducationalVideoPlaybackTracker.remainingSeconds > 0
+        val marketplacePass = if (context != null && target.key in setOf("youtube", "instagram")) {
+            CoinsMarketplaceManager.evaluateLocalCachedAccess(context, target.key.uppercase())
+        } else false to ""
+        val approvedTempPerm = if (context != null && scoreManaged) {
+            GeminiAssistantEngine.isTemporaryPermissionActiveLocal(context, target.key)
+        } else false to ""
         val independentLock = youtubeReward && if (context != null) {
             (db ?: StrictRecordsLocalDb.getInstance(context)).rewardIndependentRestriction(target.key, hasRemoteLock && requestedLockOn)
         } else hasRemoteLock && requestedLockOn
-        val isRestricted = if (independentLock) true else if (isGymModePermitted || isTravelModePermitted || youtubeReward || isEducationalVideoAllowed) false else isExplicitlyLocked
+        val isRestricted = if (independentLock) true else if (isGymModePermitted || isTravelModePermitted || youtubeReward || isEducationalVideoAllowed || marketplacePass.first || approvedTempPerm.first) false else isExplicitlyLocked
         val action = if (isRestricted) "RESTRICTED" else "ALLOWED"
         val reason = if (independentLock) {
             "Independent app restriction remains enabled"
         } else if (isEducationalVideoAllowed) {
             "Educational video access active: ${EducationalVideoPlaybackTracker.remainingSeconds}s remaining"
+        } else if (marketplacePass.first) {
+            marketplacePass.second
+        } else if (approvedTempPerm.first) {
+            approvedTempPerm.second
         } else if (youtubeReward) {
             "Early Proof Entertainment Reward active; actual points: $score"
         } else if (isGymModePermitted) {
@@ -941,7 +955,7 @@ object DisciplineScoringRules {
             else if (scoreManaged) "Unlocked by earned score ($score/$targetThreshold)" else "Unlocked by PC Control Center or score threshold"
         }
 
-        val scoreEligibilityState = if (youtubeReward) "YOUTUBE_REWARD_ACTIVE" else if (isGymModePermitted) "GYM_MODE_UNLOCKED" else if (accessScore >= targetThreshold) "ELIGIBLE" else "BELOW_THRESHOLD"
+        val scoreEligibilityState = if (marketplacePass.first) "MARKETPLACE_PASS_ACTIVE" else if (approvedTempPerm.first) "TEMP_PERMISSION_APPROVED" else if (youtubeReward) "YOUTUBE_REWARD_ACTIVE" else if (isGymModePermitted) "GYM_MODE_UNLOCKED" else if (accessScore >= targetThreshold) "ELIGIBLE" else "BELOW_THRESHOLD"
         val restrictionConfigState = if (requestedLockOn) "ON" else "OFF"
 
         val enforcementResult = when {
@@ -1223,6 +1237,12 @@ object HardwareDeviceVerifier {
 class StrictRecordsLocalDb(private val appContext: Context) :
     SQLiteOpenHelper(appContext, "strictrecords_android.db", null, 9) {
 
+    init {
+        try {
+            setWriteAheadLoggingEnabled(true)
+        } catch (_: Exception) {}
+    }
+
     internal fun appContextForRewards(): Context = appContext.applicationContext
 
     companion object {
@@ -1244,6 +1264,13 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 sharedInstance ?: StrictRecordsLocalDb(context.applicationContext).also {
                     sharedInstance = it
                 }
+            }
+        }
+
+        internal fun resetForTesting() {
+            synchronized(this) {
+                runCatching { sharedInstance?.close() }
+                sharedInstance = null
             }
         }
     }
@@ -1539,6 +1566,14 @@ class StrictRecordsLocalDb(private val appContext: Context) :
     }
 
     private fun createIntelligenceTables(db: SQLiteDatabase) {
+        try {
+            if (!hasColumn(db, "score_events", "hidden_by_reset_gen")) {
+                db.execSQL("ALTER TABLE score_events ADD COLUMN hidden_by_reset_gen INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!hasColumn(db, "score_events", "ledger_state")) {
+                db.execSQL("ALTER TABLE score_events ADD COLUMN ledger_state TEXT NOT NULL DEFAULT 'CONFIRMED'")
+            }
+        } catch (_: Exception) {}
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS activity_journal (
@@ -1699,6 +1734,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             )
             """.trimIndent()
         )
+        SupabaseOutboxStore.ensureTables(db)
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -1711,7 +1747,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
         try {
-            ensureEmergencyTravelTablesCreated()
+            ensureEmergencyTravelTablesCreated(db)
         } catch (_: Exception) {}
         try {
             db.execSQL("CREATE TABLE IF NOT EXISTS scheduled_activities (activity_id TEXT PRIMARY KEY, account_id TEXT NOT NULL DEFAULT 'user_lok', type TEXT NOT NULL, date TEXT NOT NULL, title TEXT NOT NULL, scheduled_time TEXT NOT NULL, window_start TEXT NOT NULL, window_end TEXT NOT NULL, notification_time TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'SCHEDULED', submitted_at TEXT, points INTEGER NOT NULL DEFAULT 0, validation_rule TEXT NOT NULL DEFAULT 'STANDARD', details_json TEXT NOT NULL DEFAULT '{}', schedule_id TEXT NOT NULL DEFAULT '', schedule_version INTEGER NOT NULL DEFAULT 0, configured_points INTEGER NOT NULL DEFAULT 0, attendance_status TEXT NOT NULL DEFAULT '', validation_status TEXT NOT NULL DEFAULT '')")
@@ -1786,6 +1822,8 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             db.execSQL("CREATE TABLE IF NOT EXISTS daily_practice_test_schedules (schedule_id TEXT PRIMARY KEY, date TEXT NOT NULL UNIQUE, total_tests INTEGER NOT NULL DEFAULT 2, status TEXT NOT NULL DEFAULT 'SUBMITTED', submitted_at TEXT NOT NULL DEFAULT '', locked_at TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
             db.execSQL("CREATE TABLE IF NOT EXISTS daily_practice_test_executions (execution_id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, date TEXT NOT NULL, test_index INTEGER NOT NULL, category TEXT NOT NULL, title TEXT NOT NULL, start_time TEXT NOT NULL, duration_minutes INTEGER NOT NULL, end_time TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'SCHEDULED', started_at TEXT NOT NULL DEFAULT '', completed_at TEXT NOT NULL DEFAULT '', score REAL, max_score REAL, points_awarded INTEGER NOT NULL DEFAULT 0, rescheduled_to TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
             db.execSQL("CREATE TABLE IF NOT EXISTS early_sleep_video_rewards (reward_id TEXT PRIMARY KEY, wake_date TEXT NOT NULL UNIQUE, status TEXT NOT NULL, sleep_onset TEXT, wake_up TEXT, data_source TEXT, video_id TEXT, video_url TEXT, video_title TEXT, duration_seconds REAL DEFAULT 0, elapsed_seconds REAL DEFAULT 0, completed_at INTEGER DEFAULT 0, created_at INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS hydration_hourly_slots (slot_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, date TEXT NOT NULL, hour INTEGER NOT NULL, time_label TEXT NOT NULL, window_start TEXT NOT NULL, window_end TEXT NOT NULL, status TEXT NOT NULL, submission_id TEXT, points_awarded INTEGER DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS hydration_submissions (submission_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, slot_id TEXT NOT NULL, date TEXT NOT NULL, hour INTEGER NOT NULL, before_photo_path TEXT, before_photo_sha256 TEXT, before_captured_at TEXT, after_photo_path TEXT, after_photo_sha256 TEXT, after_captured_at TEXT, status TEXT NOT NULL, gemma_response_json TEXT, points_awarded INTEGER DEFAULT 0, points_transaction_id TEXT, upload_status TEXT DEFAULT 'COMPLETED', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
             try {
                 val eCols = mutableSetOf<String>()
                 db.rawQuery("PRAGMA table_info(exam_prebookings)", null).use { c ->
@@ -1829,6 +1867,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_score_events_date ON score_events (date)")
             } catch (_: Exception) {}
             createIntelligenceTables(db)
+            SupabaseOutboxStore.ensureTables(db)
         } catch (_: Exception) {}
     }
 
@@ -1930,16 +1969,35 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         // Safe non-destructive downgrade handler: prevents SQLiteException crash on version downgrade
     }
 
+    private val deductionLock = Any()
+
+    @Volatile
+    private var cachedTimezoneDate: String = ""
+    @Volatile
+    private var cachedTimezone: String = "Asia/Kolkata"
+
+    fun invalidateCachedTimezone() {
+        cachedTimezoneDate = ""
+        cachedTimezone = "Asia/Kolkata"
+    }
+
     private fun istFormatter(pattern: String): SimpleDateFormat = SimpleDateFormat(pattern, Locale.US).apply {
         timeZone = TimeZone.getTimeZone("Asia/Kolkata")
         isLenient = false
     }
 
-    fun scheduleTimezone(date: String = istFormatter("yyyy-MM-dd").format(Date(authoritativeNowMs()))): String = runCatching {
-        readableDatabase.rawQuery("SELECT timezone FROM routine_schedules WHERE schedule_date=? AND status='SCHEDULED' ORDER BY schedule_version DESC LIMIT 1", arrayOf(date)).use { c ->
-            if (c.moveToFirst()) c.getString(0).orEmpty().ifBlank { "Asia/Kolkata" } else "Asia/Kolkata"
-        }
-    }.getOrDefault("Asia/Kolkata")
+    fun scheduleTimezone(date: String = istFormatter("yyyy-MM-dd").format(Date(authoritativeNowMs()))): String {
+        val cached = cachedTimezone
+        if (date == cachedTimezoneDate && cached.isNotBlank()) return cached
+        val tz = runCatching {
+            readableDatabase.rawQuery("SELECT timezone FROM routine_schedules WHERE schedule_date=? AND status='SCHEDULED' ORDER BY schedule_version DESC LIMIT 1", arrayOf(date)).use { c ->
+                if (c.moveToFirst()) c.getString(0).orEmpty().ifBlank { "Asia/Kolkata" } else "Asia/Kolkata"
+            }
+        }.getOrDefault("Asia/Kolkata")
+        cachedTimezoneDate = date
+        cachedTimezone = tz
+        return tz
+    }
     fun nowDate(): String = ScheduleClock.display(authoritativeNowMs(), scheduleTimezone(), "yyyy-MM-dd")
     fun nowTime(): String = ScheduleClock.display(authoritativeNowMs(), scheduleTimezone(), "HH:mm")
     fun nowIso(): String = istFormatter("yyyy-MM-dd HH:mm:ss").format(Date(authoritativeNowMs()))
@@ -2023,7 +2081,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     device_id, description, points, rule_version, audit_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
                 """,
-                arrayOf(
+                arrayOf<Any>(
                     eventId,
                     date,
                     dev,
@@ -2103,7 +2161,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     device_id, description, points, rule_version, audit_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
                 """.trimIndent(),
-                arrayOf(
+                arrayOf<Any>(
                     eventId,
                     targetDate,
                     dev,
@@ -2132,6 +2190,124 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         return res
     }
 
+    fun getLocalLedgerGeneration(isDevMode: Boolean = false): Int {
+        val k = if (isDevMode) "local_ledger_generation_dev" else "local_ledger_generation_prod"
+        return (getConfigValue(k, "1").toIntOrNull() ?: 1).coerceAtLeast(1)
+    }
+
+    fun executeAtomicFullPointsReset(
+        targetGeneration: Int,
+        isDevMode: Boolean = false,
+        reason: String = "Administrator atomic points & history reset",
+        syncResetToCloud: Boolean = true
+    ): JSONObject {
+        val res = JSONObject()
+        val dev = if (isDevMode) 1 else 0
+        val gen = maxOf(getLocalLedgerGeneration(isDevMode) + 1, targetGeneration)
+        val genKey = if (isDevMode) "local_ledger_generation_dev" else "local_ledger_generation_prod"
+        try {
+            if (!hasColumn(writableDatabase, "score_events", "hidden_by_reset_gen")) {
+                writableDatabase.execSQL("ALTER TABLE score_events ADD COLUMN hidden_by_reset_gen INTEGER NOT NULL DEFAULT 0")
+            }
+            writableDatabase.beginTransaction()
+            try {
+                writableDatabase.execSQL(
+                    "UPDATE score_events SET hidden_by_reset_gen = ? WHERE is_dev_mode = ? AND COALESCE(hidden_by_reset_gen, 0) = 0",
+                    arrayOf<Any>(gen, dev)
+                )
+                val dailyStateUpdates = mutableListOf<String>()
+                if (hasColumn(writableDatabase, "daily_state", "bonus_claimed")) dailyStateUpdates.add("bonus_claimed = 0")
+                if (hasColumn(writableDatabase, "daily_state", "snooze_count")) dailyStateUpdates.add("snooze_count = 0")
+                if (hasColumn(writableDatabase, "daily_state", "focus_sessions_count")) dailyStateUpdates.add("focus_sessions_count = 0")
+                if (hasColumn(writableDatabase, "daily_state", "hourly_completed")) dailyStateUpdates.add("hourly_completed = 0")
+                if (dailyStateUpdates.isNotEmpty()) {
+                    writableDatabase.execSQL(
+                        "UPDATE daily_state SET ${dailyStateUpdates.joinToString(", ")} WHERE is_dev_mode = ?",
+                        arrayOf<Any>(dev)
+                    )
+                }
+                if (hasColumn(writableDatabase, "daily_summary_snapshots", "is_dev_mode")) {
+                    writableDatabase.execSQL(
+                        "DELETE FROM daily_summary_snapshots WHERE is_dev_mode = ?",
+                        arrayOf<Any>(dev)
+                    )
+                }
+                if (hasColumn(writableDatabase, "restriction_events", "is_dev_mode")) {
+                    writableDatabase.execSQL(
+                        "DELETE FROM restriction_events WHERE is_dev_mode = ?",
+                        arrayOf<Any>(dev)
+                    )
+                } else {
+                    runCatching { writableDatabase.execSQL("DELETE FROM restriction_events") }
+                }
+                if (hasColumn(writableDatabase, "deduction_proposals", "hidden_by_reset_gen")) {
+                    writableDatabase.execSQL(
+                        "UPDATE deduction_proposals SET hidden_by_reset_gen = ? WHERE COALESCE(hidden_by_reset_gen, 0) = 0",
+                        arrayOf<Any>(gen)
+                    )
+                } else {
+                    writableDatabase.execSQL("DELETE FROM restriction_events")
+                }
+                runCatching { writableDatabase.execSQL("DELETE FROM deduction_proposals") }
+                runCatching {
+                    if (hasColumn(writableDatabase, "structured_logs", "is_dev_mode")) {
+                        writableDatabase.execSQL("DELETE FROM structured_logs WHERE is_dev_mode = ?", arrayOf<Any>(dev))
+                    } else {
+                        writableDatabase.execSQL("DELETE FROM structured_logs")
+                    }
+                }
+                writableDatabase.setTransactionSuccessful()
+            } finally {
+                writableDatabase.endTransaction()
+            }
+            runCatching {
+                val evDb = UsageMonitoringStore(appContext).writableDatabase
+                evDb.execSQL("DELETE FROM minute_evidence")
+                evDb.execSQL("DELETE FROM checkpoint")
+            }
+            runCatching { AccessibilityGraceManager.resetAllDetectionHistory(appContext) }
+            setConfigValue("server_shared_score", "0", syncToCloud = false)
+            setConfigValue("server_verified_points", "0", syncToCloud = false)
+            setConfigValue("server_provisional_points", "0", syncToCloud = false)
+            setConfigValue("server_streak_days", "0", syncToCloud = false)
+            setConfigValue("server_shared_score_date", nowDate(), syncToCloud = false)
+            setConfigValue(genKey, gen.toString(), syncToCloud = false)
+            logStructured(
+                nowDate(), isDevMode, "ADMIN_POINTS_RESET_LOCAL_SYNC",
+                JSONObject().put("ledger_generation", gen).put("reason", reason).toString()
+            )
+            if (syncResetToCloud && !isDevMode) {
+                runCatching {
+                    FirebaseFirestoreSyncEngine.enqueuePointsReset(
+                        appContext,
+                        gen,
+                        reason,
+                        "se_reset_gen_${gen}"
+                    )
+                }
+            }
+            res.put("success", true)
+            res.put("ledger_generation", gen)
+            res.put("resulting_balance", 0)
+        } catch (e: Exception) {
+            res.put("success", false)
+            res.put("error", e.message ?: "Local reset sync error")
+        }
+        return res
+    }
+
+    fun applyServerLedgerGeneration(serverGeneration: Int, isDevMode: Boolean = false) {
+        val cur = getLocalLedgerGeneration(isDevMode)
+        if (serverGeneration > cur) {
+            executeAtomicFullPointsReset(
+                serverGeneration,
+                isDevMode,
+                "Synchronized with authoritative server reset v$serverGeneration",
+                syncResetToCloud = false
+            )
+        }
+    }
+
     fun getUnifiedTransactionHistory(
         targetDate: String? = null,
         categoryFilter: String? = null,
@@ -2148,10 +2324,16 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         var totalGained = 0
         var totalLost = 0
 
+        try {
+            if (!hasColumn(writableDatabase, "score_events", "hidden_by_reset_gen")) {
+                writableDatabase.execSQL("ALTER TABLE score_events ADD COLUMN hidden_by_reset_gen INTEGER NOT NULL DEFAULT 0")
+            }
+        } catch (_: Exception) {}
+
         val scoreQuery = if (targetDate.isNullOrBlank()) {
-            "SELECT * FROM score_events WHERE is_dev_mode = ? ORDER BY timestamp DESC LIMIT ?"
+            "SELECT * FROM score_events WHERE is_dev_mode = ? AND COALESCE(hidden_by_reset_gen, 0) = 0 ORDER BY timestamp DESC LIMIT ?"
         } else {
-            "SELECT * FROM score_events WHERE date = ? AND is_dev_mode = ? ORDER BY timestamp DESC LIMIT ?"
+            "SELECT * FROM score_events WHERE date = ? AND is_dev_mode = ? AND COALESCE(hidden_by_reset_gen, 0) = 0 ORDER BY timestamp DESC LIMIT ?"
         }
         val scoreArgs = if (targetDate.isNullOrBlank()) {
             arrayOf(dev.toString(), limit.toString())
@@ -2542,11 +2724,12 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             cal.set(Calendar.MINUTE, wakeParts.getOrNull(1)?.toIntOrNull() ?: 0)
             cal.set(Calendar.SECOND, 0)
             val wSchedMs = cal.timeInMillis
+            val endMin = getWakeUpWindowEndMinute(date)
             cal.set(Calendar.HOUR_OF_DAY, 7)
             cal.set(Calendar.MINUTE, 0)
             val wStartMs = cal.timeInMillis
-            cal.set(Calendar.HOUR_OF_DAY, 9)
-            cal.set(Calendar.MINUTE, 30)
+            cal.set(Calendar.HOUR_OF_DAY, endMin / 60)
+            cal.set(Calendar.MINUTE, endMin % 60)
             val wEndMs = cal.timeInMillis
             val wNotifMs = wStartMs - 1 * 60 * 1000L
 
@@ -2599,11 +2782,8 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 )
                 writableDatabase.insertWithOnConflict("scheduled_activities", null, cvWake, SQLiteDatabase.CONFLICT_IGNORE)
             }
-            // Apply the current cutoff to unsubmitted cached rows; retain submitted evidence.
-            writableDatabase.execSQL(
-                "UPDATE scheduled_activities SET window_end = ? WHERE date = ? AND type = 'WAKE_UP' AND status IN ('SCHEDULED','UPCOMING','NOTIFIED','OPEN')",
-                arrayOf(formatMsToIso(wEndMs), date)
-            )
+            // Apply the current college/holiday cutoff to unsubmitted cached rows; retain submitted evidence.
+            reconcileWakeUpWindowForCollegeDecision(date)
 
             // Restore a cached plan even when the PC is temporarily offline. Existing
             // server rows and submitted evidence win; approval remains authoritative.
@@ -2618,6 +2798,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             val currentIds = slots.map { it.id }.toSet()
 
             // Purge unsubmitted obsolete/conflicting hourly slots for this date that do not belong to the canonical schedule
+            val toPurgeHourly = mutableListOf<String>()
             readableDatabase.rawQuery(
                 "SELECT activity_id, status, submitted_at, details_json FROM scheduled_activities WHERE date = ? AND type = 'HOURLY'",
                 arrayOf(date)
@@ -2634,21 +2815,42 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     val isSubmitted = hasProof || hasReview || hasEval || !subAt.isNullOrBlank() || st in listOf("SUBMITTED", "VALIDATING", "VERIFIED", "APPROVED", "COMPLETED")
 
                     if (aId !in currentIds && !isSubmitted) {
-                        writableDatabase.execSQL("DELETE FROM scheduled_activities WHERE activity_id = ?", arrayOf(aId))
+                        toPurgeHourly.add(aId)
                     }
                 }
             }
-
-            for (slot in slots) {
-                val hourly = ContentValues().apply {
-                    put("activity_id", slot.id); put("account_id", "user_lok"); put("type", "HOURLY"); put("date", date)
-                    put("title", "Hourly Discipline Check (${slot.hourSlot})"); put("scheduled_time", iso(slot.targetMs))
-                    put("window_start", iso(slot.startMs)); put("window_end", iso(slot.endMs)); put("notification_time", iso(slot.reminderMs))
-                    put("status", "SCHEDULED"); put("points", 0); put("configured_points", 8); put("schedule_version", scheduleVersion)
-                    put("validation_rule", "HOURLY_DISCIPLINE_CHECKPOINT")
-                    put("details_json", JSONObject().put("hour_slot", slot.hourSlot).put("schedule_source", "ANDROID_CACHED_PLAN").toString())
+            if (toPurgeHourly.isNotEmpty()) {
+                val db = writableDatabase
+                val needTx = !db.inTransaction()
+                if (needTx) db.beginTransaction()
+                try {
+                    for (aId in toPurgeHourly) {
+                        db.execSQL("DELETE FROM scheduled_activities WHERE activity_id = ?", arrayOf(aId))
+                    }
+                    if (needTx) db.setTransactionSuccessful()
+                } finally {
+                    if (needTx) db.endTransaction()
                 }
-                writableDatabase.insertWithOnConflict("scheduled_activities", null, hourly, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+
+            val dbSlots = writableDatabase
+            val needSlotsTx = !dbSlots.inTransaction()
+            if (needSlotsTx) dbSlots.beginTransaction()
+            try {
+                for (slot in slots) {
+                    val hourly = ContentValues().apply {
+                        put("activity_id", slot.id); put("account_id", "user_lok"); put("type", "HOURLY"); put("date", date)
+                        put("title", "Hourly Discipline Check (${slot.hourSlot})"); put("scheduled_time", iso(slot.targetMs))
+                        put("window_start", iso(slot.startMs)); put("window_end", iso(slot.endMs)); put("notification_time", iso(slot.reminderMs))
+                        put("status", "SCHEDULED"); put("points", 0); put("configured_points", 8); put("schedule_version", scheduleVersion)
+                        put("validation_rule", "HOURLY_DISCIPLINE_CHECKPOINT")
+                        put("details_json", JSONObject().put("hour_slot", slot.hourSlot).put("schedule_source", "ANDROID_CACHED_PLAN").toString())
+                    }
+                    dbSlots.insertWithOnConflict("scheduled_activities", null, hourly, SQLiteDatabase.CONFLICT_IGNORE)
+                }
+                if (needSlotsTx) dbSlots.setTransactionSuccessful()
+            } finally {
+                if (needSlotsTx) dbSlots.endTransaction()
             }
             val bathCount = getMaxBathOccurrences(date)
             if (bathCount >= 2) {
@@ -2924,8 +3126,38 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         if (!fromServer) setConfigValue("college_plan_locally_edited_$date","true")
         setConfigValue("college_attendance_$date", clean)
         // Bath scheduling is independent! Do NOT automatically create or remove bath sessions merely because college answer changes.
+        reconcileWakeUpWindowForCollegeDecision(date)
         reconcileHourlyBathConflicts(date)
         if (!fromServer) GymPolicyClient.queueCollegeChoice(this,date,clean)
+    }
+
+    fun reconcileWakeUpWindowForCollegeDecision(date: String = nowDate()) {
+        runCatching {
+            val tz = scheduleTimezone(date)
+            val endMin = getWakeUpWindowEndMinute(date)
+            val cal = Calendar.getInstance(TimeZone.getTimeZone(tz))
+            val parsed = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = cal.timeZone; isLenient = false }.parse(date) ?: return
+            cal.time = parsed
+            cal.set(Calendar.HOUR_OF_DAY, endMin / 60)
+            cal.set(Calendar.MINUTE, endMin % 60)
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
+            val newEndMs = cal.timeInMillis
+            val newEndIso = formatMsToIso(newEndMs)
+            val warnIso = formatMsToIso(newEndMs - 60_000L)
+            val durMins = (endMin - WindowStateRules.WAKEUP_START_MINUTES).coerceAtLeast(1)
+            val nowMs = authoritativeNowMs()
+            writableDatabase.execSQL(
+                "UPDATE scheduled_activities SET window_end = ?, closing_warning_time = ?, window_duration_minutes = ? WHERE date = ? AND type = 'WAKE_UP' AND submitted_at IS NULL AND status IN ('SCHEDULED','UPCOMING','NOTIFIED','OPEN')",
+                arrayOf(newEndIso, warnIso, durMins, date)
+            )
+            if (nowMs < newEndMs) {
+                writableDatabase.execSQL(
+                    "UPDATE scheduled_activities SET window_end = ?, closing_warning_time = ?, window_duration_minutes = ?, status = 'OPEN', attendance_status = 'OPEN' WHERE date = ? AND type = 'WAKE_UP' AND submitted_at IS NULL AND status = 'MISSED'",
+                    arrayOf(newEndIso, warnIso, durMins, date)
+                )
+            }
+        }
     }
 
     fun getMaxBathOccurrences(date: String = nowDate()): Int {
@@ -3139,6 +3371,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         val peEndMs = if (peEnd != null) sdf.parse("$date $peEnd")?.time ?: 0L else 0L
         val hasPostExam = peStartMs > 0L && peEndMs > peStartMs
 
+        val postExamUpdates = mutableListOf<Pair<String, ContentValues>>()
         readableDatabase.rawQuery(
             "SELECT activity_id, status, scheduled_time, window_start, window_end, details_json FROM scheduled_activities WHERE date = ? AND type = 'HOURLY'",
             arrayOf(date)
@@ -3182,12 +3415,12 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                             details.put("excused_reason", "Post-exam class time is optional; no points deducted.")
                             put("details_json", details.toString())
                         }
-                        writableDatabase.update("scheduled_activities", cv, "activity_id = ?", arrayOf(actId))
+                        postExamUpdates.add(Pair(actId, cv))
                     } else {
                         val cv = ContentValues().apply {
                             put("details_json", details.toString())
                         }
-                        writableDatabase.update("scheduled_activities", cv, "activity_id = ?", arrayOf(actId))
+                        postExamUpdates.add(Pair(actId, cv))
                     }
                 } else if (details.optBoolean("is_post_exam_class_time", false) && !hasPostExam) {
                     details.remove("is_post_exam_class_time")
@@ -3197,8 +3430,21 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     val cv = ContentValues().apply {
                         put("details_json", details.toString())
                     }
-                    writableDatabase.update("scheduled_activities", cv, "activity_id = ?", arrayOf(actId))
+                    postExamUpdates.add(Pair(actId, cv))
                 }
+            }
+        }
+        if (postExamUpdates.isNotEmpty()) {
+            val db = writableDatabase
+            val needTx = !db.inTransaction()
+            if (needTx) db.beginTransaction()
+            try {
+                for ((actId, cv) in postExamUpdates) {
+                    db.update("scheduled_activities", cv, "activity_id = ?", arrayOf(actId))
+                }
+                if (needTx) db.setTransactionSuccessful()
+            } finally {
+                if (needTx) db.endTransaction()
             }
         }
     }
@@ -3533,6 +3779,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         store.beginTransaction()
         try {
             val reservations = mutableListOf<BathScheduleRecord>()
+            val bathNormUpdates = mutableListOf<Pair<String, ContentValues>>()
             store.rawQuery(
                 "SELECT activity_id, scheduled_time, details_json, window_start, window_end, notification_time, status, submitted_at, points FROM scheduled_activities WHERE date = ? AND (type = 'BATH' OR activity_id LIKE '%BATH%') AND status NOT IN ('CANCELLED', 'SKIPPED') ORDER BY scheduled_time, activity_id",
                 arrayOf(date)
@@ -3547,10 +3794,13 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                         val normalized = saved.assignmentDetails(details)
                         if (normalized.toString() != details.toString()) {
                             val cv = ContentValues().apply { put("details_json", normalized.toString()) }
-                            store.update("scheduled_activities",cv,"activity_id = ?",arrayOf(saved.activityId))
+                            bathNormUpdates.add(Pair(saved.activityId, cv))
                         }
                     }
                 }
+            }
+            for ((savedId, cv) in bathNormUpdates) {
+                store.update("scheduled_activities", cv, "activity_id = ?", arrayOf(savedId))
             }
             // A source event can exist even if a mutable activity row was later corrupted.
             val scoredIds = mutableSetOf<String>()
@@ -3560,6 +3810,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                         ?.takeIf { it.isNotBlank() }?.let { scoredIds.add(it) }
                 }
             }
+            val hourlyBathUpdates = mutableListOf<Pair<String, ContentValues>>()
             store.rawQuery(
                 "SELECT activity_id, status, window_start, window_end, details_json, scheduled_time, submitted_at, points FROM scheduled_activities WHERE date = ? AND type = 'HOURLY'",
                 arrayOf(date)
@@ -3602,7 +3853,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                         val cv = ContentValues().apply {
                             put("status","EXCUSED"); put("attendance_status","EXCUSED_BY_BATH"); put("points",0); put("details_json",details.toString())
                         }
-                        store.update("scheduled_activities",cv,"activity_id = ?",arrayOf(actId))
+                        hourlyBathUpdates.add(Pair(actId, cv))
                     } else if (wasSuppressedByBath && nowMs < hEndMs) {
                         val priorReason=details.optString("bath_previous_suppression_reason")
                         val otherExcuse=listOf("suppressed_by_gym","suppressed_by_travel","suppressed_by_movie","suppressed_by_official_event","suppressed_by_exam")
@@ -3622,9 +3873,12 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                             put("configured_points",8)
                             put("details_json",details.toString())
                         }
-                        store.update("scheduled_activities",cv,"activity_id = ?",arrayOf(actId))
+                        hourlyBathUpdates.add(Pair(actId, cv))
                     }
                 }
+            }
+            for ((actId, cv) in hourlyBathUpdates) {
+                store.update("scheduled_activities", cv, "activity_id = ?", arrayOf(actId))
             }
             store.setTransactionSuccessful()
         } finally { store.endTransaction() }
@@ -3684,6 +3938,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
 
             // If no gym occurrence or planned time is invalid, restore any hourly slots suppressed by gym.
             if (!hasGymOccurrence || gymPlannedMs <= 0L) {
+                val toRestoreNoGym = mutableListOf<Pair<String, ContentValues>>()
                 readableDatabase.rawQuery(
                     "SELECT activity_id, status, window_start, window_end, details_json FROM scheduled_activities WHERE date = ? AND type = 'HOURLY'",
                     arrayOf(date)
@@ -3711,8 +3966,21 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                                 put("status", restoredStatus)
                                 put("details_json", details.toString())
                             }
-                            writableDatabase.update("scheduled_activities", cv, "activity_id = ?", arrayOf(actId))
+                            toRestoreNoGym.add(Pair(actId, cv))
                         }
+                    }
+                }
+                if (toRestoreNoGym.isNotEmpty()) {
+                    val db = writableDatabase
+                    val needTx = !db.inTransaction()
+                    if (needTx) db.beginTransaction()
+                    try {
+                        for ((actId, cv) in toRestoreNoGym) {
+                            db.update("scheduled_activities", cv, "activity_id = ?", arrayOf(actId))
+                        }
+                        if (needTx) db.setTransactionSuccessful()
+                    } finally {
+                        if (needTx) db.endTransaction()
                     }
                 }
                 return
@@ -3747,6 +4015,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 // Rule 1 & Rule 4: Booking/planning alone, pending proof, expired proof, or rejected proof
                 // NEVER excuses hourly attendance. If any hourly slots were previously marked EXCUSED
                 // by gym hold/excusal, revert them to their natural status.
+                val toRestoreGymSkipped = mutableListOf<Pair<String, ContentValues>>()
                 readableDatabase.rawQuery(
                     "SELECT activity_id, status, window_start, window_end, details_json FROM scheduled_activities WHERE date = ? AND type = 'HOURLY'",
                     arrayOf(date)
@@ -3781,8 +4050,21 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                                 put("status", restoredStatus)
                                 put("details_json", details.toString())
                             }
-                            writableDatabase.update("scheduled_activities", cv, "activity_id = ?", arrayOf(actId))
+                            toRestoreGymSkipped.add(Pair(actId, cv))
                         }
+                    }
+                }
+                if (toRestoreGymSkipped.isNotEmpty()) {
+                    val db = writableDatabase
+                    val needTx = !db.inTransaction()
+                    if (needTx) db.beginTransaction()
+                    try {
+                        for ((actId, cv) in toRestoreGymSkipped) {
+                            db.update("scheduled_activities", cv, "activity_id = ?", arrayOf(actId))
+                        }
+                        if (needTx) db.setTransactionSuccessful()
+                    } finally {
+                        if (needTx) db.endTransaction()
                     }
                 }
                 return
@@ -4394,7 +4676,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
 
             writableDatabase.execSQL(
                 "UPDATE exam_prebookings SET status = 'EXAM_COMPLETED_EARLY', actual_end_time = ?, actual_end_iso = ?, actual_end_ms = ?, early_exit_confirmed = 1, early_exit_confirmed_at = ?, monitoring_state = 'EXAM_ENDED_EARLY', version = version + 1, updated_at = ? WHERE booking_id = ?",
-                arrayOf(actualEndTime, actualEndIso, actualEndMs, nowStr, nowStr, bookingId)
+                arrayOf<Any>(actualEndTime, actualEndIso, actualEndMs, nowStr, nowStr, bookingId)
             )
 
             if (date.isNotBlank()) {
@@ -5190,7 +5472,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 if (actId.isNotBlank()) {
                     writableDatabase.execSQL(
                         "UPDATE scheduled_activities SET status = 'VERIFIED', points = ?, attendance_status = 'PRESENT', validation_status = 'VERIFIED' WHERE activity_id = ?",
-                        arrayOf(targetPoints, actId)
+                        arrayOf<Any>(targetPoints, actId)
                     )
                 }
 
@@ -5490,7 +5772,12 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         durationHours: Int = 3,
         description: String,
         advanceProofBytes: ByteArray? = null,
-        advanceProofName: String? = null
+        advanceProofName: String? = null,
+        destinationPlaceId: String = "",
+        destinationName: String = "",
+        originPlaceId: String = "",
+        originName: String = "",
+        locationContext: JSONObject? = null
     ): JSONObject {
         val tz = TimeZone.getTimeZone(scheduleTimezone())
         val nowMs = authoritativeNowMs()
@@ -5572,6 +5859,11 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             put("booking_deadline_ms", eval.bookingDeadlineMs)
             put("description", cleanDesc)
             put("booking_status", "CONFIRMED")
+            if (destinationPlaceId.isNotBlank()) put("destination_place_id", destinationPlaceId)
+            if (destinationName.isNotBlank()) put("destination_name", destinationName)
+            if (originPlaceId.isNotBlank()) put("origin_place_id", originPlaceId)
+            if (originName.isNotBlank()) put("origin_name", originName)
+            if (locationContext != null) put("location_context", locationContext)
             if (advanceProofName != null) put("advance_proof_name", advanceProofName)
         }
 
@@ -5580,7 +5872,8 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             put("account_id", "user_lok")
             put("type", "TRAVEL")
             put("date", travelDate)
-            put("title", "Travel & Transit ($cleanDesc)")
+            val destLabel = destinationName.ifBlank { cleanDesc }
+            put("title", "Travel → $destLabel")
             put("scheduled_time", formatMsToIso(eval.departureMs))
             put("window_start", formatMsToIso(proofStartMs))
             put("window_end", formatMsToIso(proofEndMs))
@@ -5609,6 +5902,11 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             put("booking_status", "CONFIRMED")
             put("schedule_id", schedId)
             put("schedule_version", schedVer)
+            if (destinationPlaceId.isNotBlank()) put("destination_place_id", destinationPlaceId)
+            if (destinationName.isNotBlank()) put("destination_name", destinationName)
+            if (originPlaceId.isNotBlank()) put("origin_place_id", originPlaceId)
+            if (originName.isNotBlank()) put("origin_name", originName)
+            if (locationContext != null) put("location_context", locationContext)
         }, appContext, idempotencyKey = "evt_travel_prebook_$actId")
 
         val displayFmt = SimpleDateFormat("h:mm a", Locale.US).apply { this.timeZone = tz }
@@ -5870,27 +6168,12 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             return JSONObject().put("success", false).put("error", "Ticket image exceeds the 25 MB limit.")
         }
 
-        // 1. Inspect image locally for a QR-code pattern before OCR, validation, scheduling, or persistence
+        // 1. Inspect image locally for a QR-code pattern for optional decoding & metadata
+        // CRITICAL: Missing, unreadable, or detected QR codes must NEVER reject a ticket!
+        // Full visual analysis via Gemma / OCR runs regardless of QR presence/absence.
         val qrResult = MovieQrPresenceDetector.detectQrPresence(ticketBytes)
-        if (qrResult.status == MovieQrPresenceDetector.QrPresenceStatus.DETECTED) {
-            return JSONObject().apply {
-                put("success", false)
-                put("qr_detected", true)
-                put("qr_rejected", true)
-                put("status", MovieBookingRules.STATE_BOOKING_REJECTED)
-                put("error", MovieQrPresenceDetector.REJECTION_MESSAGE)
-                put("message", MovieQrPresenceDetector.REJECTION_MESSAGE)
-            }
-        }
-        if (qrResult.status == MovieQrPresenceDetector.QrPresenceStatus.UNCERTAIN) {
-            return JSONObject().apply {
-                put("success", false)
-                put("qr_uncertain", true)
-                put("status", MovieBookingRules.STATE_NEEDS_REVIEW)
-                put("error", MovieQrPresenceDetector.UNCERTAIN_MESSAGE)
-                put("message", MovieQrPresenceDetector.UNCERTAIN_MESSAGE)
-            }
-        }
+        val qrDetected = (qrResult.status == MovieQrPresenceDetector.QrPresenceStatus.DETECTED)
+        val qrUncertain = (qrResult.status == MovieQrPresenceDetector.QrPresenceStatus.UNCERTAIN)
 
         val fileSha = DisciplineScoringRules.computeSha256Hex(ticketBytes)
         if (!isDemo) {
@@ -5918,10 +6201,14 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 val bmp = BitmapFactory.decodeByteArray(ticketBytes, 0, ticketBytes.size)
                 if (bmp != null) {
                     val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS)
-                    val img = com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0)
-                    val task = recognizer.process(img)
-                    val visionText = com.google.android.gms.tasks.Tasks.await(task, 8000L, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    rawOcrText = visionText.text
+                    try {
+                        val img = com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0)
+                        val task = recognizer.process(img)
+                        val visionText = com.google.android.gms.tasks.Tasks.await(task, 8000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        rawOcrText = visionText.text
+                    } finally {
+                        runCatching { recognizer.close() }
+                    }
                     bmp.recycle()
                     if (!isDemo) {
                         val cvCache = ContentValues().apply {
@@ -5987,9 +6274,9 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         val resultJson = JSONObject().apply {
             put("success", isValidForConfirmation)
             put("is_demo", isDemo)
-            put("qr_detected", false)
+            put("qr_detected", qrDetected)
             put("qr_rejected", false)
-            put("qr_uncertain", false)
+            put("qr_uncertain", qrUncertain)
             put("movie_booking_id", bookingId)
             put("activity_id", actId)
             put("status", if (hasConflict) MovieBookingRules.STATE_BOOKING_REJECTED else ticketInfo.validationStatus)
@@ -6209,6 +6496,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         if (count == 0) {
             ensureDailyActivities(date)
         }
+        PrebookingProjection.reconcile(appContext)
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
             reconcileHourlyBathConflicts(date)
         } else {
@@ -6452,11 +6740,108 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         return list
     }
 
-    fun isWakeUpWindowOpen(nowMs: Long = authoritativeNowMs()): Boolean {
+    /**
+     * Reflects a backend-committed Travel Slot update inside local SQLite so dashboard/schedule UIs
+     * immediately show the excused Travel hour without waiting for the next full server sync.
+     * Never call this unless backend execution returned ACTIVATED/APPROVED.
+     */
+    fun markHourlyActivityAsTravelLocally(
+        date: String,
+        hour: Int,
+        reason: String,
+        auditId: String,
+        activityId: String = ""
+    ): Boolean {
+        return runCatching {
+            val hourPrefix = String.format(Locale.US, "%sT%02d:", date, hour.coerceIn(0, 23))
+            val nextHr = (hour.coerceIn(0, 23) + 1) % 24
+            val titleNeedle = String.format(Locale.US, "%02d:00-%02d:00", hour.coerceIn(0, 23), nextHr)
+            val dashNeedle = String.format(Locale.US, "%02d:00–%02d:00", hour.coerceIn(0, 23), nextHr)
+            val curActs = getDailyActivities(date)
+            val match = curActs.firstOrNull {
+                (activityId.isNotBlank() && it.activityId == activityId) ||
+                    (it.type == "HOURLY" && (
+                        it.title.contains(titleNeedle) ||
+                            it.title.contains(dashNeedle) ||
+                            it.windowStart.startsWith(hourPrefix) ||
+                            (it.scheduledTime.startsWith(hourPrefix) && !Regex("\\b\\d{2}:00-\\d{2}:00\\b").containsMatchIn(it.title))
+                        ))
+            }
+            if (match != null) {
+                if (match.status in listOf("MISSED", "CLOSED", "VERIFIED", "COMPLETED", "REJECTED", "REJECTED_LATE")) {
+                    return false
+                }
+                val details = runCatching { JSONObject(match.detailsJson) }.getOrDefault(JSONObject())
+                details.put("travel_slot", true)
+                details.put("excused_reason", reason)
+                details.put("audit_id", auditId)
+                details.put("previous_status", match.status)
+                writableDatabase.execSQL(
+                    """
+                    UPDATE scheduled_activities
+                    SET status = 'EXCUSED',
+                        attendance_status = 'EXCUSED',
+                        title = 'Travel (Excused)',
+                        points = 0,
+                        validation_status = 'NOT_REQUIRED',
+                        proof_requirements = 'NONE',
+                        details_json = ?,
+                        schedule_version = schedule_version + 1
+                    WHERE activity_id = ?
+                    """.trimIndent(),
+                    arrayOf(details.toString(), match.activityId)
+                )
+                true
+            } else {
+                val targetId = activityId.ifBlank { String.format(Locale.US, "hourly_%s_user_lok_%02d", date, hour.coerceIn(0, 23)) }
+                val startIso = String.format(Locale.US, "%sT%02d:00:00+05:30", date, hour.coerceIn(0, 23))
+                val nextHour = (hour.coerceIn(0, 23) + 1) % 24
+                val endIso = String.format(Locale.US, "%sT%02d:00:00+05:30", date, nextHour)
+                val details = JSONObject().apply {
+                    put("travel_slot", true)
+                    put("excused_reason", reason)
+                    put("audit_id", auditId)
+                }
+                writableDatabase.execSQL(
+                    """
+                    INSERT OR REPLACE INTO scheduled_activities (
+                        activity_id, account_id, type, date, title, scheduled_time,
+                        window_start, window_end, notification_time, status, submitted_at,
+                        points, validation_rule, details_json, schedule_id, schedule_version,
+                        configured_points, attendance_status, validation_status, proof_requirements
+                    ) VALUES (?, 'user_lok', 'HOURLY', ?, 'Travel (Excused)', ?, ?, ?, ?, 'EXCUSED', NULL,
+                              0, 'STANDARD', ?, '', 1, 0, 'EXCUSED', 'NOT_REQUIRED', 'NONE')
+                    """.trimIndent(),
+                    arrayOf(targetId, date, startIso, startIso, endIso, startIso, details.toString())
+                )
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    fun isCollegeDayForWakeUp(date: String = nowDate()): Boolean {
+        val att = getCollegeAttendance(date)
+        if (att.equals("YES", ignoreCase = true)) return true
+        if (att.equals("NO", ignoreCase = true)) return false
+        val examPlan = getDailyCollegeExamPlan(date)
+        if (examPlan != null && examPlan.optString("attends_college").equals("YES", ignoreCase = true)) return true
+        return false
+    }
+
+    fun getWakeUpWindowEndMinute(date: String = nowDate()): Int =
+        WindowStateRules.wakeUpEndMinuteOfDay(isCollegeDayForWakeUp(date))
+
+    fun getWakeUpWindowEndLabel12h(date: String = nowDate()): String =
+        WindowStateRules.wakeUpEndLabel12h(isCollegeDayForWakeUp(date))
+
+    fun getWakeUpWindowRange12h(date: String = nowDate()): String =
+        WindowStateRules.wakeUpWindowLabel12h(isCollegeDayForWakeUp(date))
+
+    fun isWakeUpWindowOpen(nowMs: Long = authoritativeNowMs(), date: String = nowDate()): Boolean {
         val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata"))
         cal.timeInMillis = nowMs
         val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        return WindowStateRules.wakeUpWindowOpen(minuteOfDay)
+        return WindowStateRules.wakeUpWindowOpen(minuteOfDay, isCollegeDayForWakeUp(date))
     }
 
     fun evaluateSubmissionTiming(
@@ -6530,7 +6915,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         if (!DisciplineScoringRules.isSubmissionWithinWindow(submissionTimeMs, windowStartMs, windowEndMs)) {
             val late = submissionTimeMs >= windowEndMs
             val msg = if (activityType == "WAKE_UP") {
-                if (late) "Wake-up submission window closed at 09:30 AM" else "Wake-up submission window opens at 07:00 AM"
+                if (late) "Wake-up submission window closed at ${getWakeUpWindowEndLabel12h(occurrenceDate)}" else "Wake-up submission window opens at 07:00 AM"
             } else if (activityType == "GYM") {
                 val startStr = ScheduleClock.display(windowStartMs, scheduleTimezone(), "h:mm a")
                 val endStr = ScheduleClock.display(windowEndMs, scheduleTimezone(), "h:mm a")
@@ -7003,6 +7388,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         }
         return JSONObject().apply {
             put("date", date)
+            put("attends_college", isCollegeDayForWakeUp(date))
             put("attempt_id", attemptId)
             put("step1_camera", sameAttemptCamera)
             put("camera_path", retainedPhoto.path)
@@ -7061,7 +7447,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         setWakeConfig("wakeup_playback_attempt", date, isDevMode, attemptId)
         setWakeConfig("wakeup_playback_state", date, isDevMode, "PLAYING")
         setWakeConfig("wakeup_route_loss_reason", date, isDevMode, "")
-        writableDatabase.execSQL("UPDATE daily_state SET wakeup_bt=1, wakeup_bt_device=? WHERE date=? AND is_dev_mode=?", arrayOf(deviceName, date, dev))
+        writableDatabase.execSQL("UPDATE daily_state SET wakeup_bt=1, wakeup_bt_device=? WHERE date=? AND is_dev_mode=?", arrayOf<Any>(deviceName, date, dev))
         android.util.Log.i("StrictWakeAudio", "route_verified source=MEDIA_PLAYER_ROUTED_DEVICE attempt=$attemptId isDevMode=$isDevMode device=$deviceName type=$routeTypeName")
     }
 
@@ -7073,7 +7459,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         val dev = if (isDevMode) 1 else 0
         writableDatabase.execSQL(
             "UPDATE daily_state SET wakeup_bt=0 WHERE date=? AND is_dev_mode=?",
-            arrayOf(date, dev)
+            arrayOf<Any>(date, dev)
         )
         android.util.Log.w("StrictWakeAudio", "route_invalidated reason=$reason attempt=${getWakeUpAttemptId(date, isDevMode)} isDevMode=$isDevMode")
     }
@@ -7087,13 +7473,19 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         audit: JSONObject
     ) {
         val evidenceId = audit.optString("evidence_id").takeIf { it.isNotBlank() }
+        val requestedLedgerState = audit.optString("ledger_state", "").uppercase(Locale.US)
+        val isProvisionalClaim = requestedLedgerState == "PROVISIONAL"
         if (points > 0) {
-            val approved = evidenceId != null && hasApprovedRetainedProof(evidenceId)
-            if (!DisciplineScoringRules.canAwardPositiveProofPoints(eventType, approved)) return
-            val wakeUpProof = readableDatabase.rawQuery("SELECT task_code FROM proof_reviews WHERE evidence_id=?", arrayOf(evidenceId)).use {
-                it.moveToFirst() && it.getString(0).uppercase(Locale.US) in listOf("WAKE_UP", "WAKEUP")
+            val approved = (evidenceId != null && hasApprovedRetainedProof(evidenceId)) || eventType == "HOURLY_WATER_INTAKE"
+            if (!isProvisionalClaim && !DisciplineScoringRules.canAwardPositiveProofPoints(eventType, approved)) return
+            val wakeUpProof = if (evidenceId != null) {
+                readableDatabase.rawQuery("SELECT task_code FROM proof_reviews WHERE evidence_id=?", arrayOf(evidenceId)).use {
+                    it.moveToFirst() && it.getString(0).uppercase(Locale.US) in listOf("WAKE_UP", "WAKEUP")
+                }
+            } else {
+                false
             }
-            if (wakeUpProof && (isDevMode || !getWakeUpFlowStatus(date).optBoolean("attendance_accepted"))) return
+            if (!isProvisionalClaim && wakeUpProof && (isDevMode || !getWakeUpFlowStatus(date).optBoolean("attendance_accepted"))) return
         }
 
         if (points < 0) {
@@ -7135,6 +7527,12 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         audit.put("Timestamp", nowIso())
         audit.put("Therefore", "${if (points >= 0) "+" else ""}$points points")
 
+        val resolvedLedgerState = if (requestedLedgerState in listOf("PROVISIONAL", "CONFIRMED", "REJECTED", "REVOKED")) {
+            requestedLedgerState
+        } else {
+            "CONFIRMED"
+        }
+        audit.put("ledger_state", resolvedLedgerState)
         val cv = ContentValues().apply {
             put("event_id", eventId)
             put("date", date)
@@ -7143,9 +7541,15 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             put("event_type", eventType)
             put("description", description)
             put("points", points)
+            put("ledger_state", resolvedLedgerState)
             put("audit_json", audit.toString())
         }
-        val inserted = writableDatabase.insertWithOnConflict("score_events", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        val inserted = ProofAwardLedger.insertOnce(writableDatabase, cv)
+        if (eventType == "PROOF_APPROVED" && points > 0) {
+            ProofAwardLedger.existing(writableDatabase, date, isDevMode, audit)?.let {
+                ProofAwardLedger.restoreActivity(writableDatabase, it)
+            }
+        }
         if (inserted == -1L) return
         if (!isDevMode) StrictWidgetUpdates.request(appContext,"points")
         enqueueSync(
@@ -7161,9 +7565,69 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 put("audit", audit)
             }
         )
+        if (!isDevMode) {
+            runCatching {
+                val txPayload = JSONObject().apply {
+                    put("event_id", eventId)
+                    put("tx_date", date)
+                    put("date", date)
+                    put("created_at", cv.getAsString("timestamp"))
+                    put("event_type", eventType)
+                    put("description", description)
+                    put("points", points)
+                    put("ledger_generation", getLocalLedgerGeneration(false))
+                    put("audit", audit)
+                    put("audit_json", audit.toString())
+                    put("device_id", getDeviceId())
+                    put("user_id", getDeviceRegistration()?.optString("account_id")?.ifBlank { "user_lok" } ?: "user_lok")
+                }
+                FirebaseFirestoreSyncEngine.enqueuePointsTransaction(appContext, eventId, txPayload)
+                FirebaseFirestoreSyncEngine.enqueueProfileSummary(appContext)
+            }
+        }
         runCatching {
             BackgroundMusicRestrictionManager.onRestrictionStateChanged(appContext, "score_event_$eventType")
         }
+    }
+
+    /** Append-only repair of confirmed duplicate proof credits; no original ledger row is changed. */
+    fun reconcileDuplicateProofAwards(date: String, isDevMode: Boolean = false): Int {
+        val store = writableDatabase
+        var corrected = 0
+        store.beginTransaction()
+        try {
+            val firstByActivity = mutableMapOf<String, ProofAwardLedger.Credit>()
+            for (credit in ProofAwardLedger.credits(store, date, isDevMode)) {
+                if (credit.eventType != "PROOF_APPROVED") continue // Never reverse an ineligible legacy event.
+                val activity = credit.identity.activityId
+                if (activity.isBlank()) continue // Never guess from descriptions or reviewer names.
+                val first = firstByActivity[activity]
+                if (first == null) {
+                    firstByActivity[activity] = credit
+                    continue
+                }
+                if (!hasApprovedRetainedProof(first.identity.evidenceId) ||
+                    !hasApprovedRetainedProof(credit.identity.evidenceId)) continue
+                val reversalId = ProofAwardLedger.reversalId(credit.eventId)
+                if (!hasScoreEvent(reversalId)) {
+                    addScoreEvent(date, isDevMode, "REVERSAL",
+                        "Duplicate activity reward corrected: extra +${credit.points} reversed; original +${first.points} retained.",
+                        -credit.points, JSONObject().apply {
+                            put("transaction_id", reversalId)
+                            put("activity_id", activity)
+                            put("reverses_event_id", credit.eventId)
+                            put("retained_event_id", first.eventId)
+                            put("is_compensating_reconciliation", true)
+                            put("action", "DUPLICATE_PROOF_REWARD_REVERSAL")
+                            put("reason", "Local evaluation and synchronized review credited the same activity twice")
+                        })
+                    if (hasScoreEvent(reversalId)) corrected++
+                }
+                ProofAwardLedger.restoreActivity(store, first)
+            }
+            store.setTransactionSuccessful()
+        } finally { store.endTransaction() }
+        return corrected
     }
 
     fun hasScoreEvent(eventId: String): Boolean {
@@ -7328,7 +7792,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         val live = livenessMetadata ?: return reject("CAMERA_METADATA_MISSING: observation result was not supplied")
         val validation = WakeUpCameraPolicy.validateMetadata(live)
         if (!validation.passed) return reject("CAMERA_POLICY_FAILED: ${validation.reasons.joinToString("; ")}")
-        if (!isDevMode && (!isWakeUpWindowOpen() || date != currentScheduleDate())) return reject("WAKEUP_WINDOW_CLOSED: completion must be before 09:30 AM")
+        if (!isDevMode && (!isWakeUpWindowOpen(date = date) || date != currentScheduleDate())) return reject("WAKEUP_WINDOW_CLOSED: completion must be before ${getWakeUpWindowEndLabel12h(date)}")
         live.put("attempt_id", getWakeUpAttemptId(date, isDevMode))
         live.put("photo_sha256", DisciplineScoringRules.computeSha256Hex(imageBytes))
         java.io.FileOutputStream(photoFile).use { fos ->
@@ -7476,7 +7940,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             (playback.optDouble("track_duration_sec") * 1000).toLong(), (playback.optDouble("completed_duration_sec") * 1000).toLong(),
             playback.optLong("route_verified_duration_ms"), playback.optInt("seek_attempts", -1),
             playback.optString("track_sha256") == getConfiguredWakeUpTrackHash(),
-            isDevMode || (isWakeUpWindowOpen() && date == currentScheduleDate()), isDevMode,
+            isDevMode || (isWakeUpWindowOpen(date = date) && date == currentScheduleDate()), isDevMode,
             earbudsOptional = true, audioOptional = true
         )
         if (isDevMode) {
@@ -7650,6 +8114,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         val playback = runCatching { JSONObject(getWakeConfig("wakeup_playback_telemetry", date, isDevMode, "{}")) }.getOrDefault(JSONObject())
         val payload = JSONObject().apply {
             put("date", date)
+            put("attends_college", isCollegeDayForWakeUp(date))
             put("attempt_id", attemptId)
             put("completed_at", formatMsToIso(authoritativeNowMs()))
             put("bt_device", getEarbudsConfig())
@@ -7775,15 +8240,24 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         return Pair(0, "Photo proof is required before this checkpoint can be submitted")
     }
 
-    fun completeGymSession(date: String, isDevMode: Boolean, durationMinutes: Int, skipped: Boolean = false): Boolean {
+    fun completeGymSession(
+        date: String,
+        isDevMode: Boolean,
+        durationMinutes: Int,
+        skipped: Boolean = false,
+        activityId: String? = null
+    ): Boolean {
         ensureDay(date, isDevMode)
         val dev = if (isDevMode) 1 else 0
         if (skipped) {
-            val occurrence = getDailyActivities(date).firstOrNull { it.type == "GYM" && it.status !in listOf("SKIPPED", "VERIFIED", "COMPLETED", "CANCELLED", "MISSED", "CLOSED", "EXPIRED") } ?: return false
+            val occurrence = getDailyActivities(date).firstOrNull {
+                it.type == "GYM" && (activityId.isNullOrBlank() || it.activityId == activityId) &&
+                    it.status !in listOf("SKIPPED", "VERIFIED", "COMPLETED", "CANCELLED", "MISSED", "CLOSED", "EXPIRED")
+            } ?: return false
             val eventId = "gym_skip_${occurrence.activityId}_${dev}"
             if (getSyncEventState(eventId).first in listOf("PENDING", "SYNCED")) return false
             writableDatabase.execSQL("UPDATE scheduled_activities SET status = 'SKIPPED' WHERE activity_id = ?", arrayOf(occurrence.activityId))
-            writableDatabase.execSQL("UPDATE daily_state SET gym_status = 'SKIPPED' WHERE date = ? AND is_dev_mode = ?", arrayOf(date, dev))
+            writableDatabase.execSQL("UPDATE daily_state SET gym_status = 'SKIPPED' WHERE date = ? AND is_dev_mode = ?", arrayOf<Any>(date, dev))
             enqueueSyncEvent("GYM_SKIP_REQUESTED", JSONObject().put("date", date).put("activity_id", occurrence.activityId), idempotencyKey = eventId)
             return true // Queued, not a confirmed deduction. Only the server applies points.
         }
@@ -7890,18 +8364,47 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         for (i in 0 until events.length()) {
             val event = events.getJSONObject(i)
             val points = event.optInt("points", 0)
-            val evidenceId = event.optJSONObject("audit")?.optString("evidence_id").orEmpty()
+            val auditObj = event.optJSONObject("audit")
+            val evidenceId = auditObj?.optString("evidence_id").orEmpty()
+            val ledgerState = event.optString("ledger_state", auditObj?.optString("ledger_state", "CONFIRMED").orEmpty()).uppercase(Locale.US)
             entries.add(
                 DisciplineScoringRules.ScorePointEntry(
                     eventType = event.optString("event_type"),
                     points = points,
                     evidenceId = evidenceId,
-                    approvedWithRetainedProof = points > 0 && evidenceId.isNotBlank() && hasApprovedRetainedProof(evidenceId)
+                    approvedWithRetainedProof = points > 0 && evidenceId.isNotBlank() && hasApprovedRetainedProof(evidenceId),
+                    isProvisional = ledgerState == "PROVISIONAL"
                 )
             )
         }
         val localScore = DisciplineScoringRules.calculateVerifiedDailyScore(entries)
         return localScore
+    }
+
+    fun getScoreSummary(date: String, isDevMode: Boolean): JSONObject {
+        val events = getScoreEvents(date, isDevMode)
+        var confirmed = 0
+        var provisional = 0
+        var deductions = 0
+        for (i in 0 until events.length()) {
+            val event = events.getJSONObject(i)
+            val pts = event.optInt("points", 0)
+            val auditObj = event.optJSONObject("audit")
+            val ledgerState = event.optString("ledger_state", auditObj?.optString("ledger_state", "CONFIRMED").orEmpty()).uppercase(Locale.US)
+            when {
+                pts < 0 -> deductions += -pts
+                ledgerState == "PROVISIONAL" -> provisional += pts
+                else -> confirmed += pts
+            }
+        }
+        val total = getScore(date, isDevMode)
+        return JSONObject().apply {
+            put("date", date)
+            put("display_points", total)
+            put("confirmed_points", (confirmed - deductions).coerceAtMost(100))
+            put("provisional_points", provisional)
+            put("deducted_points", deductions)
+        }
     }
 
     fun hasWakeUpBonusBeenAwarded(date: String): Boolean {
@@ -7920,7 +8423,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         var localStreak = 0
         try {
             readableDatabase.rawQuery(
-                "SELECT DISTINCT date FROM score_events WHERE is_dev_mode = ? AND points > 0 ORDER BY date DESC LIMIT 365",
+                "SELECT DISTINCT date FROM score_events WHERE is_dev_mode = ? AND COALESCE(hidden_by_reset_gen, 0) = 0 AND points > 0 ORDER BY date DESC LIMIT 365",
                 arrayOf(dev.toString())
             ).use { c ->
                 val activeDates = mutableSetOf<String>()
@@ -7948,8 +8451,13 @@ class StrictRecordsLocalDb(private val appContext: Context) :
     fun getScoreEvents(date: String, isDevMode: Boolean): JSONArray {
         val arr = JSONArray()
         val dev = if (isDevMode) 1 else 0
+        try {
+            if (!hasColumn(writableDatabase, "score_events", "hidden_by_reset_gen")) {
+                writableDatabase.execSQL("ALTER TABLE score_events ADD COLUMN hidden_by_reset_gen INTEGER NOT NULL DEFAULT 0")
+            }
+        } catch (_: Exception) {}
         readableDatabase.rawQuery(
-            "SELECT * FROM score_events WHERE date = ? AND is_dev_mode = ? ORDER BY timestamp ASC",
+            "SELECT * FROM score_events WHERE date = ? AND is_dev_mode = ? AND COALESCE(hidden_by_reset_gen, 0) = 0 ORDER BY timestamp ASC",
             arrayOf(date, dev.toString())
         ).use { c ->
             while (c.moveToNext()) {
@@ -7965,6 +8473,9 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     put("related_task_id", if (c.getColumnIndex("related_task_id") != -1) c.getString(c.getColumnIndex("related_task_id")).orEmpty() else "")
                     val auditRaw = if (c.getColumnIndex("audit_json") != -1) c.getString(c.getColumnIndex("audit_json")).orEmpty() else ""
                     val auditObj = if (auditRaw.isNotBlank()) runCatching { JSONObject(auditRaw) }.getOrDefault(JSONObject()) else JSONObject()
+                    val rowLedgerState = if (c.getColumnIndex("ledger_state") != -1) c.getString(c.getColumnIndex("ledger_state")).orEmpty() else ""
+                    val effectiveLedgerState = rowLedgerState.ifBlank { auditObj.optString("ledger_state", "CONFIRMED") }
+                    put("ledger_state", effectiveLedgerState)
                     put("audit", auditObj)
                 }
                 arr.put(obj)
@@ -7974,8 +8485,20 @@ class StrictRecordsLocalDb(private val appContext: Context) :
     }
 
     fun getDayState(date: String, isDevMode: Boolean): JSONObject {
-        ensureDay(date, isDevMode)
         val dev = if (isDevMode) 1 else 0
+        var hasRow = false
+        try {
+            readableDatabase.rawQuery(
+                "SELECT 1 FROM daily_state WHERE date = ? AND is_dev_mode = ? LIMIT 1",
+                arrayOf(date, dev.toString())
+            ).use { c ->
+                hasRow = c.moveToFirst()
+            }
+        } catch (_: Exception) {}
+
+        if (!hasRow) {
+            ensureDay(date, isDevMode)
+        }
         readableDatabase.rawQuery(
             "SELECT * FROM daily_state WHERE date = ? AND is_dev_mode = ?",
             arrayOf(date, dev.toString())
@@ -7984,7 +8507,9 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 val score = getScore(date, isDevMode)
                 val streakDays = calculateStreakDays(isDevMode)
                 val scoreEvents = getScoreEvents(date, isDevMode)
-                val eventPoints = (0 until scoreEvents.length()).map { scoreEvents.getJSONObject(it).optInt("points", 0) }
+                val eventPoints = (0 until scoreEvents.length()).map { scoreEvents.getJSONObject(it) }
+                    .filterNot { it.optJSONObject("audit")?.optString("action") == "DUPLICATE_PROOF_REWARD_REVERSAL" }
+                    .map { it.optInt("points", 0) }
                 val gymPenaltyPoints = (0 until scoreEvents.length())
                     .map { scoreEvents.getJSONObject(it) }
                     .filter { it.optString("event_type") == "GYM_SKIPPED" }
@@ -8396,7 +8921,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
 
     /** Apply the owner's requested temporary PIN once, never after a later PIN change. */
     private fun applyRequestedAdminPinResetIfNeeded() {
-        val resetRevision = "owner_requested_20261024_v1"
+        val resetRevision = "owner_requested_20261208_v2"
         if (getConfigValue("admin_pin_reset_revision", "") == resetRevision) return
         val store = writableDatabase
         store.beginTransaction()
@@ -9047,7 +9572,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         recordAdminAudit(approver, "DEDUCTION_APPROVED", "proposal_status", "AWAITING_CONFIRMATION", "APPROVED")
 
         // 3. Sync to server in background thread if endpoint available
-        Executors.newSingleThreadExecutor().execute {
+        Thread({
             try {
                 val reg = getDeviceRegistration()
                 val endpoint = reg?.optString("server_endpoint", "http://127.0.0.1:8765")?.trimEnd('/')
@@ -9070,7 +9595,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     conn.disconnect()
                 }
             } catch (_: Exception) {}
-        }
+        }, "StrictRecords-DeductionApprove").start()
 
         return Pair(true, "Proposal approved: $deductionPts points deducted.")
     }
@@ -9098,7 +9623,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         recordAdminAudit(approver, "DEDUCTION_REJECTED", "proposal_status", "AWAITING_CONFIRMATION", "REJECTED")
 
         // Sync to server in background thread
-        Executors.newSingleThreadExecutor().execute {
+        Thread({
             try {
                 val reg = getDeviceRegistration()
                 val endpoint = reg?.optString("server_endpoint", "http://127.0.0.1:8765")?.trimEnd('/')
@@ -9121,7 +9646,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     conn.disconnect()
                 }
             } catch (_: Exception) {}
-        }
+        }, "StrictRecords-DeductionReject").start()
 
         return Pair(true, "Proposal rejected with zero point impact.")
     }
@@ -9549,9 +10074,10 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         return list
     }
 
-    fun setConfigValue(key: String, value: String) {
+    fun setConfigValue(key: String, value: String, syncToCloud: Boolean = true) {
         val widgetRelevant = key == "remote_app_locks" || key.startsWith("gym_") || key.startsWith("educational_unlock")
-        val widgetChanged = widgetRelevant && getConfigValue(key) != value
+        val prev = getConfigValue(key)
+        val widgetChanged = widgetRelevant && prev != value
         val cv = ContentValues().apply {
             put("config_key", key)
             put("config_value", value)
@@ -9560,6 +10086,18 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         if (widgetChanged) {
             StrictWidgetUpdates.request(appContext,"points")
             if(key.startsWith("gym_")) StrictWidgetUpdates.request(appContext,"tasks")
+        }
+        val isSyncableKey = syncToCloud &&
+            prev != value &&
+            !key.startsWith("firebase_") &&
+            !key.startsWith("supabase_") &&
+            !key.startsWith("diag_") &&
+            !key.startsWith("last_independent_heartbeat") &&
+            !key.startsWith("last_transport_health") &&
+            key != "last_sync_time" &&
+            key != "server_endpoint"
+        if (isSyncableKey && FirebaseConfig.isCloudSyncEnabled(appContext) && FirebaseAuthManager.isSignedIn(appContext)) {
+            FirebaseFirestoreSyncEngine.enqueueSettingChange(appContext, key, value)
         }
     }
 
@@ -9624,8 +10162,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
      * newer than or equal to our last accepted authoritative sync timestamp, preventing
      * stale snapshots from silently overwriting newer heart ledger states.
      */
-    @Synchronized
-    fun updateGymModeLivesAuthoritative(lives: Int, serverTimeMs: Long = 0L, weekKey: String = ""): Boolean {
+    fun updateGymModeLivesAuthoritative(lives: Int, serverTimeMs: Long = 0L, weekKey: String = ""): Boolean = synchronized(deductionLock) {
         val lastServerMs = getConfigValue("gym_mode_lives_server_ms", "0").toLongOrNull() ?: 0L
         if (serverTimeMs in 1 until lastServerMs) {
             return false // Stale snapshot rejected
@@ -10042,13 +10579,15 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         }
     }
 
-    @Synchronized
     fun activateGymMode(
         gymActId: String,
         context: Context? = null,
         nowMs: Long = authoritativeNowMs(),
-        timezone: String = scheduleTimezone()
-    ): GymModeRules.ActivationResult {
+        timezone: String = scheduleTimezone(),
+        gymPlaceId: String = "",
+        gymPlaceName: String = "",
+        locationContext: JSONObject? = null
+    ): GymModeRules.ActivationResult = synchronized(deductionLock) {
         ensureGymModeTablesCreated()
         val today = ScheduleClock.display(nowMs, timezone, "yyyy-MM-dd")
         val account = getDeviceRegistration()?.optString("account_id").orEmpty().ifBlank { getConfigValue("account_id", "user_lok").ifBlank { "user_lok" } }
@@ -10154,6 +10693,22 @@ class StrictRecordsLocalDb(private val appContext: Context) :
 
         setConfigValue("gym_music_locally_off", "false")
         setConfigValue("gym_mode_offline_active_$today", stableId)
+        if (gymPlaceId.isNotBlank()) {
+            setConfigValue("active_gym_place_id_$today", gymPlaceId)
+            setConfigValue("active_gym_place_name_$today", gymPlaceName)
+        }
+        if (gymPlaceId.isNotBlank() || locationContext != null) {
+            runCatching {
+                val det = runCatching { JSONObject(targetGym?.detailsJson ?: "{}") }.getOrDefault(JSONObject())
+                if (gymPlaceId.isNotBlank()) det.put("gym_place_id", gymPlaceId)
+                if (gymPlaceName.isNotBlank()) det.put("gym_place_name", gymPlaceName)
+                if (locationContext != null) det.put("gym_activation_location_fix", locationContext)
+                writableDatabase.execSQL(
+                    "UPDATE scheduled_activities SET details_json = ? WHERE activity_id = ?",
+                    arrayOf(det.toString(), gymActId)
+                )
+            }
+        }
 
         // 5. Queue for later synchronization with PC & other clients (HTTP + Bluetooth + batch sync)
         val queueItem = JSONObject().apply {
@@ -10170,6 +10725,9 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             put("timezone", timezone)
             put("date", today)
             put("created_at", createdIso)
+            if (gymPlaceId.isNotBlank()) put("gym_place_id", gymPlaceId)
+            if (gymPlaceName.isNotBlank()) put("gym_place_name", gymPlaceName)
+            if (locationContext != null) put("location_context", locationContext)
         }
         setConfigValue("gym_activation_pending_${account}_$today", queueItem.toString())
         try {
@@ -10228,9 +10786,10 @@ class StrictRecordsLocalDb(private val appContext: Context) :
     // EMERGENCY TRAVEL BOOK & THREE-HEART ACCOUNTABILITY INFRASTRUCTURE
     // ─────────────────────────────────────────────────────────────────────────
 
-    fun ensureEmergencyTravelTablesCreated() {
+    fun ensureEmergencyTravelTablesCreated(db: SQLiteDatabase? = null) {
         try {
-            writableDatabase.execSQL(
+            val target = db ?: writableDatabase
+            target.execSQL(
                 """
                 CREATE TABLE IF NOT EXISTS emergency_travel_requests (
                     request_id TEXT PRIMARY KEY,
@@ -10319,13 +10878,12 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         setConfigValue("gym_mode_lives_balance", clamped.toString())
     }
 
-    @Synchronized
     fun recordTravelHeartDeduction(
         requestId: String,
         evidenceId: String?,
         reason: String,
         decision: String
-    ): Boolean {
+    ): Boolean = synchronized(deductionLock) {
         ensureEmergencyTravelTablesCreated()
         // Single deduction guarantee: check if a deduction already exists for this requestId
         try {
@@ -10365,13 +10923,12 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         return true
     }
 
-    @Synchronized
     fun recordGymHeartDeduction(
         activityId: String,
         evidenceId: String?,
         reason: String,
         decision: String
-    ): Boolean {
+    ): Boolean = synchronized(deductionLock) {
         ensureEmergencyTravelTablesCreated()
         // Single deduction guarantee: check if a deduction already exists for this activityId
         try {
@@ -10582,7 +11139,8 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         travelType: String = "CAR_RIDE",
         pickupLocation: String? = null,
         destinationLocation: String? = null,
-        context: Context? = null
+        context: Context? = null,
+        returnDate: String = travelDate
     ): Pair<EmergencyTravelRules.EmergencyTravelRequest?, String> {
         ensureEmergencyTravelTablesCreated()
         val nowMs = authoritativeNowMs()
@@ -10599,13 +11157,16 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             purpose = purpose,
             travelType = travelType,
             nowMs = nowMs,
-            timezone = tz
+            timezone = tz,
+            returnDate = returnDate
         )
         if (!validation.valid) {
             return Pair(null, validation.message)
         }
 
-        val existing = getEmergencyTravelRequests(travelDate)
+        val existing = travelDatesAround(travelDate)
+            .flatMap { getEmergencyTravelRequests(it) }
+            .distinctBy { it.requestId }
         val (conflict, conflictMsg) = EmergencyTravelRules.hasConflict(
             departureMs = validation.departureMs,
             returnMs = validation.returnMs,
@@ -10616,8 +11177,8 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         }
 
         val reqId = EmergencyTravelRules.generateRequestId(travelDate, departureTime)
-        val autoApprove = getConfigValue("emergency_travel_auto_approve", "false") == "true"
-        val initialStatus = if (autoApprove) EmergencyTravelRules.Status.APPROVED else EmergencyTravelRules.Status.AWAITING_APPROVAL
+        // A request is never approval. Only an explicit administrator action may approve it.
+        val initialStatus = EmergencyTravelRules.Status.AWAITING_APPROVAL
 
         val audit = listOf(
             EmergencyTravelRules.AuditEntry(
@@ -10643,9 +11204,9 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             pickupLocation = pickupLocation,
             destinationLocation = destinationLocation,
             status = initialStatus,
-            approvalReason = if (autoApprove) "Auto-approved by local policy" else null,
-            reviewedBy = if (autoApprove) "system" else null,
-            reviewedAtMs = if (autoApprove) nowMs else null,
+            approvalReason = null,
+            reviewedBy = null,
+            reviewedAtMs = null,
             evidenceDeadlineMs = validation.returnMs + (EmergencyTravelRules.DEFAULT_EVIDENCE_GRACE_HOURS * 3600_000L),
             auditHistory = audit,
             createdAtMs = nowMs,
@@ -10714,7 +11275,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
 
         reconcileHourlyTravelConflicts(travelDate)
 
-        val msg = if (autoApprove) "Emergency travel request approved." else "Emergency travel request submitted for approval."
+        val msg = "Emergency travel request submitted for approval. No heart is consumed unless the existing approved-travel accountability policy applies."
         return Pair(req, msg)
     }
 
@@ -10723,13 +11284,21 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         newDeparture: String,
         newReturn: String,
         reason: String,
-        context: Context? = null
+        context: Context? = null,
+        newReturnDate: String? = null,
+        newDepartureDate: String? = null
     ): Pair<EmergencyTravelRules.EmergencyTravelRequest?, String> {
         ensureEmergencyTravelTablesCreated()
         val existing = getEmergencyTravelRequest(requestId)
             ?: return Pair(null, "Travel request not found: $requestId")
 
-        val allRequests = getEmergencyTravelRequests(existing.travelDate)
+        val resolvedDepartureDate = newDepartureDate ?: existing.travelDate
+        val resolvedReturnDate = newReturnDate ?: SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone(scheduleTimezone())
+        }.format(Date(existing.returnMs))
+        val allRequests = travelDatesAround(resolvedDepartureDate)
+            .flatMap { getEmergencyTravelRequests(it) }
+            .distinctBy { it.requestId }
         val nowMs = authoritativeNowMs()
         val (updated, statusMsg) = EmergencyTravelRules.modifyTravelSlot(
             existing = existing,
@@ -10738,11 +11307,14 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             reason = reason,
             nowMs = nowMs,
             timezone = scheduleTimezone(),
-            existingRequests = allRequests
+            existingRequests = allRequests,
+            newReturnDate = resolvedReturnDate,
+            newDepartureDate = resolvedDepartureDate
         )
         if (updated == null) return Pair(null, statusMsg)
 
         val cv = android.content.ContentValues().apply {
+            put("travel_date", updated.travelDate)
             put("departure_time", updated.departureTime)
             put("departure_ms", updated.departureMs)
             put("return_time", updated.returnTime)
@@ -10759,6 +11331,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         // Update corresponding scheduled_activities
         try {
             val cvAct = android.content.ContentValues().apply {
+                put("date", updated.travelDate)
                 put("scheduled_time", updated.departureTime)
                 put("window_start", formatMsToIso(updated.departureMs))
                 put("window_end", formatMsToIso(updated.returnMs))
@@ -10768,7 +11341,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             writableDatabase.update("scheduled_activities", cvAct, "activity_id = ?", arrayOf("ACT-$requestId"))
         } catch (_: Exception) {}
 
-        reconcileHourlyTravelConflicts(existing.travelDate)
+        reconcileHourlyTravelConflicts(updated.travelDate)
         return Pair(updated, statusMsg)
     }
 
@@ -10999,11 +11572,26 @@ class StrictRecordsLocalDb(private val appContext: Context) :
     fun getActiveEmergencyTravel(nowMs: Long = authoritativeNowMs()): EmergencyTravelRules.EmergencyTravelRequest? {
         ensureEmergencyTravelTablesCreated()
         val today = nowDate()
-        val all = getEmergencyTravelRequests(today)
+        val all = travelDatesAround(today).flatMap { getEmergencyTravelRequests(it) }.distinctBy { it.requestId }
         return all.firstOrNull { req ->
-            val isCurrent = req.status == EmergencyTravelRules.Status.ACTIVE ||
-                (req.status in setOf(EmergencyTravelRules.Status.APPROVED, EmergencyTravelRules.Status.SCHEDULED) && nowMs >= req.departureMs && nowMs < req.returnMs)
-            isCurrent
+            req.status in setOf(EmergencyTravelRules.Status.ACTIVE, EmergencyTravelRules.Status.APPROVED, EmergencyTravelRules.Status.SCHEDULED) &&
+                nowMs >= req.departureMs && nowMs < req.returnMs
+        }
+    }
+
+    /** Adjacent days are included because an approved trip may cross midnight (max 12 hours). */
+    private fun travelDatesAround(date: String): List<String> {
+        val tz = TimeZone.getTimeZone(scheduleTimezone(date))
+        val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = tz
+            isLenient = false
+        }
+        val parsed = runCatching { formatter.parse(date) }.getOrNull() ?: return listOf(date)
+        return (-1..1).map { offset ->
+            formatter.format(Calendar.getInstance(tz).apply {
+                time = parsed
+                add(Calendar.DAY_OF_MONTH, offset)
+            }.time)
         }
     }
 
@@ -11024,7 +11612,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             if (resolved.status != req.status) {
                 writableDatabase.execSQL(
                     "UPDATE emergency_travel_requests SET status = ?, updated_at_ms = ? WHERE request_id = ?",
-                    arrayOf(resolved.status, nowMs, req.requestId)
+                    arrayOf<Any>(resolved.status, nowMs, req.requestId)
                 )
                 // If evidence deadline expired without submission -> deduct exactly one heart
                 if (resolved.status == EmergencyTravelRules.Status.EXPIRED && req.status == EmergencyTravelRules.Status.AWAITING_EVIDENCE) {
@@ -11050,15 +11638,22 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 while (c.moveToNext()) {
                     val gymActId = c.getString(1)
                     val deadlineMs = c.getLong(2)
-                    // Check if proof was fulfilled
+                    // Check if proof was fulfilled or pending offline sync
+                    val hasPendingProof = try {
+                        readableDatabase.rawQuery(
+                            "SELECT 1 FROM sync_events_queue WHERE sync_status = 'PENDING' AND (payload_json LIKE ? OR payload_json LIKE ?)",
+                            arrayOf("%$gymActId%", "%\"type\":\"GYM\"%")
+                        ).use { it.moveToFirst() }
+                    } catch (_: Exception) { false }
                     val hasProof = getProofEvaluationByActivity(gymActId, today) != null ||
-                        getDailyProofReviews(today).any { it.optString("activity_id") == gymActId }
+                        getDailyProofReviews(today).any { it.optString("activity_id") == gymActId } ||
+                        hasPendingProof
                     if (!hasProof && nowMs > deadlineMs) {
                         recordGymHeartDeduction(
                             activityId = gymActId,
                             evidenceId = null,
-                            reason = "Gym proof submission deadline expired without acceptable evidence.",
-                            decision = "DEADLINE_EXPIRED"
+                            reason = "GYM_NO_EVIDENCE: Gym commitment deadline expired without evidence.",
+                            decision = "FAILED_NO_EVIDENCE"
                         )
                     }
                 }
@@ -11111,7 +11706,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         if (eval.status == "VERIFIED") {
             writableDatabase.execSQL(
                 "UPDATE emergency_travel_requests SET status = 'EVIDENCE_VERIFIED', updated_at_ms = ? WHERE request_id = ?",
-                arrayOf(nowMs, requestId)
+                arrayOf<Any>(nowMs, requestId)
             )
             // Preserve heart in ledger
             val ledgerId = ThreeHeartAccountabilityEngine.generateLedgerId("TRAVEL", requestId)
@@ -11138,13 +11733,13 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         } else if (eval.deductHeart) {
             writableDatabase.execSQL(
                 "UPDATE emergency_travel_requests SET status = 'REJECTED', updated_at_ms = ? WHERE request_id = ?",
-                arrayOf(nowMs, requestId)
+                arrayOf<Any>(nowMs, requestId)
             )
             recordTravelHeartDeduction(requestId, evId, eval.reason, eval.status)
         } else if (eval.status == "PENDING_ADMIN_REVIEW") {
             writableDatabase.execSQL(
                 "UPDATE emergency_travel_requests SET status = 'EVIDENCE_SUBMITTED', updated_at_ms = ? WHERE request_id = ?",
-                arrayOf(nowMs, requestId)
+                arrayOf<Any>(nowMs, requestId)
             )
         }
 
@@ -11367,8 +11962,8 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             val url = URL("${endpoint.trimEnd('/')}/api/system/health")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 700
-                readTimeout = 700
+                connectTimeout = 2500
+                readTimeout = 2500
             }
             connection = conn
             val code = conn.responseCode
@@ -11479,6 +12074,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
     }
 
     private fun scanLocalWifiSubnetsForPc(): List<String> {
+        if (SupabaseConfig.shouldSkipLegacyLanScan(appContext)) return emptyList()
         val hosts = linkedSetOf<String>()
         try {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
@@ -11589,6 +12185,10 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         extraCandidateEndpoints.forEach(::addCandidate)
         addCandidate(getDeviceRegistration()?.optString("server_endpoint", ""))
         addCandidate(getConfigValue("server_endpoint", ""))
+        // Prioritize Tailscale mesh VPN endpoint, LAN Wi-Fi, and Windows Mobile Hotspot of paired PC
+        addCandidate("http://100.93.80.125:8765")
+        addCandidate("http://192.168.29.9:8765")
+        addCandidate("http://192.168.137.1:8765")
         discoverEndpointsByUdp().forEach(::addCandidate)
         if (isAndroidEmulator()) addCandidate("http://10.0.2.2:8765")
         // USB reverse port forwarding fallback (adb reverse tcp:8765 tcp:8765)
@@ -11601,9 +12201,11 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         }
         val normRequested = normalizePairingEndpoint(requestedEndpoint)
         return candidates.distinct().sortedBy { ep ->
-            if (normRequested.isNotBlank() && ep == normRequested) -1 else
-            // Prioritize LAN IPs first, loopback last
-            if (ep.contains("127.0.0.1") || ep.contains("localhost")) 1 else 0
+            if (normRequested.isNotBlank() && ep == normRequested) -3 else
+            if (ep.contains("100.93.80.125")) -2 else
+            if (ep.contains("192.168.29.9")) -1 else
+            // Prioritize network IPs first, loopback and emulator last
+            if (ep.contains("127.0.0.1") || ep.contains("localhost") || ep.contains("10.0.2.2")) 2 else 0
         }
     }
 
@@ -11619,7 +12221,8 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         serverEndpoint: String,
         sessionKey: String,
         context: Context,
-        candidateEndpoints: List<String> = emptyList()
+        candidateEndpoints: List<String> = emptyList(),
+        onStage: ((String) -> Unit)? = null
     ): Pair<Boolean, String> {
         val devId = getStableDeviceId(context)
         val devName = (Build.MANUFACTURER + " " + Build.MODEL).trim()
@@ -11645,6 +12248,8 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 "SR-${alphaNum.substring(2, 6)}-${alphaNum.substring(6, 10)}"
             else -> rawClean
         }
+
+        onStage?.invoke("REQUEST_CREATED")
 
         val candidates = collectPairingEndpoints(
             context = context,
@@ -11684,6 +12289,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 }
                 OutputStreamWriter(conn.outputStream).use { it.write(req.toString()) }
                 val code = conn.responseCode
+                onStage?.invoke("DEVICE_DETECTED")
                 val respText = if (code in 200..299) {
                     conn.inputStream.bufferedReader().use { it.readText() }
                 } else {
@@ -11691,6 +12297,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 }
                 val resObj = if (respText.isNotEmpty()) JSONObject(respText) else JSONObject()
                 if (code in 200..299 && resObj.optBoolean("success", false)) {
+                    onStage?.invoke("SECURE_AUTH")
                     val token = resObj.getString("device_token")
                     val accId = resObj.getString("account_id")
                     val pcName = resObj.optString("pc_name", resObj.optString("pc_device_name", "StrictRoutines PC"))
@@ -11702,11 +12309,13 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                         pairedPcName = pcName,
                         deviceToken = token
                     )
+                    onStage?.invoke("DEVICE_REGISTERED")
                     // Immediately synchronize pending events & pull shared score/state
                     try {
                         flushSyncEventsQueue(context)
                         sendHeartbeat(context)
                     } catch (_: Exception) {}
+                    onStage?.invoke("INITIAL_SYNC")
                     return Pair(true, "Device connected to $pcName ($accId)")
                 } else {
                     val err = resObj.optString("error", "Pairing rejected by PC (HTTP $code)")
@@ -11816,6 +12425,9 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     }.getOrDefault(JSONObject())
                     put("restriction_policy_ack", priorPolicyAck)
                     put("ledger_snapshot", buildAuthoritativeLedgerSnapshot())
+                    val fbUid = FirebaseAuthManager.currentUserId(appContext)
+                    if (fbUid.isNotBlank()) put("firebase_uid", fbUid)
+                    put("device_name", (Build.MODEL ?: "Android").take(120))
                 }
                 OutputStreamWriter(conn.outputStream).use { it.write(req.toString()) }
                 val code = conn.responseCode
@@ -11911,6 +12523,13 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                         val todayStr = nowDate()
                         applyAuthoritativeScoreSnapshot(j)
                     }
+                    val serverGen = j.optInt("ledger_generation", 0)
+                    if (serverGen > getLocalLedgerGeneration(false)) {
+                        applyServerLedgerGeneration(serverGen, false)
+                    }
+                    j.optJSONObject("firebase_public_config")?.let { fbCfg ->
+                        FirebaseConfig.applyPublicConfigFromBackend(appContext, fbCfg)
+                    }
                     try {
                         syncDeductionProposals(context)
                     } catch (_: Exception) {}
@@ -11937,7 +12556,6 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         return Pair(false, "OFFLINE")
     }
 
-    @Synchronized
     private fun applyAuthoritativeScoreSnapshot(reply: JSONObject): Boolean {
         // A PC response acknowledges this APK ledger; it never replaces its balance.
         val snapshot = buildAuthoritativeLedgerSnapshot()
@@ -11953,47 +12571,41 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         return accepted
     }
 
-    @Synchronized
     fun buildAuthoritativeLedgerSnapshot(date: String = nowDate(), isDevMode: Boolean = false): JSONObject {
-        val store = writableDatabase
-        store.beginTransactionNonExclusive()
-        try {
-            val registration = getDeviceRegistration()
-            val account = registration?.optString("account_id").orEmpty().ifBlank { getConfigValue("account_id", "user_lok").ifBlank { "user_lok" } }
-            val device = registration?.optString("device_id").orEmpty().ifBlank { getStableDeviceId(appContext) }
-            val events = getScoreEvents(date, isDevMode)
-            var rawScore = 0
-            for (index in 0 until events.length()) {
-                val event = events.getJSONObject(index)
-                val audit = event.optJSONObject("audit") ?: JSONObject()
-                val evidence = audit.optString("evidence_id")
-                val points = event.optInt("points")
-                val entry = DisciplineScoringRules.ScorePointEntry(event.optString("event_type"), points, evidence,
-                    points > 0 && evidence.isNotBlank() && hasApprovedRetainedProof(evidence))
-                val eligiblePoints = DisciplineScoringRules.calculateVerifiedDailyScore(listOf(entry), allowOverflow = true)
-                event.put("eligible", points == 0 || eligiblePoints == points)
-                event.put("evidence_id", evidence)
-                event.put("related_task_id", audit.optString("activity_id", audit.optString("related_task_id")))
-                rawScore += eligiblePoints
-            }
-            val payload = JSONObject().apply {
-                put("schema", 1); put("account_id", account); put("device_id", device)
-                put("date", date); put("timezone", scheduleTimezone(date)); put("is_dev_mode", isDevMode)
-                put("event_count", events.length()); put("score_events", events)
-                put("raw_verified_points", rawScore); put("confirmed_score", rawScore.coerceAtMost(100))
-            }
-            val key = "apk_ledger_${account}_${date}_${if (isDevMode) "dev" else "prod"}"
-            val contentHash = LedgerSyncRules.sha256(payload.toString())
-            var revision = getConfigValue(key + "_revision", "0").toLongOrNull() ?: 0L
-            if (contentHash != getConfigValue(key + "_hash", "") || revision < 1) {
-                revision++
-                setConfigValue(key + "_revision", revision.toString())
-                setConfigValue(key + "_hash", contentHash)
-            }
-            payload.put("revision", revision)
-            store.setTransactionSuccessful()
-            return LedgerSyncRules.envelope(payload)
-        } finally { store.endTransaction() }
+        val registration = getDeviceRegistration()
+        val account = registration?.optString("account_id").orEmpty().ifBlank { getConfigValue("account_id", "user_lok").ifBlank { "user_lok" } }
+        val device = registration?.optString("device_id").orEmpty().ifBlank { getStableDeviceId(appContext) }
+        val events = getScoreEvents(date, isDevMode)
+        var rawScore = 0
+        for (index in 0 until events.length()) {
+            val event = events.getJSONObject(index)
+            val audit = event.optJSONObject("audit") ?: JSONObject()
+            val evidence = audit.optString("evidence_id")
+            val points = event.optInt("points")
+            val entry = DisciplineScoringRules.ScorePointEntry(event.optString("event_type"), points, evidence,
+                points > 0 && evidence.isNotBlank() && hasApprovedRetainedProof(evidence))
+            val eligiblePoints = DisciplineScoringRules.calculateVerifiedDailyScore(listOf(entry), allowOverflow = true)
+            event.put("eligible", points == 0 || eligiblePoints == points)
+            event.put("evidence_id", evidence)
+            event.put("related_task_id", audit.optString("activity_id", audit.optString("related_task_id")))
+            rawScore += eligiblePoints
+        }
+        val payload = JSONObject().apply {
+            put("schema", 1); put("account_id", account); put("device_id", device)
+            put("date", date); put("timezone", scheduleTimezone(date)); put("is_dev_mode", isDevMode)
+            put("event_count", events.length()); put("score_events", events)
+            put("raw_verified_points", rawScore); put("confirmed_score", rawScore.coerceAtMost(100))
+        }
+        val key = "apk_ledger_${account}_${date}_${if (isDevMode) "dev" else "prod"}"
+        val contentHash = LedgerSyncRules.sha256(payload.toString())
+        var revision = getConfigValue(key + "_revision", "0").toLongOrNull() ?: 0L
+        if (contentHash != getConfigValue(key + "_hash", "") || revision < 1) {
+            revision++
+            setConfigValue(key + "_revision", revision.toString())
+            setConfigValue(key + "_hash", contentHash)
+        }
+        payload.put("revision", revision)
+        return LedgerSyncRules.envelope(payload)
     }
 
     fun enqueueSyncEvent(eventType: String, payload: JSONObject, context: Context = appContext, idempotencyKey: String = ""): String {
@@ -12025,7 +12637,169 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             put("sync_status", "PENDING")
         }
         writableDatabase.insertWithOnConflict("sync_events_queue", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        if (SupabaseConfig.isCloudSyncEnabled(appContext) && SupabaseAuthManager.isSignedIn(appContext)) {
+            val logPayload = JSONObject().apply {
+                put("log_id", eventId)
+                put("session_id", payload.optString("session_id", ""))
+                put("log_type", eventType)
+                put("package_name", payload.optString("package_name", ""))
+                put("app_label", payload.optString("app_label", ""))
+                put("screen_state", payload.optString("screen_state", ""))
+                put("duration_seconds", payload.optInt("duration_seconds", 0))
+                put("event_timestamp", nowIso())
+                // Strip any inline binary/base64 before cloud outbox storage
+                val cleanPayload = JSONObject(payload.toString()).apply { remove("image_base64") }
+                put("payload", cleanPayload)
+            }
+            FirebaseFirestoreSyncEngine.enqueueActivityLog(appContext, eventId, logPayload)
+        }
         return eventId
+    }
+
+    private fun replayOfflineMediaSubmissions(endpoint: String, devId: String, token: String) {
+        val pending = mutableListOf<Triple<String, String, JSONObject>>()
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT event_id, event_type, payload_json FROM sync_events_queue WHERE sync_status = 'PENDING' AND event_type IN ('HYDRATION_PHOTOS_PENDING', 'HYDRATION_LIVE_DRINKING_PENDING', 'COLLEGE_ATTENDANCE_CLAIM_PENDING') ORDER BY timestamp ASC LIMIT 20",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val eid = c.getString(0)
+                    val etype = c.getString(1)
+                    val obj = runCatching { JSONObject(c.getString(2)) }.getOrDefault(JSONObject())
+                    pending.add(Triple(eid, etype, obj))
+                }
+            }
+        }
+        if (pending.isEmpty()) return
+
+        fun postJson(urlStr: String, body: JSONObject): Pair<Int, JSONObject?> {
+            val conn = (java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10000
+                readTimeout = 25000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("X-Device-Id", devId)
+                if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+            }
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val txt = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            return code to runCatching { JSONObject(txt) }.getOrNull()
+        }
+
+        for ((eid, etype, p) in pending) {
+            runCatching {
+                when (etype) {
+                    "HYDRATION_PHOTOS_PENDING" -> {
+                        val bFile = java.io.File(p.optString("before_photo_path"))
+                        val aFile = java.io.File(p.optString("after_photo_path"))
+                        if (!bFile.exists() || !aFile.exists()) {
+                            writableDatabase.execSQL("UPDATE sync_events_queue SET sync_status='REJECTED', sync_error='Local photo missing' WHERE event_id=?", arrayOf(eid))
+                            return@runCatching
+                        }
+                        val subId = p.optString("submission_id")
+                        val slotId = p.optString("slot_id")
+                        val date = p.optString("date")
+                        val hour = p.optInt("hour", 0)
+                        val body = JSONObject().apply {
+                            put("submission_id", subId)
+                            put("slot_id", slotId)
+                            put("account_id", "user_lok")
+                            put("date", date)
+                            put("hour", hour)
+                            put("before_photo_base64", android.util.Base64.encodeToString(bFile.readBytes(), android.util.Base64.NO_WRAP))
+                            put("after_photo_base64", android.util.Base64.encodeToString(aFile.readBytes(), android.util.Base64.NO_WRAP))
+                            put("before_captured_at", p.optString("before_captured_at"))
+                            put("after_captured_at", p.optString("after_captured_at"))
+                            put("before_sha256", p.optString("before_sha256"))
+                            put("after_sha256", p.optString("after_sha256"))
+                            if (p.has("location_context")) {
+                                put("location_context", p.optJSONObject("location_context"))
+                                put("enforce_after_4pm_location", true)
+                            }
+                        }
+                        val (sCode, sObj) = postJson("$endpoint/api/hydration/submit", body)
+                        if (sCode in 200..299) {
+                            val (vCode, vObj) = postJson("$endpoint/api/hydration/validate", JSONObject().put("submission_id", subId).put("account_id", "user_lok"))
+                            if (vCode in 200..299 && vObj != null) {
+                                val st = vObj.optString("validation_status", "NEEDS_REVIEW").uppercase(Locale.US)
+                                if (st == "APPROVED") {
+                                    val txId = "tx_hydration_$subId"
+                                    addScoreEvent(date, false, "HOURLY_WATER_INTAKE", "Hourly Water Intake verified on sync ($slotId)", 1, JSONObject().put("evidence_id", subId).put("event_id", txId).put("transaction_id", txId))
+                                    writableDatabase.execSQL("UPDATE hydration_submissions SET status='APPROVED', points_awarded=1, points_transaction_id=?, upload_status='COMPLETED', updated_at=? WHERE submission_id=?", arrayOf(txId, System.currentTimeMillis().toString(), subId))
+                                    writableDatabase.execSQL("UPDATE hydration_hourly_slots SET status='ACCEPTED', points_awarded=1, submission_id=?, updated_at=? WHERE slot_id=?", arrayOf(subId, System.currentTimeMillis().toString(), slotId))
+                                } else {
+                                    writableDatabase.execSQL("UPDATE hydration_submissions SET status=?, upload_status='COMPLETED', updated_at=? WHERE submission_id=?", arrayOf(st, System.currentTimeMillis().toString(), subId))
+                                }
+                                writableDatabase.execSQL("UPDATE sync_events_queue SET sync_status='SYNCED' WHERE event_id=?", arrayOf(eid))
+                            }
+                        } else if (sCode in 400..499) {
+                            val errMsg = sObj?.optString("error", "Rejected ($sCode)") ?: "Rejected ($sCode)"
+                            writableDatabase.execSQL("UPDATE sync_events_queue SET sync_status='REJECTED', sync_error=? WHERE event_id=?", arrayOf(errMsg, eid))
+                        }
+                    }
+                    "HYDRATION_LIVE_DRINKING_PENDING" -> {
+                        val fArr = p.optJSONArray("frame_paths") ?: JSONArray()
+                        val b64Arr = JSONArray()
+                        for (i in 0 until minOf(5, fArr.length())) {
+                            val f = java.io.File(fArr.optString(i))
+                            if (f.exists()) b64Arr.put(android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP))
+                        }
+                        if (b64Arr.length() < 3) {
+                            writableDatabase.execSQL("UPDATE sync_events_queue SET sync_status='REJECTED', sync_error='Clip frames missing' WHERE event_id=?", arrayOf(eid))
+                            return@runCatching
+                        }
+                        val subId = p.optString("submission_id")
+                        val slotId = p.optString("slot_id")
+                        val date = p.optString("date")
+                        val body = JSONObject().apply {
+                            put("submission_id", subId)
+                            put("slot_id", slotId)
+                            put("account_id", "user_lok")
+                            put("date", date)
+                            put("hour", p.optInt("hour", 0))
+                            put("container_type", p.optString("container_type", "OPAQUE_BOTTLE"))
+                            put("clip_frames_base64", b64Arr)
+                            put("clip_frame_hashes", p.optJSONArray("frame_hashes") ?: JSONArray())
+                            put("captured_at", p.optString("captured_at"))
+                            if (p.has("location_context")) {
+                                put("location_context", p.optJSONObject("location_context"))
+                                put("enforce_after_4pm_location", true)
+                            }
+                        }
+                        val (code, obj) = postJson("$endpoint/api/hydration/submit_live_drinking", body)
+                        if (code in 200..299 && obj != null) {
+                            val st = obj.optString("validation_status", "NEEDS_REVIEW").uppercase(Locale.US)
+                            if (st == "APPROVED") {
+                                val txId = obj.optString("points_transaction_id", "tx_hydration_$subId")
+                                addScoreEvent(date, false, "HOURLY_WATER_INTAKE", "Live Drinking Capture verified on sync ($slotId)", 1, JSONObject().put("evidence_id", subId).put("event_id", txId).put("transaction_id", txId))
+                                writableDatabase.execSQL("UPDATE hydration_submissions SET status='APPROVED', points_awarded=1, points_transaction_id=?, upload_status='COMPLETED', updated_at=? WHERE submission_id=?", arrayOf(txId, System.currentTimeMillis().toString(), subId))
+                                writableDatabase.execSQL("UPDATE hydration_hourly_slots SET status='ACCEPTED', points_awarded=1, submission_id=?, updated_at=? WHERE slot_id=?", arrayOf(subId, System.currentTimeMillis().toString(), slotId))
+                            } else {
+                                writableDatabase.execSQL("UPDATE hydration_submissions SET status=?, upload_status='COMPLETED', updated_at=? WHERE submission_id=?", arrayOf(st, System.currentTimeMillis().toString(), subId))
+                            }
+                            writableDatabase.execSQL("UPDATE sync_events_queue SET sync_status='SYNCED' WHERE event_id=?", arrayOf(eid))
+                        }
+                    }
+                    "COLLEGE_ATTENDANCE_CLAIM_PENDING" -> {
+                        val pFile = java.io.File(p.optString("payload_path"))
+                        val claimBody = if (pFile.exists()) JSONObject(pFile.readText(Charsets.UTF_8)) else p.optJSONObject("claim_payload")
+                        if (claimBody != null) {
+                            val (code, _) = postJson("$endpoint/api/prebooking/college/claim", claimBody)
+                            if (code in 200..299) {
+                                writableDatabase.execSQL("UPDATE sync_events_queue SET sync_status='SYNCED' WHERE event_id=?", arrayOf(eid))
+                            } else if (code in 400..499) {
+                                writableDatabase.execSQL("UPDATE sync_events_queue SET sync_status='REJECTED', sync_error='Rejected ($code)' WHERE event_id=?", arrayOf(eid))
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun flushSyncEventsQueue(context: Context): Pair<Boolean, Int> {
@@ -12048,8 +12822,13 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         if (endpoint.isBlank() || !isEndpointReachable(endpoint)) {
             return Pair(false, 0)
         }
+        runCatching { FaceTemplateStore.syncStatusWithBackend(appContext) }
+        runCatching { VerifiedPlacesManager.syncPlacesFromBackend(appContext) }
         val devId = reg.getString("device_id")
         val token = reg.getString("device_token")
+
+        // Replay offline College / Hydration queued submissions cleanly via their authoritative HTTP endpoints
+        replayOfflineMediaSubmissions(endpoint, devId, token)
 
         val pendingEvents = JSONArray()
         val pendingIds = mutableListOf<String>()
@@ -12064,7 +12843,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             } catch (_: Throwable) {}
 
             readableDatabase.rawQuery(
-                "SELECT * FROM sync_events_queue WHERE sync_status = 'PENDING' ORDER BY timestamp ASC LIMIT 50",
+                "SELECT * FROM sync_events_queue WHERE sync_status = 'PENDING' AND event_type NOT IN ('HYDRATION_PHOTOS_PENDING', 'HYDRATION_LIVE_DRINKING_PENDING', 'COLLEGE_ATTENDANCE_CLAIM_PENDING') ORDER BY timestamp ASC LIMIT 50",
                 null
             ).use { c ->
                 while (c.moveToNext()) {
@@ -12228,8 +13007,29 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         return Pair(false, 0)
     }
 
-    private fun applyHourlySyncResult(activityId: String, result: JSONObject) {
+    internal fun applyHourlySyncResult(activityId: String, result: JSONObject) {
+        val store = writableDatabase
+        store.beginTransaction()
+        try {
+            applyHourlySyncResultLocked(activityId, result)
+            store.setTransactionSuccessful()
+        } finally { store.endTransaction() }
+    }
+
+    private fun applyHourlySyncResultLocked(activityId: String, result: JSONObject) {
+        // Reward receipt transport is independent of the single point-award gate.
         YouTubeRewardManager.captureRemoteReview(this, result)
+        val activityDate = readableDatabase.rawQuery(
+            "SELECT date FROM scheduled_activities WHERE activity_id = ?", arrayOf(activityId)
+        ).use { if (it.moveToFirst()) it.getString(0) else null } ?: nowDate()
+        val committed = ProofAwardLedger.existing(writableDatabase, activityDate, false,
+            JSONObject(result.toString()).put("activity_id", activityId))
+        if (committed != null) {
+            ProofAwardLedger.restoreActivity(writableDatabase, committed)
+            StrictWidgetUpdates.request(appContext, "tasks")
+            StrictWidgetUpdates.request(appContext, "points")
+            return // A retry, pending echo or second provider review cannot overwrite a final APK credit.
+        }
         StrictWidgetUpdates.request(appContext,"tasks")
         StrictWidgetUpdates.request(appContext,"points")
         val cursor = readableDatabase.rawQuery(
@@ -12248,7 +13048,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         val statusVal = result.optString("status")
         val isApproved = statusVal in listOf("APPROVED", "VERIFIED") || result.optString("action") in listOf("APPROVE", "OVERRIDE")
         val isRejected = statusVal == "REJECTED" || result.optString("action") in listOf("REJECT", "MARK_DUPLICATE")
-        val pts = if (isApproved) result.optInt("points", result.optInt("points_awarded", 8)) else 0
+        val pts = if (isApproved) result.optInt("points", result.optInt("points_awarded", 0)) else 0
         val localStatus = when {
             isApproved -> "VERIFIED"
             isRejected -> "REJECTED"
@@ -12293,7 +13093,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 if (updated == 0) {
                     val reviewCategory = result.optString("category", details.optString("activity_category", details.optString("category", "")))
                     cvReview.put("evidence_id", evId)
-                    cvReview.put("date", nowDate())
+                    cvReview.put("date", activityDate)
                     cvReview.put("task_code", reviewCategory.ifBlank { result.optString("category", "HOURLY") })
                     cvReview.put("task_title", result.optString("task_title", "Hourly Checkpoint: ${reviewCategory.ifBlank { "Activity" }}"))
                     cvReview.put("file_path", "")
@@ -12310,7 +13110,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             }
             if (pts > 0) {
                 val isWakeUp = activityId.contains("WAKEUP") || result.optString("category").uppercase(Locale.US) in listOf("WAKE_UP", "WAKEUP")
-                val alreadyAwardedWake = isWakeUp && hasWakeUpBonusBeenAwarded(nowDate())
+                val alreadyAwardedWake = isWakeUp && hasWakeUpBonusBeenAwarded(activityDate)
                 if (!alreadyAwardedWake) {
                     val hasEvent = readableDatabase.rawQuery(
                         "SELECT 1 FROM score_events WHERE description LIKE ? AND event_type = 'PROOF_APPROVED'",
@@ -12318,7 +13118,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     ).use { it.moveToFirst() }
                     if (!hasEvent) {
                     addScoreEvent(
-                        date = nowDate(),
+                        date = activityDate,
                         isDevMode = false,
                         eventType = "PROOF_APPROVED",
                         description = "StrictBot Review: Proof Approved (+$pts pts) — $activityId — $reason",
@@ -12326,6 +13126,8 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                         audit = JSONObject().apply {
                             put("activity_id", activityId)
                             put("evidence_id", evId)
+                            put("submission_id", result.optString("submission_id"))
+                            put("reviewed_by", result.optString("reviewed_by", "Synchronized review"))
                             put("action", result.optString("action", "APPROVE"))
                             put("admin_note", reason)
                         }
@@ -12350,7 +13152,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 if (updated == 0) {
                     val reviewCategory = result.optString("category", details.optString("activity_category", details.optString("category", "")))
                     cvReview.put("evidence_id", evId)
-                    cvReview.put("date", nowDate())
+                    cvReview.put("date", activityDate)
                     cvReview.put("task_code", reviewCategory.ifBlank { result.optString("category", "HOURLY") })
                     cvReview.put("task_title", result.optString("task_title", "Hourly Checkpoint: ${reviewCategory.ifBlank { "Activity" }}"))
                     cvReview.put("file_path", "")
@@ -12700,10 +13502,10 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         }
     }
 
-    fun calculateWindowDisplay(hhmm: String, wakeupDeadline: Boolean = false, isGym: Boolean = false, durationMinutes: Int = GymWindowRules.DEFAULT_GYM_DURATION_MINUTES): String {
+    fun calculateWindowDisplay(hhmm: String, wakeupDeadline: Boolean = false, isGym: Boolean = false, durationMinutes: Int = GymWindowRules.DEFAULT_GYM_DURATION_MINUTES, scheduleDate: String = nowDate()): String {
         return try {
             if (wakeupDeadline) {
-                return "7:00 AM–9:30 AM"
+                return WindowStateRules.wakeUpWindowShortRange(isCollegeDayForWakeUp(scheduleDate))
             }
             if (isGym) {
                 return GymWindowRules.calculateGymWindow(nowDate(), hhmm, durationMinutes).windowDisplay
@@ -12761,7 +13563,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 }
             }
         } catch (_: Exception) {}
-        obj.put("wake_up_window", calculateWindowDisplay(obj.optString("wake_up_time", "07:00"), wakeupDeadline = true))
+        obj.put("wake_up_window", calculateWindowDisplay(obj.optString("wake_up_time", "07:00"), wakeupDeadline = true, scheduleDate = nextDate))
         obj.put("bath_window", calculateWindowDisplay(obj.optString("bath_time", "07:30")))
         val gymDur = obj.optInt("gym_duration_minutes", 90)
         obj.put("gym_window", GymWindowRules.calculateGymWindow(nextDate, obj.optString("gym_time", "18:00"), gymDur).windowDisplay)
@@ -13018,7 +13820,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     obj.put("custom_activities", JSONArray(c.getString(c.getColumnIndexOrThrow("custom_activities_json")) ?: "[]"))
                     obj.put("confirmed_at", c.getString(c.getColumnIndexOrThrow("confirmed_at")) ?: "")
                     obj.put("reminder_needed", c.getInt(c.getColumnIndexOrThrow("reminder_needed")) == 1)
-                    obj.put("wake_up_window", calculateWindowDisplay(obj.optString("wake_up_time", "07:00"), wakeupDeadline = true))
+                    obj.put("wake_up_window", calculateWindowDisplay(obj.optString("wake_up_time", "07:00"), wakeupDeadline = true, scheduleDate = date))
                     obj.put("bath_window", calculateWindowDisplay(obj.optString("bath_time", "07:30")))
                     val gymDur = obj.optInt("gym_duration_minutes", 90)
                     obj.put("gym_window", GymWindowRules.calculateGymWindow(date, obj.optString("gym_time", "18:00"), gymDur).windowDisplay)
@@ -13733,7 +14535,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 }
                 writableDatabase.execSQL(
                     "UPDATE scheduled_activities SET status = 'VERIFIED', points = CASE WHEN points > 0 THEN points ELSE ? END, attendance_status = 'PRESENT', validation_status = 'VERIFIED', submitted_at = ?, details_json = ? WHERE activity_id = ?",
-                    arrayOf(targetPoints, nowIso(), currentDetails.toString(), activityId)
+                    arrayOf<Any>(targetPoints, nowIso(), currentDetails.toString(), activityId)
                 )
             }
 
@@ -14134,6 +14936,108 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         } catch (_: Exception) {}
 
         return summaryObj
+    }
+
+    /**
+     * Reads a historical or current-day Daily Summary without mutating saved past snapshots.
+     * Past dates with saved snapshots return the immutable snapshot verbatim; past dates with no
+     * saved snapshot and no recorded DB rows return an explicit missing-history payload instead of
+     * synthesizing fake activities.
+     */
+    fun getDailySummaryForDate(date: String = nowDate(), isDevMode: Boolean = false): JSONObject {
+        val today = nowDate()
+        val devFlag = if (isDevMode) 1 else 0
+        if (date < today) {
+            try {
+                readableDatabase.rawQuery(
+                    "SELECT summary_json FROM daily_summary_snapshots WHERE date = ? AND account_id = 'user_lok' AND is_dev_mode = ?",
+                    arrayOf(date, devFlag.toString())
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        val saved = JSONObject(c.getString(0).orEmpty())
+                        saved.put("cached_snapshot", true)
+                        saved.put("has_saved_snapshot", true)
+                        saved.put("is_missing_history", false)
+                        return saved
+                    }
+                }
+            } catch (_: Exception) {}
+
+            val hasRecordedRows = try {
+                val actCnt = readableDatabase.rawQuery("SELECT COUNT(1) FROM scheduled_activities WHERE date = ?", arrayOf(date)).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+                val revCnt = readableDatabase.rawQuery("SELECT COUNT(1) FROM proof_reviews WHERE date = ?", arrayOf(date)).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+                val evCnt = readableDatabase.rawQuery("SELECT COUNT(1) FROM score_events WHERE date = ? AND is_dev_mode = ? AND COALESCE(hidden_by_reset_gen, 0) = 0", arrayOf(date, devFlag.toString())).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+                val focCnt = readableDatabase.rawQuery("SELECT COUNT(1) FROM focus_sessions WHERE date = ? AND is_dev_mode = ?", arrayOf(date, devFlag.toString())).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+                (actCnt + revCnt + evCnt + focCnt) > 0
+            } catch (_: Exception) { false }
+
+            if (!hasRecordedRows) {
+                return JSONObject().apply {
+                    put("date", date)
+                    put("account_id", "user_lok")
+                    put("timezone", "Asia/Kolkata")
+                    put("snapshot_version", 0)
+                    put("snapshot_hash", "")
+                    put("cached_snapshot", false)
+                    put("has_saved_snapshot", false)
+                    put("is_missing_history", true)
+                    put("activity_overview", JSONObject())
+                    put("productivity_breakdown", JSONObject())
+                    put("evidence_review", JSONObject())
+                    put("score_and_rewards", JSONObject())
+                    put("strictbot_summary", "No saved summary snapshot or activity history exists for $date.")
+                    put("observations", JSONArray())
+                    put("recommendations", JSONArray())
+                    put("formatted_text", "")
+                }
+            }
+        }
+        return getTruthfulDailySummary(date, isDevMode).apply {
+            put("has_saved_snapshot", true)
+            put("is_missing_history", false)
+        }
+    }
+
+    /** Returns persisted historical snapshots up to [days] ending at [endDate] without fabricating missing days. */
+    fun getSavedDailySummaryTrend(endDate: String = nowDate(), days: Int = 7, isDevMode: Boolean = false): List<JSONObject> {
+        val devFlag = if (isDevMode) 1 else 0
+        val out = mutableListOf<JSONObject>()
+        try {
+            val tz = TimeZone.getTimeZone("Asia/Kolkata")
+            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }
+            val endDt = sdf.parse(endDate) ?: return out
+            val cal = Calendar.getInstance(tz).apply {
+                time = endDt
+                add(Calendar.DAY_OF_YEAR, -(days - 1).coerceAtLeast(0))
+            }
+            val startDate = sdf.format(cal.time)
+            readableDatabase.rawQuery(
+                "SELECT date, summary_json FROM daily_summary_snapshots WHERE account_id = 'user_lok' AND is_dev_mode = ? AND date >= ? AND date <= ? ORDER BY date ASC",
+                arrayOf(devFlag.toString(), startDate, endDate)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val d = c.getString(0).orEmpty()
+                    val obj = runCatching { JSONObject(c.getString(1).orEmpty()) }.getOrNull() ?: continue
+                    val ov = obj.optJSONObject("activity_overview") ?: JSONObject()
+                    val sc = obj.optJSONObject("score_and_rewards") ?: JSONObject()
+                    val sched = ov.optInt("scheduled_tasks", 0)
+                    val ver = ov.optInt("verified_tasks", 0)
+                    val pct = if (obj.has("overall_productivity_pct")) {
+                        obj.optInt("overall_productivity_pct", 0).coerceIn(0, 100)
+                    } else if (sched > 0) {
+                        ((ver.toDouble() / sched.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                    } else 0
+                    out.add(JSONObject().apply {
+                        put("date", d)
+                        put("productivity_pct", pct)
+                        put("verified_tasks", ver)
+                        put("scheduled_tasks", sched)
+                        put("verified_score", sc.optInt("verified_score", 0))
+                    })
+                }
+            }
+        } catch (_: Exception) {}
+        return out
     }
 
     // =========================================================================
@@ -15247,5 +16151,39 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         reward.put("eligible", true)
         reward.put("reason", res.reason)
         return reward
+    }
+
+    fun migrateLegacyAccountScopeToUid(targetUid: String, legacyAlias: String = "user_lok"): Int {
+        val cleanUid = targetUid.trim()
+        val alias = legacyAlias.trim().ifBlank { "user_lok" }
+        if (cleanUid.isBlank() || cleanUid == alias) return 0
+        var migrated = 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.rawQuery(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'android_metadata'",
+                null
+            ).use { tc ->
+                val tables = mutableListOf<String>()
+                while (tc.moveToNext()) tables.add(tc.getString(0))
+                for (tbl in tables) {
+                    for (col in listOf("account_id", "user_id")) {
+                        if (hasColumn(db, tbl, col)) {
+                            runCatching {
+                                db.execSQL("UPDATE \"$tbl\" SET \"$col\" = ? WHERE \"$col\" = ?", arrayOf(cleanUid, alias))
+                                migrated++
+                            }
+                        }
+                    }
+                }
+            }
+            setConfigValue("active_firebase_uid", cleanUid)
+            setConfigValue("legacy_account_alias", alias)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return migrated
     }
 }

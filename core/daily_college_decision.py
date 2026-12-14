@@ -58,31 +58,32 @@ class DailyCollegeDecision:
         if day<current.date():raise GymDecisionError('HISTORICAL_DATE','Past college plans and proof history cannot be rewritten')
         if not isinstance(request_id,str) or not 8<=len(request_id)<=128:raise GymDecisionError('REQUEST_ID_REQUIRED','A stable planning request ID is required')
         plans=bath_plans if bath_plans is not None else BATH['college'] if attends else []
-        if not isinstance(plans,list) or (attends and not 1<=len(plans)<=2) or (not attends and not 0<=len(plans)<=2):
-            raise GymDecisionError('INVALID_BATH_PLAN','College days support 1 or 2 Bath plans; non-college days support up to 2 explicitly configured plans')
+        if not isinstance(plans,list):
+            raise GymDecisionError('INVALID_BATH_PLAN','Invalid Bath plans list')
+        if not attends and len(plans) > 1:
+            raise GymDecisionError('INVALID_BATH_PLAN','Bath 2 unavailable — No confirmed college schedule for today.')
+        if (attends and not 1<=len(plans)<=2) or (not attends and not 0<=len(plans)<=1):
+            raise GymDecisionError('INVALID_BATH_PLAN','College days support 1 or 2 Bath plans; non-college days support at most 1 Bath plan.')
         normalized=[]
         parsed_intervals=[]
         for occurrence,plan in enumerate(plans,1):
             if not isinstance(plan,dict):raise GymDecisionError('INVALID_BATH_PLAN','Invalid Bath plan')
             values={name:TimeWindowEngine.parse_time_24h(plan.get(name)) for name in ('planned_time','window_start','window_end')}
             if any(not value[0] for value in values.values()):raise GymDecisionError('INVALID_BATH_PLAN','Choose valid Bath times')
-            duration=plan.get('activity_duration_minutes',30 if attends and occurrence == 1 else BATH['reservation_minutes'])
+            duration=plan.get('activity_duration_minutes',30)
             if type(duration) is not int or not 1 <= duration <= 180:
                 raise GymDecisionError('INVALID_BATH_PLAN','Bath duration must be a whole number of minutes between 1 and 180')
-            if attends and occurrence == 1:
-                if duration != 30 or values['planned_time'][1] != '07:30' or values['window_end'][1] != '08:30' or values['window_start'][1] not in ('07:30', '08:00'):
-                    raise GymDecisionError('INVALID_BATH_PLAN', 'College-day Bath Session 1 is fixed at 07:30–08:00 with proof window 08:00–08:30')
-                act_start_min = values['planned_time'][2]
-                act_end_min = act_start_min + 30
-            else:
-                dur = duration
-                if not values['window_start'][2]<=values['planned_time'][2] or values['planned_time'][2]+dur>values['window_end'][2]:
-                    raise GymDecisionError('INVALID_BATH_PLAN','The planned Bath time must be inside its submission window')
-                act_start_min = values['planned_time'][2]
-                act_end_min = act_start_min + dur
-            for prev_start, prev_end in parsed_intervals:
-                if max(prev_start, act_start_min) < min(prev_end, act_end_min):
-                    raise GymDecisionError('INVALID_BATH_PLAN', 'Bath Session 1 and Bath Session 2 activity windows must not overlap')
+            act_start_min = values['planned_time'][2]
+            act_end_min = act_start_min + duration
+
+            # Enforce mandatory ordering and non-overlap: BATH1_START < BATH2_START and BATH1_END <= BATH2_START
+            if occurrence == 2 and parsed_intervals:
+                prev_start, prev_end = parsed_intervals[0]
+                if prev_start >= act_start_min:
+                    raise GymDecisionError('INVALID_BATH_PLAN', 'Bath 1 must precede Bath 2 (BATH1_START < BATH2_START)')
+                if prev_end > act_start_min:
+                    raise GymDecisionError('INVALID_BATH_PLAN', 'Bath 1 and Bath 2 intervals must not overlap (BATH1_END <= BATH2_START)')
+
             parsed_intervals.append((act_start_min, act_end_min))
             normalized.append(dict(occurrence=occurrence,activity_duration_minutes=duration,
                                    **{name:value[1] for name,value in values.items()}))
@@ -137,10 +138,41 @@ class DailyCollegeDecision:
                          h_item['points'],h_item.get('penalty_points',0),h_item.get('proof_requirements','ACTIVITY_LOG_AND_PHOTO'),
                          h_item['validation_rule'],h_item.get('is_enabled',1),h_item.get('required_by_admin',1),
                          h_item.get('schedule_id',''),h_item.get('schedule_version',1),h_item['details_json']))
+            # Keep WAKE_UP submission window synchronized with college (11:00) vs holiday (09:00) decision.
+            self._reconcile_wakeup_window(conn, account, date, attends, current, timezone)
             self.reconcile_bath_reservations(conn,account,date,current)
             result=dict(success=True,college_decision=record)
             conn.execute('INSERT INTO college_decision_requests VALUES(?,?,?,?)',(account,request_id,request_hash,json.dumps(result)))
             return result
+
+    @staticmethod
+    def _reconcile_wakeup_window(conn, account, date, attends, current, timezone_name='Asia/Kolkata'):
+        from core.window_state import wakeup_window_end_for_college
+        from core.time_window_engine import TimeWindowEngine, dt_to_iso
+        end_hm = wakeup_window_end_for_college(attends)
+        zone = ZoneInfo(timezone_name or 'Asia/Kolkata')
+        close_dt = datetime.strptime(f"{date} {end_hm}:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=zone)
+        warn_dt = close_dt - timedelta(minutes=1)
+        rows = conn.execute(
+            "SELECT * FROM scheduled_activities WHERE account_id=? AND date=? AND type='WAKE_UP'",
+            (account, date),
+        ).fetchall()
+        for row in rows:
+            if row['submitted_at'] or row['status'] not in ('SCHEDULED', 'UPCOMING', 'NOTIFIED', 'OPEN', 'MISSED'):
+                continue
+            start_dt = datetime.fromisoformat(row['window_start'])
+            dur_mins = max(1, int((close_dt - start_dt).total_seconds() // 60))
+            details = json.loads(row['details_json'] or '{}')
+            details['window_display'] = f"{TimeWindowEngine.format_time_12h(start_dt.strftime('%H:%M'))}–{TimeWindowEngine.format_time_12h(close_dt.strftime('%H:%M'))}"
+            new_status = 'OPEN' if (row['status'] == 'MISSED' and current.astimezone(zone) < close_dt) else row['status']
+            new_att = 'OPEN' if new_status == 'OPEN' else row['attendance_status']
+            conn.execute(
+                """UPDATE scheduled_activities
+                   SET window_end=?, closing_warning_time=?, window_duration_minutes=?,
+                       details_json=?, status=?, attendance_status=?
+                   WHERE activity_id=?""",
+                (dt_to_iso(close_dt), dt_to_iso(warn_dt), dur_mins, json.dumps(details), new_status, new_att, row['activity_id']),
+            )
 
     @staticmethod
     def reserved_hourly_target(planned):
@@ -190,7 +222,7 @@ class DailyCollegeDecision:
                 persisted=conn.execute('SELECT * FROM scheduled_activities WHERE activity_id=?',(item['activity_id'],)).fetchone()
                 if persisted:
                     old_detail=json.loads(persisted['details_json'] or '{}')
-                    if not persisted['is_enabled'] or persisted['status']=='CANCELLED':continue
+                    if not persisted['is_enabled'] or persisted['status'] in ('CANCELLED', 'FALSE_ACTIVITY_SCHEDULE'):continue
                     if persisted['status'] in MUTABLE_STATUSES and not DailyCollegeDecision._has_evidence(persisted,old_detail):
                         # Historical proof records never acquire a new deadline.
                         if current<datetime.fromisoformat(persisted['window_end']):
@@ -346,3 +378,58 @@ class DailyCollegeDecision:
                 conn.execute("UPDATE scheduled_activities SET status='CANCELLED',is_enabled=0 WHERE account_id=? AND date=? AND type='BATH' AND status IN ('SCHEDULED','UPCOMING','NOTIFIED','OPEN')", (account, date))
             self.reconcile_bath_reservations(conn, account, date, now_ist())
             return {"success": True, "message": "Bath activity cancelled and overlapping windows restored"}
+
+    def record_bath2_false_activity(self, account, date, activity_id=None, detection_info=None):
+        """
+        Marks Bath 2 as FALSE_ACTIVITY_SCHEDULE due to detected interactive PC usage.
+        Does not affect Bath 1.
+        Restores any hourly activities that were excused by this Bath 2.
+        Idempotent: if already marked FALSE_ACTIVITY_SCHEDULE, returns existing record.
+        """
+        detection_info = detection_info or {}
+        with self.db._connect() as conn:
+            self.ensure_schema(conn)
+            if activity_id:
+                row = conn.execute(
+                    "SELECT * FROM scheduled_activities WHERE account_id=? AND date=? AND activity_id=? AND type='BATH'",
+                    (account, date, activity_id)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM scheduled_activities WHERE account_id=? AND date=? AND type='BATH' AND (activity_id LIKE '%-BATH-2' OR details_json LIKE '%\"occurrence\": 2%')",
+                    (account, date)
+                ).fetchone()
+
+            if not row:
+                return {"success": False, "error": "Bath 2 activity not found for date."}
+
+            act_id = row['activity_id']
+            if row['status'] == 'FALSE_ACTIVITY_SCHEDULE':
+                return {
+                    "success": True,
+                    "already_marked": True,
+                    "activity_id": act_id,
+                    "status": "FALSE_ACTIVITY_SCHEDULE"
+                }
+
+            details = json.loads(row['details_json'] or '{}')
+            details['false_activity_detected'] = True
+            details['false_activity_reason'] = "Interactive PC usage detected during Bath 2 interval"
+            details['false_activity_detection'] = detection_info
+            details['false_activity_timestamp'] = detection_info.get('timestamp') or now_ist().isoformat()
+
+            conn.execute(
+                "UPDATE scheduled_activities SET status='FALSE_ACTIVITY_SCHEDULE', details_json=? WHERE activity_id=?",
+                (json.dumps(details), act_id)
+            )
+
+            # Reconcile so hourly windows previously excused by this Bath 2 are unsuppressed / restored
+            self.reconcile_bath_reservations(conn, account, date, now_ist())
+
+            logger.info("Bath 2 activity %s marked FALSE_ACTIVITY_SCHEDULE due to PC usage: %s", act_id, detection_info)
+            return {
+                "success": True,
+                "activity_id": act_id,
+                "status": "FALSE_ACTIVITY_SCHEDULE",
+                "detection_info": detection_info,
+            }

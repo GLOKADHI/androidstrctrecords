@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.Manifest
@@ -236,6 +238,7 @@ class WakeUpCameraSession(
                             )
                         }
                         frames++
+                        IndependentHeartbeatManager.recordFrameProduced()
                         log("frame=$sensorNs size=${bitmap!!.width}x${bitmap!!.height} detectorMs=${now - started} ageMs=$age face=${t.faceCount} quality=$quality stable=$stable light=${t.brightnessScore.toInt()}")
                         val result = t; val output = bitmap!!; bitmap = null
                         ui.post {
@@ -255,6 +258,7 @@ class WakeUpCameraSession(
                 override fun onOpened(device: CameraDevice) {
                     if (!running || token != epoch || !foreground) { device.close(); return }
                     camera = device; opening = false
+                    IndependentHeartbeatManager.updateCameraState(true, "CAPTURING")
                     try {
                         val surfaces = listOf(previewSurface!!, input.surface)
                         val request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
@@ -296,30 +300,61 @@ class WakeUpCameraSession(
         })
     }
 
+    @Volatile private var reusablePixels = IntArray(0)
+    @Volatile private var reusablePlaneBufs: Array<ByteArray>? = null
+
     private fun convertYuv(image: Image): Bitmap {
         val w = image.width; val h = image.height
         val planes = image.planes
-        val data = planes.map { p -> ByteArray(p.buffer.remaining()).also { p.buffer.duplicate().get(it) } }
-        val pixels = IntArray(w * h)
-        for (y in 0 until h) for (x in 0 until w) {
-            val yy = (data[0][y * planes[0].rowStride + x * planes[0].pixelStride].toInt() and 255) - 16
-            val u = (data[1][(y / 2) * planes[1].rowStride + (x / 2) * planes[1].pixelStride].toInt() and 255) - 128
-            val v = (data[2][(y / 2) * planes[2].rowStride + (x / 2) * planes[2].pixelStride].toInt() and 255) - 128
-            val r = ((298 * maxOf(0, yy) + 409 * v + 128) shr 8).coerceIn(0, 255)
-            val g = ((298 * maxOf(0, yy) - 100 * u - 208 * v + 128) shr 8).coerceIn(0, 255)
-            val b = ((298 * maxOf(0, yy) + 516 * u + 128) shr 8).coerceIn(0, 255)
-            pixels[y * w + x] = -0x1000000 or (r shl 16) or (g shl 8) or b
+        var bufs = reusablePlaneBufs
+        if (bufs == null || bufs.size != planes.size) {
+            bufs = Array(planes.size) { i -> ByteArray(planes[i].buffer.remaining()) }
+            reusablePlaneBufs = bufs
+        }
+        for (i in planes.indices) {
+            val need = planes[i].buffer.remaining()
+            if (bufs[i].size < need) bufs[i] = ByteArray(need)
+            planes[i].buffer.duplicate().get(bufs[i], 0, need)
+        }
+        val total = w * h
+        var pixels = reusablePixels
+        if (pixels.size != total) {
+            pixels = IntArray(total)
+            reusablePixels = pixels
+        }
+        val yRowStride = planes[0].rowStride; val yPixStride = planes[0].pixelStride
+        val uRowStride = planes[1].rowStride; val uPixStride = planes[1].pixelStride
+        val vRowStride = planes[2].rowStride; val vPixStride = planes[2].pixelStride
+        val yData = bufs[0]; val uData = bufs[1]; val vData = bufs[2]
+        for (y in 0 until h) {
+            val yRow = y * yRowStride
+            val uvRow = (y shr 1) * uRowStride
+            val vvRow = (y shr 1) * vRowStride
+            val outRow = y * w
+            for (x in 0 until w) {
+                val uvCol = x shr 1
+                val yy = (yData[yRow + x * yPixStride].toInt() and 255) - 16
+                val u = (uData[uvRow + uvCol * uPixStride].toInt() and 255) - 128
+                val v = (vData[vvRow + uvCol * vPixStride].toInt() and 255) - 128
+                val y298 = 298 * maxOf(0, yy)
+                val r = ((y298 + 409 * v + 128) shr 8).coerceIn(0, 255)
+                val g = ((y298 - 100 * u - 208 * v + 128) shr 8).coerceIn(0, 255)
+                val b = ((y298 + 516 * u + 128) shr 8).coerceIn(0, 255)
+                pixels[outRow + x] = -0x1000000 or (r shl 16) or (g shl 8) or b
+            }
         }
         return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
     }
 
     private fun releaseCamera() {
         ++epoch; opening = false; stable = 0; lastFaceBox = null
+        IndependentHeartbeatManager.updateCameraState(false, "IDLE")
         try { capture?.close() } catch (_: Throwable) {}; capture = null
         try { camera?.close() } catch (_: Throwable) {}; camera = null
         try { reader?.close() } catch (_: Throwable) {}; reader = null
         previewSurface?.release(); previewSurface = null
         cameraThread?.quitSafely(); cameraThread = null; cameraHandler = null
+        reusablePixels = IntArray(0); reusablePlaneBufs = null
     }
 
     fun stop() {

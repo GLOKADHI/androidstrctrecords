@@ -46,6 +46,8 @@ class AiHealthCoordinator:
     UI_STATUS_CHECKING = "AI STATUS: CHECKING"
     UI_STATUS_CONNECTED_TAUFA = "AI STATUS: CONNECTED – TAUFA AI"
     UI_STATUS_CONNECTED_OPENAI = "AI STATUS: CONNECTED – OPENAI FALLBACK"
+    UI_STATUS_CONNECTED_OLLAMA = "AI STATUS: CONNECTED – OLLAMA FALLBACK"
+    UI_STATUS_CONNECTED_LM_STUDIO = "AI STATUS: CONNECTED – LM STUDIO FALLBACK"
     UI_STATUS_DEGRADED = "AI STATUS: DEGRADED"
     UI_STATUS_UNAVAILABLE = "AI STATUS: UNAVAILABLE"
     UI_STATUS_OUTDATED = "AI STATUS: LAST CHECK OUTDATED"
@@ -88,6 +90,8 @@ class AiHealthCoordinator:
             "check_interval_ms": self.HEALTH_CHECK_INTERVAL_MS,
             "taufa_status": "NOT_CHECKED",
             "openai_status": "NOT_CHECKED",
+            "ollama_status": "NOT_CHECKED",
+            "ollama_vision_support": "CAPABILITY_UNKNOWN",
             "active_provider": "UNAVAILABLE",
             "last_successful_provider": "",
             "response_latency": 0,
@@ -174,6 +178,11 @@ class AiHealthCoordinator:
             safe_meta = profile_mgr.get_safe_metadata()
             rec["config_version"] = safe_meta.get("config_version", 1)
             rec["profiles"] = safe_meta.get("profiles", [])
+        except Exception:
+            pass
+        try:
+            from core.ollama_validator import OllamaManager
+            rec["ollama"] = OllamaManager.get_instance().get_safe_metadata()
         except Exception:
             pass
         return rec
@@ -384,6 +393,53 @@ class AiHealthCoordinator:
             "error": last_err,
         }
 
+    def _probe_ollama(self, request_id: str, timeout_sec: float = 10.0) -> Dict[str, Any]:
+        """
+        Sends a lightweight real health-check probe to configured Ollama server.
+        """
+        start_t = time.monotonic()
+        try:
+            from core.ollama_validator import OllamaManager, OllamaCapabilityDetector
+            mgr = OllamaManager.get_instance()
+            cfg = mgr.get_config()
+            if not cfg.enabled:
+                return {"ok": False, "status": "DISABLED", "latency_ms": 0, "error": "Ollama is disabled in settings."}
+            if not cfg.is_configured():
+                return {"ok": False, "status": "UNCONFIGURED", "latency_ms": 0, "error": "Ollama is not configured."}
+
+            cap, diag, lat = OllamaCapabilityDetector.detect_capabilities(
+                base_url=cfg.base_url,
+                model_name=cfg.model_name,
+                api_key=cfg.api_key if cfg.is_cloud() else None,
+                timeout=timeout_sec,
+            )
+
+            latency_ms = max(1, lat or int((time.monotonic() - start_t) * 1000))
+            if cap in ("VISION_SUPPORTED", "TEXT_ONLY"):
+                return {
+                    "ok": True,
+                    "status": "CONNECTED",
+                    "latency_ms": latency_ms,
+                    "vision_support": cap,
+                    "error": "",
+                }
+            return {
+                "ok": False,
+                "status": "UNAVAILABLE",
+                "latency_ms": latency_ms,
+                "vision_support": cap,
+                "error": diag,
+            }
+        except Exception as exc:
+            latency_ms = max(1, int((time.monotonic() - start_t) * 1000))
+            return {
+                "ok": False,
+                "status": "UNAVAILABLE",
+                "latency_ms": latency_ms,
+                "vision_support": "CAPABILITY_UNKNOWN",
+                "error": f"Ollama probe error: {exc}",
+            }
+
     def run_health_check(self, force: bool = False, reason: str = "scheduled_60m") -> Dict[str, Any]:
         """
         Executes a lightweight real health check if force=True or if the cached record
@@ -403,47 +459,106 @@ class AiHealthCoordinator:
             self._check_in_progress = True
 
         try:
-            # 1. Test Primary Provider: Taufa AI
-            taufa_res = self._probe_taufa_ai(request_id=request_id)
-            taufa_ok = bool(taufa_res.get("ok"))
-            taufa_status = str(taufa_res.get("status") or "UNAVAILABLE")
-            latency_ms = int(taufa_res.get("latency_ms") or 0)
-            last_error = str(taufa_res.get("error") or "")
+            # 0. Offline-first: prefer local LM Studio (google/gemma-4-e4b) before external cloud APIs
+            from core.lmstudio_validator import LMStudioValidator, is_offline_only
+            lmstudio_res = LMStudioValidator().probe()
+            offline_only = is_offline_only()
 
-            openai_status = existing.get("openai_status") or "STANDBY"
-            active_provider = "UNAVAILABLE"
-            last_successful_provider = existing.get("last_successful_provider") or ""
-            ui_status = self.UI_STATUS_UNAVAILABLE
-
-            if taufa_ok:
-                active_provider = "TAUFA_AI"
-                last_successful_provider = "TAUFA_AI"
-                ui_status = self.UI_STATUS_CONNECTED_TAUFA
+            if lmstudio_res.get("ok") and (offline_only or not TaufaAiValidator().is_configured()):
+                active_provider = "LM_STUDIO_FALLBACK"
+                last_successful_provider = "LM_STUDIO_FALLBACK"
+                ui_status = self.UI_STATUS_CONNECTED_LM_STUDIO
+                taufa_status = "OFFLINE_LOCAL_PREFERRED" if offline_only else "STANDBY"
+                openai_status = "OFFLINE_LOCAL_PREFERRED" if offline_only else "STANDBY"
+                ollama_status = "STANDBY"
+                ollama_vision = existing.get("ollama_vision_support") or "CAPABILITY_UNKNOWN"
+                latency_ms = 1
                 last_error = ""
-                if OpenAiFallbackValidator().is_configured():
-                    openai_status = "STANDBY"
-                else:
-                    openai_status = "UNCONFIGURED"
-            else:
-                # 2. Taufa AI unavailable -> Test Fallback Provider: Official OpenAI API
-                openai_res = self._probe_openai_fallback(request_id=request_id)
-                openai_ok = bool(openai_res.get("ok"))
-                openai_status = str(openai_res.get("status") or "UNAVAILABLE")
-                if openai_ok:
-                    active_provider = "OPENAI_FALLBACK"
-                    last_successful_provider = "OPENAI_FALLBACK"
-                    ui_status = self.UI_STATUS_CONNECTED_OPENAI
-                    latency_ms = int(openai_res.get("latency_ms") or latency_ms)
-                    last_error = f"Primary (Taufa AI) unavailable ({taufa_res.get('error')}); using OpenAI Fallback."
+            elif offline_only:
+                # Offline mode enabled but LM Studio not currently loaded: try Ollama locally without external API calls
+                ollama_res = self._probe_ollama(request_id=request_id)
+                ollama_ok = bool(ollama_res.get("ok"))
+                ollama_status = str(ollama_res.get("status") or "UNAVAILABLE")
+                ollama_vision = str(ollama_res.get("vision_support") or "CAPABILITY_UNKNOWN")
+                taufa_status = "OFFLINE_SKIPPED"
+                openai_status = "OFFLINE_SKIPPED"
+                if ollama_ok:
+                    active_provider = "OLLAMA_FALLBACK"
+                    last_successful_provider = "OLLAMA_FALLBACK"
+                    ui_status = self.UI_STATUS_CONNECTED_OLLAMA
+                    latency_ms = int(ollama_res.get("latency_ms") or 1)
+                    last_error = ""
                 else:
                     active_provider = "UNAVAILABLE"
-                    ui_status = (
-                        self.UI_STATUS_DEGRADED
-                        if (taufa_status == "DEGRADED" or openai_status == "DEGRADED")
-                        else self.UI_STATUS_UNAVAILABLE
-                    )
-                    err_parts = [p for p in [taufa_res.get("error"), openai_res.get("error")] if p]
-                    last_error = " | ".join(err_parts) if err_parts else "Both Taufa AI and OpenAI Fallback are unavailable."
+                    ui_status = self.UI_STATUS_UNAVAILABLE
+                    latency_ms = 0
+                    last_error = "Offline mode active: load google/gemma-4-e4b in LM Studio (127.0.0.1:1234)."
+            else:
+                # 1. Test Primary Provider: Taufa AI
+                taufa_res = self._probe_taufa_ai(request_id=request_id)
+                taufa_ok = bool(taufa_res.get("ok"))
+                taufa_status = str(taufa_res.get("status") or "UNAVAILABLE")
+                latency_ms = int(taufa_res.get("latency_ms") or 0)
+                last_error = str(taufa_res.get("error") or "")
+
+                openai_status = existing.get("openai_status") or "STANDBY"
+                active_provider = "UNAVAILABLE"
+                last_successful_provider = existing.get("last_successful_provider") or ""
+                ui_status = self.UI_STATUS_UNAVAILABLE
+
+                if taufa_ok:
+                    active_provider = "TAUFA_AI"
+                    last_successful_provider = "TAUFA_AI"
+                    ui_status = self.UI_STATUS_CONNECTED_TAUFA
+                    last_error = ""
+                    if OpenAiFallbackValidator().is_configured():
+                        openai_status = "STANDBY"
+                    else:
+                        openai_status = "UNCONFIGURED"
+                    ollama_status = "STANDBY"
+                    ollama_vision = existing.get("ollama_vision_support") or "CAPABILITY_UNKNOWN"
+                else:
+                    # 2. Taufa AI unavailable -> Check LM Studio / Official OpenAI API
+                    openai_res = ({"ok": False, "status": "STANDBY"} if lmstudio_res.get("ok")
+                                  else self._probe_openai_fallback(request_id=request_id))
+                    openai_ok = bool(openai_res.get("ok"))
+                    openai_status = str(openai_res.get("status") or "UNAVAILABLE")
+                    if lmstudio_res.get("ok"):
+                        active_provider = "LM_STUDIO_FALLBACK"
+                        last_successful_provider = active_provider
+                        ui_status = self.UI_STATUS_CONNECTED_LM_STUDIO
+                        last_error = "Taufa unavailable; LM Studio model available. Image inference is verified on each proof."
+                        ollama_status = "STANDBY"
+                        ollama_vision = existing.get("ollama_vision_support") or "CAPABILITY_UNKNOWN"
+                    elif openai_ok:
+                        active_provider = "OPENAI_FALLBACK"
+                        last_successful_provider = "OPENAI_FALLBACK"
+                        ui_status = self.UI_STATUS_CONNECTED_OPENAI
+                        latency_ms = int(openai_res.get("latency_ms") or latency_ms)
+                        last_error = f"Primary (Taufa AI) unavailable ({taufa_res.get('error')}); using OpenAI Fallback."
+                        ollama_status = "STANDBY"
+                        ollama_vision = existing.get("ollama_vision_support") or "CAPABILITY_UNKNOWN"
+                    else:
+                        # 3. OpenAI unavailable -> Test Fallback Provider: Ollama
+                        ollama_res = self._probe_ollama(request_id=request_id)
+                        ollama_ok = bool(ollama_res.get("ok"))
+                        ollama_status = str(ollama_res.get("status") or "UNAVAILABLE")
+                        ollama_vision = str(ollama_res.get("vision_support") or "CAPABILITY_UNKNOWN")
+                        if ollama_ok:
+                            active_provider = "OLLAMA_FALLBACK"
+                            last_successful_provider = "OLLAMA_FALLBACK"
+                            ui_status = self.UI_STATUS_CONNECTED_OLLAMA
+                            latency_ms = int(ollama_res.get("latency_ms") or latency_ms)
+                            last_error = f"Taufa AI and OpenAI unavailable; active on Ollama ({ollama_vision})."
+                        else:
+                            active_provider = "UNAVAILABLE"
+                            ui_status = (
+                                self.UI_STATUS_DEGRADED
+                                if (taufa_status == "DEGRADED" or openai_status == "DEGRADED" or ollama_status == "DEGRADED")
+                                else self.UI_STATUS_UNAVAILABLE
+                            )
+                            err_parts = [p for p in [taufa_res.get("error"), openai_res.get("error"), ollama_res.get("error")] if p]
+                            last_error = " | ".join(err_parts) if err_parts else "Taufa AI, OpenAI, and Ollama are unavailable."
 
             completed_ms = int(time.time() * 1000)
             next_ms = completed_ms + self.HEALTH_CHECK_INTERVAL_MS
@@ -455,6 +570,9 @@ class AiHealthCoordinator:
                 "check_interval_ms": self.HEALTH_CHECK_INTERVAL_MS,
                 "taufa_status": taufa_status,
                 "openai_status": openai_status,
+                "ollama_status": ollama_status,
+                "lm_studio": lmstudio_res,
+                "ollama_vision_support": ollama_vision,
                 "active_provider": active_provider,
                 "last_successful_provider": last_successful_provider,
                 "response_latency": latency_ms,
@@ -473,6 +591,11 @@ class AiHealthCoordinator:
                 safe_meta = profile_mgr.get_safe_metadata()
                 updated_record["config_version"] = safe_meta.get("config_version", 1)
                 updated_record["profiles"] = safe_meta.get("profiles", [])
+            except Exception:
+                pass
+            try:
+                from core.ollama_validator import OllamaManager
+                updated_record["ollama"] = OllamaManager.get_instance().get_safe_metadata()
             except Exception:
                 pass
             self._persist_record(updated_record)
@@ -518,6 +641,16 @@ class AiHealthCoordinator:
                     rec["taufa_status"] = "UNAVAILABLE"
                     if error_msg:
                         rec["last_error"] = error_msg
+            elif provider in ("LM_STUDIO_FALLBACK", "OLLAMA_FALLBACK"):
+                if success:
+                    rec["active_provider"] = provider
+                    rec["last_successful_provider"] = provider
+                    rec["ui_status"] = self.UI_STATUS_CONNECTED_LM_STUDIO if provider == "LM_STUDIO_FALLBACK" else self.UI_STATUS_CONNECTED_OLLAMA
+                    rec["last_error"] = ""
+                    rec["last_health_check_ms"] = now_ms
+                    rec["last_health_check"] = self._ms_to_iso(now_ms)
+                elif error_msg:
+                    rec["last_error"] = error_msg
             elif provider == "OPENAI_FALLBACK":
                 if success:
                     rec["openai_status"] = "CONNECTED"
@@ -564,9 +697,31 @@ class AiHealthCoordinator:
         validator = TaufaAiValidator()
         fb_validator = OpenAiFallbackValidator()
 
+        from core.lmstudio_validator import LMStudioValidator, is_offline_only
+        offline_only = is_offline_only()
+        lms = LMStudioValidator()
+        if (offline_only or active_provider == "LM_STUDIO_FALLBACK" or not validator.is_configured()) and lms.probe().get("ok"):
+            t_lms = time.monotonic()
+            lms_res = lms.validate_evidence(
+                submission_id=submission_id,
+                category=category,
+                description=description,
+                images=images,
+                timeout=120.0,
+            )
+            lat_lms = max(1, int((time.monotonic() - t_lms) * 1000))
+            if lms_res.score is not None and lms_res.validator_status not in ("UNCONFIGURED", "FAILED_RETRYABLE", "DISABLED"):
+                self.record_runtime_provider_outcome("LM_STUDIO_FALLBACK", True, latency_ms=lat_lms)
+                return lms_res
+            self.record_runtime_provider_outcome(
+                "LM_STUDIO_FALLBACK", False, latency_ms=lat_lms, error_msg=lms_res.reason
+            )
+            if offline_only:
+                return lms_res
+
         try_taufa = (
-            active_provider == "TAUFA_AI"
-            or validator.is_configured()
+            not offline_only
+            and (active_provider == "TAUFA_AI" or validator.is_configured())
         )
 
         taufa_res: Optional[TaufaValidationResult] = None
@@ -595,7 +750,7 @@ class AiHealthCoordinator:
                 )
 
         # Fallback to Official OpenAI API
-        if fb_validator.is_configured():
+        if fb_validator.is_configured() or active_provider in ("LM_STUDIO_FALLBACK", "OLLAMA_FALLBACK"):
             t1 = time.monotonic()
             fb_res = validator._try_openai_fallback(
                 submission_id=submission_id,
@@ -606,9 +761,7 @@ class AiHealthCoordinator:
             )
             lat = max(1, int((time.monotonic() - t1) * 1000))
             if fb_res is not None and fb_res.validator_status not in ("UNCONFIGURED", "FAILED_RETRYABLE", "DISABLED"):
-                fb_res.validation_provider = "OPENAI_FALLBACK"
-                fb_res.validator_id = "OPENAI_FALLBACK"
-                self.record_runtime_provider_outcome("OPENAI_FALLBACK", True, latency_ms=lat)
+                self.record_runtime_provider_outcome(fb_res.validation_provider, True, latency_ms=lat)
                 return fb_res
             else:
                 self.record_runtime_provider_outcome(

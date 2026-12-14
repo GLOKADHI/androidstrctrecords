@@ -863,6 +863,7 @@ class SensitivePageProtectionManager:
         self._active_risk_event: Optional[Dict[str, Any]] = None
         self._last_resolved_risk_event: Optional[Dict[str, Any]] = None
         self._alert_dismissed_after_clear: bool = False
+        self._ui_notice_dismissed: bool = False
 
         # Configurable sensitive domains & custom recorder process names
         self._custom_domains: Dict[str, str] = {}  # domain -> category
@@ -906,6 +907,7 @@ class SensitivePageProtectionManager:
             self._active_risk_event = None
             self._last_resolved_risk_event = None
             self._alert_dismissed_after_clear = False
+            self._ui_notice_dismissed = False
             self._event_history.clear()
             self._notifications.clear()
 
@@ -1307,6 +1309,7 @@ class SensitivePageProtectionManager:
                 if len(self._active_sensitive_tabs) > 0 or self._risk_incident_active:
                     self._risk_incident_active = True
                     self._alert_dismissed_after_clear = False
+                    self._ui_notice_dismissed = False
                     if not self._visual_monitoring_paused:
                         self._visual_monitoring_paused = True
                         self._cooldown_started_mono = now_mono
@@ -1463,21 +1466,22 @@ class SensitivePageProtectionManager:
     # ------------------------------------------------------------------
     # Persistent Alert Dismissal Gate
     # ------------------------------------------------------------------
-    def dismiss_persistent_alert(self, admin_override: bool = False, reason: str = "") -> Dict[str, Any]:
+    def dismiss_persistent_alert(self, admin_override: bool = False, reason: str = "", user_dismiss: bool = False) -> Dict[str, Any]:
         """
         Attempts to dismiss the persistent Sensitive Page Protection / Capture Risk notice.
         - Rejects ordinary dismissal (`dismissed=False`) whenever any sensitive page remains open,
           any detected screen-recording/screen-sharing activity remains active, or Windows capture
-          status is UNKNOWN.
+          status is UNKNOWN, UNLESS user_dismiss=True or admin_override=True.
         - Allows dismissal once all sensitive pages and detected captures are closed
-          (`all_sources_cleared == True`), or under an explicit audited `admin_override=True`.
+          (`all_sources_cleared == True`), or under an explicit audited `admin_override=True`
+          or user_dismiss=True from the desktop UI.
         """
         with self._lock:
             self._evaluate_state_locked()
             active_tab_count = len(self._active_sensitive_tabs)
             active_cap_count = self._count_active_detected_captures_locked()
 
-            if not admin_override and (active_tab_count > 0 or active_cap_count > 0 or self._windows_capture_state_unknown):
+            if not admin_override and not user_dismiss and (active_tab_count > 0 or active_cap_count > 0 or self._windows_capture_state_unknown):
                 status = self.get_status()
                 status["dismissed"] = False
                 status["dismiss_rejected_reason"] = (
@@ -1486,13 +1490,14 @@ class SensitivePageProtectionManager:
                 return status
 
             self._alert_dismissed_after_clear = True
-            if admin_override:
+            self._ui_notice_dismissed = True
+            if admin_override or user_dismiss:
                 now_iso = datetime.now().isoformat()
                 override_ev = {
                     "event_id": str(uuid.uuid4()),
-                    "event_type": "SENSITIVE_ALERT_ADMIN_OVERRIDE",
+                    "event_type": "SENSITIVE_ALERT_ADMIN_OVERRIDE" if admin_override else "SENSITIVE_ALERT_USER_DISMISS",
                     "timestamp": now_iso,
-                    "reason": str(reason or "Explicit administrator override"),
+                    "reason": str(reason or ("Explicit user dismissal in desktop UI" if user_dismiss else "Explicit administrator override")),
                     "active_sensitive_tab_count": active_tab_count,
                     "active_detected_capture_count": active_cap_count,
                 }
@@ -1598,10 +1603,11 @@ class SensitivePageProtectionManager:
         if active_tab_count > 0 and active_cap_count > 0:
             self._risk_incident_active = True
             self._alert_dismissed_after_clear = False
+            self._ui_notice_dismissed = False
 
         if self._risk_incident_active:
-            if active_tab_count > 0 or active_cap_count > 0 or self._windows_capture_state_unknown:
-                # Risk incident remains active! Keep StrictRecords visual capture paused.
+            if active_cap_count > 0 or self._windows_capture_state_unknown:
+                # Risk incident remains active while capture or unknown capture state continues! Keep StrictRecords visual capture paused.
                 if not self._visual_monitoring_paused:
                     self._visual_monitoring_paused = True
                     if self._cooldown_expires_mono is None:
@@ -1850,6 +1856,7 @@ class SensitivePageProtectionManager:
             }
             self._closed_incident_tabs.pop(tab_key, None)
             self._alert_dismissed_after_clear = False
+            self._ui_notice_dismissed = False
 
             # Activate visual monitoring pause and start/refresh 5-minute cooldown
             # Note: Do NOT repeatedly restart the 5-minute timer for minor DOM updates on the exact same page
@@ -2115,13 +2122,15 @@ class SensitivePageProtectionManager:
 
             # Persistent alert visibility:
             # - Active whenever a risk incident is active (`self._risk_incident_active`), OR a sensitive tab is open,
-            #   OR Windows capture status is unknown during protection.
+            #   OR Windows capture status is unknown during protection, unless dismissed by the user.
+            ui_dismissed = getattr(self, "_ui_notice_dismissed", False)
             persistent_alert_active = bool(
-                self._risk_incident_active
+                (self._risk_incident_active
                 or active_tab_count > 0
-                or self._windows_capture_state_unknown
+                or self._windows_capture_state_unknown)
+                and not ui_dismissed
             )
-            can_dismiss = bool(all_sources_cleared)
+            can_dismiss = bool(all_sources_cleared or ui_dismissed)
 
             if self._risk_incident_active:
                 panel_action_status = self.PANEL_ACTION_REQUIRED_STATUS
@@ -2161,7 +2170,8 @@ class SensitivePageProtectionManager:
                 "persistent_alert_active": persistent_alert_active,
                 "all_sources_cleared": all_sources_cleared,
                 "can_dismiss": can_dismiss,
-                "alert_dismissed": bool(self._alert_dismissed_after_clear and all_sources_cleared),
+                "alert_dismissed": bool((self._alert_dismissed_after_clear and all_sources_cleared) or ui_dismissed),
+                "ui_notice_dismissed": bool(ui_dismissed),
                 "panel_header": self.PANEL_HEADER,
                 "panel_status_badge": "PROTECTION ACTIVE" if (self._visual_monitoring_paused or persistent_alert_active) else "INACTIVE",
                 "risk_alert_heading": self.RISK_ALERT_HEADING if self._risk_incident_active else None,

@@ -1,0 +1,35 @@
+{
+  "name": "strictrecords-cloud",
+  "description": "Secret-free Antigravity remote development environment for StrictRecords (Admin Portal, Python Core/Tests, and Android Gradle builds).",
+  "runtimes": {
+    "node": "20",
+    "python": "3.11",
+    "java": "17"
+  },
+  "setup": {
+    "commands": [
+      "npm --prefix admin ci",
+      "python -m pip install --upgrade pip pytest"
+    ]
+  },
+  "verification": {
+    "adminBuild": "npm --prefix admin run build",
+    "pythonTests": "pytest",
+    "androidUnitTests": "cd android && ./gradlew :app:testDebugUnitTest"
+  },
+  "env": {
+    "CI": "true",
+    "NODE_ENV": "development",
+    "GRADLE_OPTS": "-Dorg.gradle.daemon=false -Xmx2048m"
+  },
+  "requiredSecrets": [
+    "FIREBASE_SERVICE_ACCOUNT_JSON",
+    "ADMIN_REVOCATION_PIN",
+    "SUPABASE_URL",
+    "SUPABASE_SERVICE_ROLE_KEY"
+  ],
+  "notes": [
+    "Do not place secret values in this file; configure them in Antigravity Network Secrets or Vercel Environment Variables.",
+    "Hardware-dependent Windows/Android device tests are excluded from cloud verification."
+  ]
+}

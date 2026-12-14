@@ -138,7 +138,7 @@ def main():
         agent_thread.start()
         print("[OK] Background Windows Activity & Discipline Agent active.")
 
-    server = create_server(host=args.host, port=args.port)
+    server = create_server(host=args.host, port=args.port, db=db, engine=engine, win_agent=agent)
     print(f"[OK] StrictRecords Server online at {app_url} (Listening on {args.host}:{args.port} for Wi-Fi & USB pairing)")
     print("[OK] User Cockpit & Admin Console ready.")
 

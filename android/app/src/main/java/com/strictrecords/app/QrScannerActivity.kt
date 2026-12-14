@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.Manifest
@@ -135,7 +137,7 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
 
     private fun buildScannerUi() {
         rootFrame = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#07090D"))
+            setBackgroundColor(Color.parseColor("#071B13"))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -171,7 +173,7 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(28), dp(20), dp(16))
-            background = pillBg("#CC0B0F19", 0)
+            background = pillBg("#E6071B13", 0)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -193,26 +195,28 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "📷 SCAN PC PAIRING QR CODE"
-            textSize = 15f
+            text = "Scan PC Pairing QR"
+            textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            letterSpacing = 0.04f
+            setTextColor(Color.parseColor("#F1F0E7"))
         })
         titleCol.addView(TextView(this).apply {
             text = "Open Windows StrictRoutines → Device Center → + Connect Android"
-            textSize = 11f
-            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 13.5f
+            setTextColor(Color.parseColor("#B5C8B9"))
         })
         headerRow.addView(titleCol)
 
         val closeBtn = TextView(this).apply {
-            text = "✕ CLOSE"
-            textSize = 11f
+            text = "✕ Close"
+            textSize = 13.5f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = pillBg("#1E293B", 99, "#475569", 1)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setTextColor(Color.parseColor("#F1F0E7"))
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            contentDescription = "Close QR scanner"
+            background = pillBg("#102B20", 99, "#2E5A42", 1)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
             setOnClickListener {
                 setResult(RESULT_CANCELED)
                 finish()
@@ -223,11 +227,11 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
 
         statusBanner = TextView(this).apply {
             text = "● Initializing camera..."
-            textSize = 12f
+            textSize = 14f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#10B981"))
-            background = pillBg("#131926", 12, "#3B82F6", 1)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setTextColor(Color.parseColor("#A6D69A"))
+            background = pillBg("#102B20", 14, "#244735", 1)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -242,7 +246,7 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(20), dp(16), dp(20), dp(28))
-            background = pillBg("#DD0B0F19", 0)
+            background = pillBg("#E6071B13", 0)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -261,11 +265,12 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
 
         val switchCamBtn = TextView(this).apply {
             text = "🔄 Flip Camera"
-            textSize = 12f
+            textSize = 14f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = pillBg("#1E293B", 99, "#6366F1", 1)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setTextColor(Color.parseColor("#F1F0E7"))
+            minHeight = dp(48)
+            background = pillBg("#102B20", 99, "#2E5A42", 1)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 rightMargin = dp(6)
             }
@@ -276,11 +281,12 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
 
         val torchBtn = TextView(this).apply {
             text = "🔦 Torch"
-            textSize = 12f
+            textSize = 14f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = pillBg("#1E293B", 99, "#06B6D4", 1)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setTextColor(Color.parseColor("#F1F0E7"))
+            minHeight = dp(48)
+            background = pillBg("#102B20", 99, "#D4B56B", 1)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 leftMargin = dp(6)
             }
@@ -291,12 +297,13 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
         bottomBar.addView(controlRow)
 
         val manualBtn = TextView(this).apply {
-            text = "⌨️ Enter Pairing Code Manually Instead"
-            textSize = 12.5f
+            text = "⌨️ Enter Pairing Code Manually"
+            textSize = 14.5f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#93C5FD"))
-            background = pillBg("#172554", 99, "#3B82F6", 1)
-            setPadding(dp(18), dp(11), dp(18), dp(11))
+            setTextColor(Color.parseColor("#A6D69A"))
+            minHeight = dp(48)
+            background = pillBg("#244735", 99, "#A6D69A", 1)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -316,7 +323,7 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(24), dp(24), dp(24), dp(24))
-            background = pillBg("#F2131926", 24, "#6366F1", 1)
+            background = pillBg("#F2102B20", 24, "#2E5A42", 1)
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -330,9 +337,9 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
 
         stateTitleTv = TextView(this).apply {
             text = "Camera Permission Required"
-            textSize = 17f
+            textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#F1F0E7"))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -343,8 +350,8 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
 
         stateDescTv = TextView(this).apply {
             text = "StrictRoutines needs camera access to scan the one-time pairing QR code displayed on your Windows PC."
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 14f
+            setTextColor(Color.parseColor("#B5C8B9"))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -354,11 +361,12 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
         stateOverlayContainer.addView(stateDescTv)
 
         stateActionBtn = TextView(this).apply {
-            text = "GRANT CAMERA PERMISSION"
-            textSize = 13f
+            text = "Grant Camera Permission"
+            textSize = 15f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = pillBg("#6366F1", 99)
+            setTextColor(Color.parseColor("#071B13"))
+            minHeight = dp(48)
+            background = pillBg("#A6D69A", 99)
             setPadding(dp(20), dp(12), dp(20), dp(12))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
@@ -369,12 +377,13 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
         stateOverlayContainer.addView(stateActionBtn)
 
         stateSecondaryBtn = TextView(this).apply {
-            text = "ENTER PAIRING CODE MANUALLY"
-            textSize = 12f
+            text = "Enter Pairing Code Manually"
+            textSize = 14f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#94A3B8"))
-            background = pillBg("#1E293B", 99, "#475569", 1)
-            setPadding(dp(18), dp(10), dp(18), dp(10))
+            setTextColor(Color.parseColor("#F1F0E7"))
+            minHeight = dp(48)
+            background = pillBg("#244735", 99, "#2E5A42", 1)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -863,22 +872,22 @@ class QrScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCall
      */
     private inner class ScannerReticleView(context: Context) : View(context) {
         private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#8807090D")
+            color = Color.parseColor("#88071B13")
             style = Paint.Style.FILL
         }
         private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#6366F1")
+            color = Color.parseColor("#2E5A42")
             style = Paint.Style.STROKE
             strokeWidth = dp(2).toFloat()
         }
         private val cornerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#10B981")
+            color = Color.parseColor("#A6D69A")
             style = Paint.Style.STROKE
             strokeWidth = dp(5).toFloat()
             strokeCap = Paint.Cap.ROUND
         }
         private val laserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#CC8B5CF6")
+            color = Color.parseColor("#CCD4B56B")
             style = Paint.Style.STROKE
             strokeWidth = dp(3).toFloat()
         }

@@ -1,0 +1,1493 @@
+rules_version = '2';
+
+// =============================================================================
+// StrictRecords Cloud Firestore Security Rules (Prototype)
+// Target Firebase Project: strict-records-6d0ab
+//
+// Assumed Data Model
+// =============================================================================
+//
+// 1. Collection: /workspaces/{workspaceId}
+//    Document ID: workspaceId (1..128 chars; typically Firebase UID or shared workspace ID e.g. "user_lok")
+//    Fields:
+//      - owner_uid: string (required when workspaceId != request.auth.uid, 1..128 chars) - Firebase Auth UID of workspace owner
+//      - workspace_id: string (optional, 1..128 chars)
+//      - workspace_name / display_name: string (optional, <= 120 chars)
+//      - created_at: string|timestamp (optional)
+//      - updated_at: string|timestamp (optional)
+//      - server_version_ms: number (optional, >= 0)
+//      - server_updated_at: timestamp (optional)
+//      - active: bool (optional)
+//
+// 2. Collection: /pair_codes/{code}
+//    Document ID: code (6..32 alphanumeric/dash/underscore chars; short-lived pairing handoff)
+//    Access: get only for authenticated users (NO list); create/update/delete by owner only
+//    Fields:
+//      - code: string (optional, 6..32 chars)
+//      - owner_uid: string (required, immutable, == request.auth.uid on create)
+//      - workspace_id: string (required, immutable, 1..128 chars, owned by owner_uid)
+//      - expires_at_ms: number (required, > request.time.toMillis() and <= +24h on create)
+//      - created_at_ms: number (optional, >= 0)
+//      - created_at: string|timestamp (optional)
+//      - device_name: string (optional, <= 120 chars)
+//      - role: string (optional, 'member' | 'device')
+//      - used: bool (optional)
+//      - server_version_ms: number (optional, >= 0)
+//      - server_updated_at: timestamp (optional)
+//
+// 3. Subcollections under /workspaces/{workspaceId}:
+//    Common Sync Envelope (added by WindowsFirebaseSyncClient & FirebaseFirestoreSyncEngine):
+//      - entity_table: string (optional, <= 64)
+//      - entity_key: string (optional, <= 240)
+//      - operation_id: string (optional, <= 128)
+//      - source_device_id: string (optional, <= 128)
+//      - user_id: string (optional, <= 128)
+//      - workspace_id: string (optional, <= 128)
+//      - is_deleted: bool (optional)
+//      - server_version_ms: number (optional/required on synced docs, >= 0)
+//      - server_updated_at: timestamp (optional)
+//      - updated_at: string|timestamp (optional)
+//      - created_at: string|timestamp (optional)
+//
+//    3a. meta/{docId} (e.g. meta/profile) - Owner-writable profile & verified score metadata
+//    3b. members/{memberUid} - Multi-device/shared workspace membership (owner-managed, invite join, self-leave)
+//    3c. devices/{deviceId} - Registered Windows/Android devices in the workspace
+//    3d. user_settings/{settingId} - Synced non-secret system_config key/value pairs
+//    3e. schedules/{scheduleId} - Daily routine schedules (wake, bath, gym, custom_activities, lock flags)
+//    3f. points_transactions/{txId} - Append-only score_events ledger (no delete, no soft-delete, immutable core fields)
+//    3g. evidence/{evidenceId} - Evidence submission metadata & AI evaluation status (paths validated against traversal)
+//    3h. strict_sessions/{sessionId} - Active/past Strict Session state and phase metadata
+//    3i. family_mode/{docId} - Family Mode schedule/session state
+//    3j. rewards/{rewardId} - YouTube / Early-Sleep reward records
+//    3k. health_domain_records/{recordKey} - Live Food / Hydration / Sleep / Health domain snapshots
+//    3l. strict_session_notes/{noteId} - Study session markdown notes (bounded <= 100KB)
+//    3m. strict_session_note_snapshots/{snapshotId} - Immutable/versioned note revision snapshots & AI evals
+//    3n. activity_logs/{logId} - Monitoring service usage reports, lifecycle & violation events
+//    3o. device_heartbeats/{deviceId} - Live independent transport & capture health heartbeats
+//    3p. verified_places/{placeId} - Registered geofenced places for Windows PC & Android APK
+//    3q. admin_commands/{commandId} - Admin-queued remote commands executed/acknowledged by workspace devices
+//    3r. preferences/{prefId} - Workspace UI preferences (e.g. theme_mode)
+//
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Core Authentication & Validation Helper Functions
+    // -------------------------------------------------------------------------
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isFirebaseAdmin() {
+      return isAuthenticated() &&
+             (
+               request.auth.token.get('admin', false) == true ||
+               request.auth.token.get('role', '') == 'admin'
+             );
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function validStringLength(data, field, minLen, maxLen) {
+      return data[field] is string &&
+             data[field].size() >= minLen &&
+             data[field].size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    function isValidNullableString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptionalNumberRange(data, field, minVal, maxVal) {
+      return !(field in data) ||
+             (data[field] is number &&
+              data[field] >= minVal &&
+              data[field] <= maxVal);
+    }
+
+    function isOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] is timestamp;
+    }
+
+    function isOptionalStringOrTimestamp(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] is timestamp ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+             url.size() <= 1024 &&
+             (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidOptionalUrlOrEmpty(data, field) {
+      return !(field in data) ||
+             data[field] == "" ||
+             isValidUrl(data[field]);
+    }
+
+    function isValidList(val, maxSize) {
+      return val is list && val.size() <= maxSize;
+    }
+
+    function isOptionalList(data, field, maxSize) {
+      return !(field in data) || isValidList(data[field], maxSize);
+    }
+
+    function isOptionalMap(data, field, maxKeys) {
+      return !(field in data) ||
+             (data[field] is map && data[field].keys().size() <= maxKeys);
+    }
+
+    // -------------------------------------------------------------------------
+    // Workspace Identity & Authorization Helpers
+    // -------------------------------------------------------------------------
+
+    function isValidWorkspaceId(workspaceId) {
+      return workspaceId is string &&
+             workspaceId.size() >= 1 &&
+             workspaceId.size() <= 128 &&
+             !workspaceId.matches(".*[/\\\\].*");
+    }
+
+    function workspaceDocPath(workspaceId) {
+      return /databases/$(database)/documents/workspaces/$(workspaceId);
+    }
+
+    function memberDocPath(workspaceId, uid) {
+      return /databases/$(database)/documents/workspaces/$(workspaceId)/members/$(uid);
+    }
+
+    // Used on /workspaces/{workspaceId} directly (uses `resource` without extra get())
+    function isWorkspaceOwnerDirect(workspaceId) {
+      return isAuthenticated() &&
+             isValidWorkspaceId(workspaceId) &&
+             (
+               workspaceId == request.auth.uid ||
+               (resource != null && resource.data.owner_uid == request.auth.uid)
+             );
+    }
+
+    // Used on subcollections under /workspaces/{workspaceId}
+    function isWorkspaceOwner(workspaceId) {
+      return isAuthenticated() &&
+             isValidWorkspaceId(workspaceId) &&
+             (
+               workspaceId == request.auth.uid ||
+               (
+                 exists(workspaceDocPath(workspaceId)) &&
+                 get(workspaceDocPath(workspaceId)).data.owner_uid == request.auth.uid
+               )
+             );
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isAuthenticated() &&
+             isValidWorkspaceId(workspaceId) &&
+             exists(memberDocPath(workspaceId, request.auth.uid)) &&
+             get(memberDocPath(workspaceId, request.auth.uid)).data.get('active', true) != false;
+    }
+
+    function isWorkspaceAuthorizedDirect(workspaceId) {
+      return isWorkspaceOwnerDirect(workspaceId) || isWorkspaceMember(workspaceId);
+    }
+
+    function isWorkspaceAuthorized(workspaceId) {
+      return isWorkspaceOwner(workspaceId) || isWorkspaceMember(workspaceId);
+    }
+
+    // Common sync envelope validator for workspace subcollection documents
+    function isValidSyncEnvelope(data) {
+      return data.keys().size() <= 60 &&
+             isValidOptionalString(data, 'entity_table', 1, 64) &&
+             isValidOptionalString(data, 'entity_key', 1, 240) &&
+             isValidOptionalString(data, 'operation_id', 0, 128) &&
+             isValidOptionalString(data, 'source_device_id', 0, 128) &&
+             isValidOptionalString(data, 'user_id', 0, 128) &&
+             isValidOptionalString(data, 'workspace_id', 0, 128) &&
+             isOptionalBool(data, 'is_deleted') &&
+             isOptionalNumberRange(data, 'server_version_ms', 0, 9999999999999) &&
+             isOptionalTimestamp(data, 'server_updated_at') &&
+             isOptionalStringOrTimestamp(data, 'updated_at', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'created_at', 0, 64);
+    }
+
+    function isNotTombstone(data) {
+      return data.get('is_deleted', false) == false;
+    }
+
+    function isValidSyncedWorkspaceRecord(data) {
+      return data.keys().size() <= 64 &&
+             (!('user_id' in data) || (data.user_id is string && data.user_id.size() <= 128));
+    }
+
+    // -------------------------------------------------------------------------
+    // Domain Validators
+    // -------------------------------------------------------------------------
+
+    function isValidWorkspaceDoc(data, workspaceId) {
+      let allowed = [
+        'owner_uid', 'workspace_id', 'workspace_name', 'display_name',
+        'active', 'created_at', 'updated_at', 'server_version_ms',
+        'server_updated_at'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             (
+               workspaceId == request.auth.uid
+                 ? (!('owner_uid' in data) || validStringLength(data, 'owner_uid', 1, 128))
+                 : ('owner_uid' in data && validStringLength(data, 'owner_uid', 1, 128))
+             ) &&
+             isValidOptionalString(data, 'workspace_id', 1, 128) &&
+             (!('workspace_id' in data) || data.workspace_id == workspaceId) &&
+             isValidOptionalString(data, 'workspace_name', 0, 120) &&
+             isValidOptionalString(data, 'display_name', 0, 120) &&
+             isOptionalBool(data, 'active') &&
+             isOptionalStringOrTimestamp(data, 'created_at', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'updated_at', 0, 64) &&
+             isOptionalNumberRange(data, 'server_version_ms', 0, 9999999999999) &&
+             isOptionalTimestamp(data, 'server_updated_at');
+    }
+
+    function isValidPairCodeId(code) {
+      return code is string &&
+             code.size() >= 6 &&
+             code.size() <= 32 &&
+             code.matches("^[A-Za-z0-9_-]+$");
+    }
+
+    function isValidPairCode(data) {
+      let allowed = [
+        'code', 'owner_uid', 'workspace_id', 'expires_at_ms', 'created_at_ms',
+        'created_at', 'device_name', 'role', 'used', 'server_version_ms',
+        'server_updated_at'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             ('owner_uid' in data) && validStringLength(data, 'owner_uid', 1, 128) &&
+             ('workspace_id' in data) && isValidWorkspaceId(data.workspace_id) &&
+             ('expires_at_ms' in data) && data.expires_at_ms is number && data.expires_at_ms > 0 &&
+             isValidOptionalString(data, 'code', 6, 32) &&
+             isOptionalNumberRange(data, 'created_at_ms', 0, 9999999999999) &&
+             isOptionalStringOrTimestamp(data, 'created_at', 0, 64) &&
+             isValidOptionalString(data, 'device_name', 0, 120) &&
+             (!('role' in data) || data.role in ['member', 'device']) &&
+             isOptionalBool(data, 'used') &&
+             isOptionalNumberRange(data, 'server_version_ms', 0, 9999999999999) &&
+             isOptionalTimestamp(data, 'server_updated_at');
+    }
+
+    function hasValidPairingInvite(workspaceId, data) {
+      return ('pair_code' in data) &&
+             isValidPairCodeId(data.pair_code) &&
+             exists(/databases/$(database)/documents/pair_codes/$(data.pair_code)) &&
+             get(/databases/$(database)/documents/pair_codes/$(data.pair_code)).data.workspace_id == workspaceId &&
+             get(/databases/$(database)/documents/pair_codes/$(data.pair_code)).data.expires_at_ms is number &&
+             get(/databases/$(database)/documents/pair_codes/$(data.pair_code)).data.expires_at_ms > request.time.toMillis();
+    }
+
+    function isValidMemberDoc(data, workspaceId, memberUid) {
+      let allowed = [
+        'uid', 'member_uid', 'workspace_id', 'role', 'active', 'display_name',
+        'device_id', 'device_name', 'pair_code', 'joined_at', 'joined_at_ms',
+        'updated_at', 'server_version_ms', 'server_updated_at'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             (!('uid' in data) || data.uid == memberUid) &&
+             (!('member_uid' in data) || data.member_uid == memberUid) &&
+             (!('workspace_id' in data) || data.workspace_id == workspaceId) &&
+             (!('role' in data) || data.role in ['owner', 'member', 'device']) &&
+             isOptionalBool(data, 'active') &&
+             isValidOptionalString(data, 'display_name', 0, 120) &&
+             isValidOptionalString(data, 'device_id', 0, 128) &&
+             isValidOptionalString(data, 'device_name', 0, 120) &&
+             isValidOptionalString(data, 'pair_code', 6, 32) &&
+             isOptionalStringOrTimestamp(data, 'joined_at', 0, 64) &&
+             isOptionalNumberRange(data, 'joined_at_ms', 0, 9999999999999) &&
+             isOptionalStringOrTimestamp(data, 'updated_at', 0, 64) &&
+             isOptionalNumberRange(data, 'server_version_ms', 0, 9999999999999) &&
+             isOptionalTimestamp(data, 'server_updated_at');
+    }
+
+    function isValidMetaDoc(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'display_name', 'confirmed_score', 'streak_days', 'workspace_name',
+        'timezone', 'avatar_url', 'owner_uid'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             isValidOptionalString(data, 'display_name', 0, 120) &&
+             isOptionalNumberRange(data, 'confirmed_score', 0, 100000000) &&
+             isOptionalNumberRange(data, 'streak_days', 0, 100000) &&
+             isValidOptionalString(data, 'workspace_name', 0, 120) &&
+             isValidOptionalString(data, 'timezone', 0, 64) &&
+             isValidOptionalUrlOrEmpty(data, 'avatar_url') &&
+             isValidOptionalString(data, 'owner_uid', 1, 128);
+    }
+
+    function isValidDeviceDoc(data, deviceId) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'device_id', 'device_name', 'platform', 'app_version', 'apk_version',
+        'os_version', 'owner_uid', 'member_uid', 'status', 'active',
+        'registered_at', 'last_seen_at', 'last_seen_ms', 'push_token',
+        'capabilities'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             isValidOptionalString(data, 'device_id', 1, 128) &&
+             (!('device_id' in data) || data.device_id == deviceId) &&
+             isValidOptionalString(data, 'device_name', 0, 120) &&
+             isValidOptionalString(data, 'platform', 0, 40) &&
+             isValidOptionalString(data, 'app_version', 0, 40) &&
+             isValidOptionalString(data, 'apk_version', 0, 40) &&
+             isValidOptionalString(data, 'os_version', 0, 64) &&
+             isValidOptionalString(data, 'owner_uid', 0, 128) &&
+             isValidOptionalString(data, 'member_uid', 0, 128) &&
+             isValidOptionalString(data, 'status', 0, 40) &&
+             isOptionalBool(data, 'active') &&
+             isOptionalStringOrTimestamp(data, 'registered_at', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'last_seen_at', 0, 64) &&
+             isOptionalNumberRange(data, 'last_seen_ms', 0, 9999999999999) &&
+             isValidOptionalString(data, 'push_token', 0, 512) &&
+             (
+               !('capabilities' in data) ||
+               isValidList(data.capabilities, 30) ||
+               (data.capabilities is map && data.capabilities.keys().size() <= 30)
+             );
+    }
+
+    function isValidUserSetting(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'setting_key', 'setting_value', 'authority', 'client_updated_at'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             isValidOptionalString(data, 'setting_key', 1, 200) &&
+             isValidOptionalString(data, 'authority', 0, 40) &&
+             isOptionalStringOrTimestamp(data, 'client_updated_at', 0, 64) &&
+             (
+               !('setting_value' in data) ||
+               (data.setting_value is string && data.setting_value.size() <= 32768) ||
+               (
+                 data.setting_value is map &&
+                 data.setting_value.keys().size() <= 16 &&
+                 (
+                   !('value' in data.setting_value) ||
+                   !(data.setting_value.value is string) ||
+                   data.setting_value.value.size() <= 32768
+                 )
+               )
+             );
+    }
+
+    function isValidSchedule(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'schedule_id', 'schedule_version', 'schedule_date', 'timezone',
+        'status', 'wake_up_time', 'bath_time', 'gym_time',
+        'gym_duration_minutes', 'gym_enabled', 'gym_required_by_admin',
+        'custom_activities', 'confirmed_at', 'confirmed_by_device',
+        'is_locked', 'locked_at'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             (!isNotTombstone(data) || !('schedule_id' in data) || validStringLength(data, 'schedule_id', 1, 128)) &&
+             isOptionalNumberRange(data, 'schedule_version', 0, 1000000) &&
+             isValidOptionalString(data, 'schedule_date', 0, 32) &&
+             isValidOptionalString(data, 'timezone', 0, 64) &&
+             isValidOptionalString(data, 'status', 0, 40) &&
+             isValidOptionalString(data, 'wake_up_time', 0, 16) &&
+             isValidOptionalString(data, 'bath_time', 0, 16) &&
+             isValidOptionalString(data, 'gym_time', 0, 16) &&
+             isOptionalNumberRange(data, 'gym_duration_minutes', 0, 1440) &&
+             isOptionalBool(data, 'gym_enabled') &&
+             isOptionalBool(data, 'gym_required_by_admin') &&
+             isOptionalList(data, 'custom_activities', 50) &&
+             isOptionalStringOrTimestamp(data, 'confirmed_at', 0, 64) &&
+             isValidOptionalString(data, 'confirmed_by_device', 0, 128) &&
+             isOptionalBool(data, 'is_locked') &&
+             isOptionalStringOrTimestamp(data, 'locked_at', 0, 64);
+    }
+
+    function isValidPointsTransaction(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'event_id', 'tx_date', 'date', 'event_type', 'device_id',
+        'description', 'points', 'rule_version', 'audit', 'account_id',
+        'timestamp', 'ledger_state', 'ledger_generation', 'reset_generation'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             ('event_id' in data) && validStringLength(data, 'event_id', 1, 240) &&
+             ('points' in data) && data.points is int && data.points >= -1000000 && data.points <= 1000000 &&
+             ('event_type' in data) && validStringLength(data, 'event_type', 1, 80) &&
+             isValidOptionalString(data, 'tx_date', 0, 32) &&
+             isValidOptionalString(data, 'date', 0, 32) &&
+             isValidOptionalString(data, 'device_id', 0, 128) &&
+             isValidOptionalString(data, 'description', 0, 500) &&
+             isOptionalNumberRange(data, 'rule_version', 0, 10000) &&
+             isOptionalMap(data, 'audit', 32) &&
+             isValidOptionalString(data, 'account_id', 0, 128) &&
+             isOptionalStringOrTimestamp(data, 'timestamp', 0, 64) &&
+             (
+               !('ledger_state' in data) ||
+               (
+                 data.ledger_state is string &&
+                 data.ledger_state in ['PROVISIONAL', 'CONFIRMED', 'REJECTED', 'REVOKED']
+               )
+             ) &&
+             isOptionalNumberRange(data, 'ledger_generation', 0, 1000000) &&
+             isOptionalNumberRange(data, 'reset_generation', 0, 1000000);
+    }
+
+    function isValidEvidenceStoragePath(pathVal) {
+      return pathVal is string &&
+             pathVal.size() <= 512 &&
+             !pathVal.matches(".*\\.\\..*") &&
+             (
+               pathVal == "" ||
+               pathVal.matches("^evidence/[A-Za-z0-9._-]+/.*") ||
+               pathVal.matches("^on_device_gemma/.*")
+             );
+    }
+
+    function isValidEvidenceDoc(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'evidence_id', 'submission_id', 'activity_id', 'session_id',
+        'task_category', 'task_type', 'task_code', 'slot_id',
+        'evidence_date', 'date', 'storage_path', 'download_url',
+        'file_name', 'mime_type', 'file_size_bytes', 'sha256_checksum',
+        'sha256_hash', 'validation_status', 'ai_validation_status',
+        'evaluator_output', 'points_awarded', 'hourly_occurrence_id',
+        'notes', 'reviewed_at', 'reviewed_by', 'submitted_at',
+        'decision', 'reason_note'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             isValidOptionalString(data, 'evidence_id', 0, 240) &&
+             isValidOptionalString(data, 'submission_id', 0, 240) &&
+             isValidOptionalString(data, 'activity_id', 0, 128) &&
+             isValidOptionalString(data, 'session_id', 0, 128) &&
+             isValidOptionalString(data, 'task_category', 0, 80) &&
+             isValidOptionalString(data, 'task_type', 0, 80) &&
+             isValidNullableString(data, 'task_code', 0, 80) &&
+             isValidNullableString(data, 'slot_id', 0, 128) &&
+             isValidOptionalString(data, 'evidence_date', 0, 32) &&
+             isValidOptionalString(data, 'date', 0, 32) &&
+             (!('storage_path' in data) || isValidEvidenceStoragePath(data.storage_path)) &&
+             isValidOptionalUrlOrEmpty(data, 'download_url') &&
+             isValidOptionalString(data, 'file_name', 0, 256) &&
+             isValidOptionalString(data, 'mime_type', 0, 100) &&
+             isOptionalNumberRange(data, 'file_size_bytes', 0, 524288000) &&
+             isValidOptionalString(data, 'sha256_checksum', 0, 128) &&
+             isValidNullableString(data, 'sha256_hash', 0, 128) &&
+             isValidOptionalString(data, 'validation_status', 0, 80) &&
+             isValidOptionalString(data, 'ai_validation_status', 0, 80) &&
+             (
+               !('evaluator_output' in data) ||
+               (data.evaluator_output is string && data.evaluator_output.size() <= 8192) ||
+               (data.evaluator_output is map && data.evaluator_output.keys().size() <= 32)
+             ) &&
+             isOptionalNumberRange(data, 'points_awarded', -100000, 100000) &&
+             isValidOptionalString(data, 'hourly_occurrence_id', 0, 128) &&
+             isValidOptionalString(data, 'notes', 0, 2000) &&
+             (
+               !('reviewed_at' in data) ||
+               data.reviewed_at == null ||
+               data.reviewed_at is timestamp ||
+               (data.reviewed_at is string && data.reviewed_at.size() <= 64)
+             ) &&
+             isValidNullableString(data, 'reviewed_by', 0, 128) &&
+             (
+               !('submitted_at' in data) ||
+               data.submitted_at == null ||
+               data.submitted_at is timestamp ||
+               (data.submitted_at is string && data.submitted_at.size() <= 64)
+             ) &&
+             isValidNullableString(data, 'decision', 0, 64) &&
+             isValidNullableString(data, 'reason_note', 0, 2000);
+    }
+
+    function isValidStrictSession(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'session_id', 'account_id', 'device_id', 'status', 'session_phase',
+        'mode', 'title', 'subject', 'started_at', 'ended_at', 'planned_end_at',
+        'start_ms', 'end_ms', 'phase_expires_at_ms', 'duration_minutes',
+        'phone_usage', 'submission_window_status', 'allowed_apps',
+        'allowed_domains', 'blocked_apps', 'config'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             isValidOptionalString(data, 'session_id', 0, 128) &&
+             isValidOptionalString(data, 'account_id', 0, 128) &&
+             isValidOptionalString(data, 'device_id', 0, 128) &&
+             isValidOptionalString(data, 'status', 0, 40) &&
+             isValidOptionalString(data, 'session_phase', 0, 60) &&
+             isValidOptionalString(data, 'mode', 0, 40) &&
+             isValidOptionalString(data, 'title', 0, 200) &&
+             isValidOptionalString(data, 'subject', 0, 120) &&
+             isOptionalStringOrTimestamp(data, 'started_at', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'ended_at', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'planned_end_at', 0, 64) &&
+             isOptionalNumberRange(data, 'start_ms', 0, 9999999999999) &&
+             isOptionalNumberRange(data, 'end_ms', 0, 9999999999999) &&
+             isOptionalNumberRange(data, 'phase_expires_at_ms', 0, 9999999999999) &&
+             isOptionalNumberRange(data, 'duration_minutes', 0, 1440) &&
+             isValidOptionalString(data, 'phone_usage', 0, 64) &&
+             isValidOptionalString(data, 'submission_window_status', 0, 32) &&
+             isOptionalList(data, 'allowed_apps', 100) &&
+             isOptionalList(data, 'allowed_domains', 200) &&
+             isOptionalList(data, 'blocked_apps', 100) &&
+             isOptionalMap(data, 'config', 32);
+    }
+
+    function isValidFamilyModeDoc(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'session_id', 'account_id', 'device_id', 'status', 'active',
+        'start_time', 'end_time', 'start_ms', 'end_ms', 'reason',
+        'schedule_date', 'timezone', 'event_type', 'policy'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             isValidOptionalString(data, 'session_id', 0, 128) &&
+             isValidOptionalString(data, 'account_id', 0, 128) &&
+             isValidOptionalString(data, 'device_id', 0, 128) &&
+             isValidOptionalString(data, 'status', 0, 40) &&
+             isOptionalBool(data, 'active') &&
+             isOptionalStringOrTimestamp(data, 'start_time', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'end_time', 0, 64) &&
+             isOptionalNumberRange(data, 'start_ms', 0, 9999999999999) &&
+             isOptionalNumberRange(data, 'end_ms', 0, 9999999999999) &&
+             isValidOptionalString(data, 'reason', 0, 240) &&
+             isValidOptionalString(data, 'schedule_date', 0, 32) &&
+             isValidOptionalString(data, 'timezone', 0, 64) &&
+             isValidOptionalString(data, 'event_type', 0, 64) &&
+             isOptionalMap(data, 'policy', 32);
+    }
+
+    function isValidRewardDoc(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'reward_id', 'account_id', 'hourly_occurrence_id', 'submission_id',
+        'sleep_session_id', 'wake_date', 'reward_date', 'status',
+        'reward_status', 'reward_type', 'video_id', 'video_title',
+        'duration_seconds', 'sleep_onset', 'wake_time', 'claimed_at',
+        'consumed_at', 'expires_at', 'points_cost', 'metadata'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             isValidOptionalString(data, 'reward_id', 0, 128) &&
+             isValidOptionalString(data, 'account_id', 0, 128) &&
+             isValidOptionalString(data, 'hourly_occurrence_id', 0, 128) &&
+             isValidOptionalString(data, 'submission_id', 0, 128) &&
+             isValidOptionalString(data, 'sleep_session_id', 0, 128) &&
+             isValidOptionalString(data, 'wake_date', 0, 32) &&
+             isValidOptionalString(data, 'reward_date', 0, 32) &&
+             isValidOptionalString(data, 'status', 0, 48) &&
+             isValidOptionalString(data, 'reward_status', 0, 48) &&
+             isValidOptionalString(data, 'reward_type', 0, 64) &&
+             isValidOptionalString(data, 'video_id', 0, 64) &&
+             isValidOptionalString(data, 'video_title', 0, 240) &&
+             isOptionalNumberRange(data, 'duration_seconds', 0, 86400) &&
+             isValidOptionalString(data, 'sleep_onset', 0, 64) &&
+             isValidOptionalString(data, 'wake_time', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'claimed_at', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'consumed_at', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'expires_at', 0, 64) &&
+             isOptionalNumberRange(data, 'points_cost', 0, 1000000) &&
+             isOptionalMap(data, 'metadata', 32);
+    }
+
+    function isValidHealthDomainRecord(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'record_key', 'domain', 'dish_id', 'meal_slot', 'date',
+        'registration_method', 'total_calories_kcal', 'total_protein_g',
+        'total_carbs_g', 'total_fat_g', 'total_fibre_g', 'items_count',
+        'water_ml', 'sleep_minutes', 'steps', 'weight_kg', 'payload',
+        'items', 'notes'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             isValidOptionalString(data, 'record_key', 0, 240) &&
+             isValidOptionalString(data, 'domain', 0, 64) &&
+             isValidOptionalString(data, 'dish_id', 0, 128) &&
+             isValidOptionalString(data, 'meal_slot', 0, 64) &&
+             isValidOptionalString(data, 'date', 0, 32) &&
+             isValidOptionalString(data, 'registration_method', 0, 64) &&
+             isOptionalNumberRange(data, 'total_calories_kcal', 0, 100000) &&
+             isOptionalNumberRange(data, 'total_protein_g', 0, 10000) &&
+             isOptionalNumberRange(data, 'total_carbs_g', 0, 10000) &&
+             isOptionalNumberRange(data, 'total_fat_g', 0, 10000) &&
+             isOptionalNumberRange(data, 'total_fibre_g', 0, 10000) &&
+             isOptionalNumberRange(data, 'items_count', 0, 500) &&
+             isOptionalNumberRange(data, 'water_ml', 0, 50000) &&
+             isOptionalNumberRange(data, 'sleep_minutes', 0, 2880) &&
+             isOptionalNumberRange(data, 'steps', 0, 500000) &&
+             isOptionalNumberRange(data, 'weight_kg', 0, 1000) &&
+             isOptionalMap(data, 'payload', 40) &&
+             isOptionalList(data, 'items', 50) &&
+             isValidOptionalString(data, 'notes', 0, 2000);
+    }
+
+    function isValidVerifiedPlace(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'place_id', 'account_id', 'place_name', 'category',
+        'latitude', 'longitude', 'geofence_radius_meters',
+        'gps_accuracy_meters', 'confirmed_at', 'last_verified_at',
+        'device_id', 'address', 'notes', 'confirmation_status',
+        'confirmed_at_utc', 'last_verified_at_utc', 'is_active',
+        'validation_state', 'gps_provider', 'captured_at_ms',
+        'source', 'updated_at_ms', 'sync_version'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             (
+               !isNotTombstone(data) ||
+               (
+                 ('place_id' in data) &&
+                 ('place_name' in data) &&
+                 ('category' in data) &&
+                 ('latitude' in data) &&
+                 ('longitude' in data) &&
+                 ('geofence_radius_meters' in data)
+               )
+             ) &&
+             (!('place_id' in data) || (data.place_id is string && data.place_id.size() >= 1 && data.place_id.size() <= 128)) &&
+             (!('place_name' in data) || (data.place_name is string && data.place_name.size() >= 1 && data.place_name.size() <= 200)) &&
+             (!('category' in data) || (data.category is string && data.category.size() >= 1 && data.category.size() <= 64)) &&
+             (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+             (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+             (!('geofence_radius_meters' in data) || (data.geofence_radius_meters is number && data.geofence_radius_meters > 0 && data.geofence_radius_meters <= 50000)) &&
+             (!('gps_accuracy_meters' in data) || data.gps_accuracy_meters == null || (data.gps_accuracy_meters is number && data.gps_accuracy_meters >= 0 && data.gps_accuracy_meters <= 50000)) &&
+             isValidOptionalString(data, 'account_id', 0, 128) &&
+             isOptionalStringOrTimestamp(data, 'confirmed_at', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'last_verified_at', 0, 64) &&
+             isValidOptionalString(data, 'device_id', 0, 128) &&
+             isValidOptionalString(data, 'address', 0, 500) &&
+             isValidOptionalString(data, 'notes', 0, 2000) &&
+             isValidOptionalString(data, 'confirmation_status', 0, 64) &&
+             isValidOptionalString(data, 'confirmed_at_utc', 0, 64) &&
+             isValidOptionalString(data, 'last_verified_at_utc', 0, 64) &&
+             isOptionalBool(data, 'is_active') &&
+             isValidOptionalString(data, 'validation_state', 0, 64) &&
+             isValidOptionalString(data, 'gps_provider', 0, 64) &&
+             isOptionalNumberRange(data, 'captured_at_ms', 0, 9999999999999) &&
+             isValidOptionalString(data, 'source', 0, 64) &&
+             isOptionalNumberRange(data, 'updated_at_ms', 0, 9999999999999) &&
+             isOptionalNumberRange(data, 'sync_version', 0, 9999999999999);
+    }
+
+    function isValidStrictSessionNote(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'note_id', 'session_id', 'device_id', 'hourly_slot_id', 'subject',
+        'title', 'content_md', 'include_in_evidence', 'sync_status'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             (!isNotTombstone(data) || !('note_id' in data) || validStringLength(data, 'note_id', 1, 128)) &&
+             isValidOptionalString(data, 'session_id', 0, 128) &&
+             isValidOptionalString(data, 'device_id', 0, 128) &&
+             isValidOptionalString(data, 'hourly_slot_id', 0, 128) &&
+             isValidOptionalString(data, 'subject', 0, 200) &&
+             isValidOptionalString(data, 'title', 0, 240) &&
+             isValidOptionalString(data, 'content_md', 0, 100000) &&
+             isOptionalBool(data, 'include_in_evidence') &&
+             isValidOptionalString(data, 'sync_status', 0, 40);
+    }
+
+    function isValidStrictSessionNoteSnapshot(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'snapshot_id', 'note_id', 'session_id', 'hourly_slot_id',
+        'evidence_id', 'revision_id', 'content_md', 'sha256_hash',
+        'ai_evaluation_status', 'ai_evaluation'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             (!isNotTombstone(data) || !('snapshot_id' in data) || validStringLength(data, 'snapshot_id', 1, 128)) &&
+             isValidNullableString(data, 'note_id', 0, 128) &&
+             isValidOptionalString(data, 'session_id', 0, 128) &&
+             isValidOptionalString(data, 'hourly_slot_id', 0, 128) &&
+             isValidOptionalString(data, 'evidence_id', 0, 128) &&
+             isOptionalNumberRange(data, 'revision_id', 0, 1000000) &&
+             isValidOptionalString(data, 'content_md', 0, 100000) &&
+             isValidOptionalString(data, 'sha256_hash', 0, 128) &&
+             isValidOptionalString(data, 'ai_evaluation_status', 0, 64) &&
+             isOptionalMap(data, 'ai_evaluation', 40);
+    }
+
+    function isValidActivityLog(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'log_id', 'event_id', 'session_id', 'device_id', 'log_type',
+        'event_type', 'package_name', 'app_label', 'category', 'screen_state',
+        'duration_seconds', 'foreground_duration_seconds',
+        'lock_duration_seconds', 'event_timestamp', 'detection_timestamp',
+        'detection_source', 'timestamp', 'interval_start', 'interval_end',
+        'report_sequence', 'current_app', 'current_app_label',
+        'current_category', 'unauthorized_events', 'monitor_status',
+        'usage_access', 'session_phase', 'phone_usage', 'phase_expires_at_ms',
+        'recent_transitions', 'submission_window_status', 'phone_lock_status',
+        'screen_interactive_state', 'last_unlock_time', 'last_activity',
+        'last_activity_package', 'processing_status', 'payload'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             isValidOptionalString(data, 'log_id', 0, 240) &&
+             isValidOptionalString(data, 'event_id', 0, 240) &&
+             isValidOptionalString(data, 'session_id', 0, 128) &&
+             isValidOptionalString(data, 'device_id', 0, 128) &&
+             isValidOptionalString(data, 'log_type', 0, 80) &&
+             isValidOptionalString(data, 'event_type', 0, 80) &&
+             isValidOptionalString(data, 'package_name', 0, 256) &&
+             isValidOptionalString(data, 'app_label', 0, 160) &&
+             isValidOptionalString(data, 'category', 0, 64) &&
+             isValidOptionalString(data, 'screen_state', 0, 64) &&
+             isOptionalNumberRange(data, 'duration_seconds', 0, 864000) &&
+             isOptionalNumberRange(data, 'foreground_duration_seconds', 0, 864000) &&
+             isOptionalNumberRange(data, 'lock_duration_seconds', 0, 864000) &&
+             isOptionalStringOrTimestamp(data, 'event_timestamp', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'detection_timestamp', 0, 64) &&
+             isValidOptionalString(data, 'detection_source', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'timestamp', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'interval_start', 0, 64) &&
+             isOptionalStringOrTimestamp(data, 'interval_end', 0, 64) &&
+             isOptionalNumberRange(data, 'report_sequence', 0, 1000000000) &&
+             isValidOptionalString(data, 'current_app', 0, 256) &&
+             isValidOptionalString(data, 'current_app_label', 0, 160) &&
+             isValidOptionalString(data, 'current_category', 0, 64) &&
+             isOptionalList(data, 'unauthorized_events', 100) &&
+             isValidOptionalString(data, 'monitor_status', 0, 64) &&
+             isValidOptionalString(data, 'usage_access', 0, 64) &&
+             isValidOptionalString(data, 'session_phase', 0, 64) &&
+             isValidOptionalString(data, 'phone_usage', 0, 64) &&
+             isOptionalNumberRange(data, 'phase_expires_at_ms', 0, 9999999999999) &&
+             isOptionalList(data, 'recent_transitions', 100) &&
+             isValidOptionalString(data, 'submission_window_status', 0, 32) &&
+             isValidOptionalString(data, 'phone_lock_status', 0, 32) &&
+             isValidOptionalString(data, 'screen_interactive_state', 0, 40) &&
+             isValidOptionalString(data, 'last_unlock_time', 0, 64) &&
+             isValidOptionalString(data, 'last_activity', 0, 200) &&
+             isValidOptionalString(data, 'last_activity_package', 0, 256) &&
+             isValidOptionalString(data, 'processing_status', 0, 64) &&
+             isOptionalMap(data, 'payload', 40);
+    }
+
+    function isValidDeviceHeartbeat(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'device_id', 'session_id', 'camera_permission_granted',
+        'camera_enabled', 'screen_sharing_enabled', 'active_capture_state',
+        'fresh_frames_producing', 'last_frame_at', 'device_connectivity',
+        'video_frames_receiving', 'battery_pct', 'power_profile',
+        'local_classification', 'accessibility_enabled',
+        'accessibility_observation_source', 'accessibility_observation_verified',
+        'monitoring_required'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             ('device_id' in data) && validStringLength(data, 'device_id', 1, 128) &&
+             isValidOptionalString(data, 'session_id', 0, 128) &&
+             isOptionalBool(data, 'camera_permission_granted') &&
+             isOptionalBool(data, 'camera_enabled') &&
+             isOptionalBool(data, 'screen_sharing_enabled') &&
+             isValidOptionalString(data, 'active_capture_state', 0, 64) &&
+             isOptionalBool(data, 'fresh_frames_producing') &&
+             isValidOptionalString(data, 'last_frame_at', 0, 64) &&
+             isValidOptionalString(data, 'device_connectivity', 0, 64) &&
+             isOptionalBool(data, 'video_frames_receiving') &&
+             isOptionalNumberRange(data, 'battery_pct', -1, 100) &&
+             isValidOptionalString(data, 'power_profile', 0, 64) &&
+             isValidOptionalString(data, 'local_classification', 0, 64) &&
+             isOptionalBool(data, 'accessibility_enabled') &&
+             isValidOptionalString(data, 'accessibility_observation_source', 0, 64) &&
+             isOptionalBool(data, 'accessibility_observation_verified') &&
+             isOptionalBool(data, 'monitoring_required');
+    }
+
+    function isValidAdminCommand(data, commandId) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'command_id', 'command_type', 'status', 'created_by_uid',
+        'created_at_ms', 'payload', 'target_device_id', 'device_id',
+        'acknowledged_at', 'acknowledged_at_ms', 'acknowledged_by_device',
+        'executed_at', 'executed_at_ms', 'executed_by_device',
+        'updated_at_ms', 'error_message', 'result_message', 'result'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             ('command_id' in data) &&
+             validStringLength(data, 'command_id', 1, 128) &&
+             data.command_id == commandId &&
+             ('command_type' in data) &&
+             validStringLength(data, 'command_type', 1, 80) &&
+             ('status' in data) &&
+             data.status is string &&
+             data.status in ['QUEUED', 'ACKNOWLEDGED', 'EXECUTED', 'FAILED'] &&
+             ('created_by_uid' in data) &&
+             validStringLength(data, 'created_by_uid', 1, 128) &&
+             isOptionalNumberRange(data, 'created_at_ms', 0, 9999999999999) &&
+             isOptionalMap(data, 'payload', 32) &&
+             isValidOptionalString(data, 'target_device_id', 0, 128) &&
+             isValidOptionalString(data, 'device_id', 0, 128) &&
+             isOptionalStringOrTimestamp(data, 'acknowledged_at', 0, 64) &&
+             isOptionalNumberRange(data, 'acknowledged_at_ms', 0, 9999999999999) &&
+             isValidOptionalString(data, 'acknowledged_by_device', 0, 128) &&
+             isOptionalStringOrTimestamp(data, 'executed_at', 0, 64) &&
+             isOptionalNumberRange(data, 'executed_at_ms', 0, 9999999999999) &&
+             isValidOptionalString(data, 'executed_by_device', 0, 128) &&
+             isOptionalNumberRange(data, 'updated_at_ms', 0, 9999999999999) &&
+             isValidOptionalString(data, 'error_message', 0, 500) &&
+             isValidOptionalString(data, 'result_message', 0, 500) &&
+             isOptionalMap(data, 'result', 32);
+    }
+
+    function isValidPreferenceDoc(data) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'pref_id', 'theme_mode', 'updated_by_device', 'updated_at_ms'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             isValidOptionalString(data, 'pref_id', 1, 128) &&
+             (
+               !('theme_mode' in data) ||
+               (data.theme_mode is string && data.theme_mode in ['dark', 'light'])
+             ) &&
+             isValidOptionalString(data, 'updated_by_device', 0, 128) &&
+             isOptionalNumberRange(data, 'updated_at_ms', 0, 9999999999999);
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules: /pair_codes/{code}
+    // -------------------------------------------------------------------------
+    // Short-lived cloud pairing handoff record.
+    // Authenticated clients may look up a single known code (`get`), but NEVER
+    // enumerate all pairing codes (`list: if false`).
+    match /pair_codes/{code} {
+      allow get: if isAuthenticated() &&
+                    isValidPairCodeId(code) &&
+                    (
+                      resource == null ||
+                      resource.data.owner_uid == request.auth.uid ||
+                      (
+                        resource.data.expires_at_ms is number &&
+                        resource.data.expires_at_ms > request.time.toMillis()
+                      )
+                    );
+      allow list: if false;
+
+      allow create: if isAuthenticated() &&
+                       isValidPairCodeId(code) &&
+                       isValidPairCode(request.resource.data) &&
+                       request.resource.data.owner_uid == request.auth.uid &&
+                       isWorkspaceOwner(request.resource.data.workspace_id) &&
+                       request.resource.data.expires_at_ms > request.time.toMillis() &&
+                       request.resource.data.expires_at_ms <= request.time.toMillis() + 86400000;
+
+      allow update: if isAuthenticated() &&
+                       isValidPairCodeId(code) &&
+                       resource.data.owner_uid == request.auth.uid &&
+                       isValidPairCode(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['owner_uid', 'workspace_id']);
+
+      allow delete: if isAuthenticated() &&
+                       resource.data.owner_uid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules: /workspaces/{workspaceId}
+    // -------------------------------------------------------------------------
+    match /workspaces/{workspaceId} {
+      allow get: if isWorkspaceAuthorizedDirect(workspaceId);
+      allow list: if isAuthenticated() &&
+                     (
+                       workspaceId == request.auth.uid ||
+                       resource.data.owner_uid == request.auth.uid
+                     );
+
+      allow create: if isAuthenticated() &&
+                       isValidWorkspaceId(workspaceId) &&
+                       isValidWorkspaceDoc(request.resource.data, workspaceId) &&
+                       (
+                         (
+                           workspaceId == request.auth.uid &&
+                           (!('owner_uid' in request.resource.data) || request.resource.data.owner_uid == request.auth.uid)
+                         ) ||
+                         (
+                           'owner_uid' in request.resource.data &&
+                           request.resource.data.owner_uid == request.auth.uid
+                         )
+                       );
+
+      allow update: if isWorkspaceOwnerDirect(workspaceId) &&
+                       isValidWorkspaceDoc(request.resource.data, workspaceId);
+
+      allow delete: if isWorkspaceOwnerDirect(workspaceId);
+
+      // -----------------------------------------------------------------------
+      // Subcollection: meta (e.g. meta/profile)
+      // -----------------------------------------------------------------------
+      match /meta/{docId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceOwner(workspaceId) &&
+                                 isValidMetaDoc(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: members/{memberUid}
+      // -----------------------------------------------------------------------
+      match /members/{memberUid} {
+        allow get: if isWorkspaceAuthorized(workspaceId) || isOwner(memberUid);
+        allow list: if isWorkspaceAuthorized(workspaceId);
+
+        allow create: if (
+                           isWorkspaceOwner(workspaceId) &&
+                           isValidMemberDoc(request.resource.data, workspaceId, memberUid)
+                         ) ||
+                         (
+                           isOwner(memberUid) &&
+                           isValidMemberDoc(request.resource.data, workspaceId, memberUid) &&
+                           hasValidPairingInvite(workspaceId, request.resource.data) &&
+                           (!('role' in request.resource.data) || request.resource.data.role in ['member', 'device']) &&
+                           request.resource.data.get('active', true) == true
+                         );
+
+        allow update: if (
+                           isWorkspaceOwner(workspaceId) &&
+                           isValidMemberDoc(request.resource.data, workspaceId, memberUid)
+                         ) ||
+                         (
+                           isOwner(memberUid) &&
+                           resource.data.get('active', true) == true &&
+                           isValidMemberDoc(request.resource.data, workspaceId, memberUid) &&
+                           areImmutableFieldsUnchanged([
+                             'uid', 'member_uid', 'workspace_id', 'role',
+                             'active', 'pair_code', 'joined_at', 'joined_at_ms'
+                           ])
+                         );
+
+        allow delete: if isWorkspaceOwner(workspaceId) || isOwner(memberUid);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: devices/{deviceId}
+      // -----------------------------------------------------------------------
+      match /devices/{deviceId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidDeviceDoc(request.resource.data, deviceId);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: user_settings/{settingId}
+      // -----------------------------------------------------------------------
+      match /user_settings/{settingId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidUserSetting(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: schedules/{scheduleId}
+      // -----------------------------------------------------------------------
+      match /schedules/{scheduleId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSchedule(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: points_transactions/{txId} (Append-Only Ledger)
+      // -----------------------------------------------------------------------
+      match /points_transactions/{txId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create: if isWorkspaceAuthorized(workspaceId) &&
+                         isValidPointsTransaction(request.resource.data) &&
+                         isNotTombstone(request.resource.data);
+        allow update: if isWorkspaceAuthorized(workspaceId) &&
+                         isValidPointsTransaction(request.resource.data) &&
+                         isNotTombstone(resource.data) &&
+                         isNotTombstone(request.resource.data) &&
+                         areImmutableFieldsUnchanged([
+                           'event_id', 'points', 'tx_date', 'date', 'event_type'
+                         ]);
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: evidence/{evidenceId}
+      // -----------------------------------------------------------------------
+      match /evidence/{evidenceId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidEvidenceDoc(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: strict_sessions/{sessionId}
+      // -----------------------------------------------------------------------
+      match /strict_sessions/{sessionId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidStrictSession(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: family_mode/{docId}
+      // -----------------------------------------------------------------------
+      match /family_mode/{docId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidFamilyModeDoc(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: rewards/{rewardId}
+      // -----------------------------------------------------------------------
+      match /rewards/{rewardId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidRewardDoc(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: health_domain_records/{recordKey}
+      // -----------------------------------------------------------------------
+      match /health_domain_records/{recordKey} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidHealthDomainRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: verified_places/{placeId}
+      // -----------------------------------------------------------------------
+      match /verified_places/{placeId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidVerifiedPlace(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: strict_session_notes/{noteId}
+      // -----------------------------------------------------------------------
+      match /strict_session_notes/{noteId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidStrictSessionNote(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: strict_session_note_snapshots/{snapshotId}
+      // -----------------------------------------------------------------------
+      match /strict_session_note_snapshots/{snapshotId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidStrictSessionNoteSnapshot(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Notification preferences and contacts are changed through authenticated
+      // Cloud Functions so verification fields and consent timestamps stay server-owned.
+      match /notification_preferences/{preferenceId} {
+        allow get, list: if isWorkspaceOwner(workspaceId);
+        allow create, update, delete: if false;
+      }
+
+      match /notification_contacts/{contactId} {
+        allow get, list: if isWorkspaceOwner(workspaceId);
+        allow create, update, delete: if false;
+      }
+
+      // FCM installation tokens may be registered by their authenticated device.
+      // Only the workspace owner can read them; clients cannot enumerate tokens.
+      match /notification_devices/{deviceId} {
+        allow get: if isWorkspaceOwner(workspaceId);
+        allow list: if isWorkspaceOwner(workspaceId);
+        allow create: if isWorkspaceAuthorized(workspaceId) &&
+          request.resource.data.keys().hasOnly([
+            'device_id', 'auth_uid', 'workspace_id', 'platform', 'fcm_token',
+            'enabled', 'app_version', 'updated_at'
+          ]) &&
+          request.resource.data.device_id == deviceId &&
+          request.resource.data.workspace_id == workspaceId &&
+          request.resource.data.auth_uid == request.auth.uid &&
+          request.resource.data.platform == 'ANDROID' &&
+          request.resource.data.fcm_token is string &&
+          request.resource.data.fcm_token.size() >= 20 &&
+          request.resource.data.fcm_token.size() <= 4096 &&
+          request.resource.data.enabled == true;
+        allow update: if isWorkspaceAuthorized(workspaceId) &&
+          resource.data.auth_uid == request.auth.uid &&
+          request.resource.data.auth_uid == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'fcm_token', 'enabled', 'app_version', 'updated_at'
+          ]) &&
+          request.resource.data.fcm_token is string &&
+          request.resource.data.fcm_token.size() >= 20 &&
+          request.resource.data.fcm_token.size() <= 4096;
+        allow delete: if isWorkspaceOwner(workspaceId) ||
+          (isWorkspaceAuthorized(workspaceId) && resource.data.auth_uid == request.auth.uid);
+      }
+
+      // The Windows backend writes a compact, non-sensitive event envelope.
+      // Function Admin SDK handles outbox and delivery records; clients can only
+      // read the event/history and cannot forge delivery state.
+      match /notification_events/{eventId} {
+        allow read: if isWorkspaceOwner(workspaceId);
+        allow create: if isWorkspaceOwner(workspaceId) &&
+          request.resource.data.keys().hasOnly([
+            'notification_id', 'user_id', 'actor_uid', 'source', 'source_device_id',
+            'event_type', 'category', 'priority', 'title', 'verification_state', 'detected_by',
+            'safe_message', 'payload_reference', 'idempotency_key', 'created_at', 'created_at_ms',
+            'timestamp', 'entity_table', 'entity_key', 'operation_id',
+            'synchronization_state', 'is_deleted', 'server_version_ms'
+          ]) &&
+          request.resource.data.notification_id == eventId &&
+          request.resource.data.user_id == workspaceId &&
+          request.resource.data.actor_uid == request.auth.uid &&
+          request.resource.data.source == 'windows_backend' &&
+          request.resource.data.event_type in [
+            'ACCESSIBILITY_ENABLED', 'ACCESSIBILITY_DISABLED', 'ACCESSIBILITY_PERMISSION_REVOKED',
+            'ACCESSIBILITY_RESTORED', 'ACCESSIBILITY_HEARTBEAT_LOST', 'ACCESSIBILITY_HEARTBEAT_RECOVERED',
+            'DAILY_POINTS_SUMMARY', 'PROOF_SUBMITTED', 'PROOF_APPROVED', 'PROOF_REJECTED',
+            'POINTS_LEDGER_UPDATED',
+            'PROOF_RESUBMISSION_REQUIRED', 'EVIDENCE_UPLOAD_FAILED', 'MANUAL_REVIEW_COMPLETED',
+            'FOCUS_SESSION_STARTED', 'FOCUS_SESSION_COMPLETED', 'FOCUS_SESSION_INTERRUPTED',
+            'FOCUS_SESSION_PAUSED', 'FOCUS_SESSION_RESUMED', 'PREREQUISITE_FAILURE',
+            'ENFORCEMENT_FAILURE', 'ANDROID_DISCONNECTED', 'WINDOWS_SERVICE_STOPPED',
+            'BROWSER_EXTENSION_DISCONNECTED', 'RESTRICTION_ENFORCEMENT_FAILED',
+            'DEVICE_HEARTBEAT_LOST', 'DEVICE_RECONNECTED', 'POLICY_SYNC_FAILED',
+            'POLICY_SYNC_RECOVERED', 'SYSTEM_INFORMATIONAL'
+          ] &&
+          request.resource.data.idempotency_key is string &&
+          request.resource.data.idempotency_key.size() >= 1 &&
+          request.resource.data.idempotency_key.size() <= 240 &&
+          request.resource.data.safe_message is string &&
+          request.resource.data.safe_message.size() <= 240 &&
+          request.resource.data.source_device_id is string &&
+          request.resource.data.source_device_id.size() <= 128 &&
+          request.resource.data.synchronization_state == 'SYNCED_TO_FIRESTORE' &&
+          request.resource.data.created_at_ms is number &&
+          request.resource.data.is_deleted == false;
+        allow update: if isWorkspaceOwner(workspaceId) &&
+          request.resource.data.notification_id == resource.data.notification_id &&
+          request.resource.data.idempotency_key == resource.data.idempotency_key &&
+          request.resource.data.event_type == resource.data.event_type &&
+          request.resource.data.actor_uid == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['server_version_ms']);
+        allow delete: if false;
+      }
+
+      match /daily_point_summaries/{summaryDate} {
+        allow read: if isWorkspaceOwner(workspaceId);
+        allow create, update: if isWorkspaceOwner(workspaceId) &&
+          request.resource.data.keys().hasOnly([
+            'date', 'timezone', 'opening_balance', 'points_earned', 'points_deducted',
+            'closing_balance', 'pending_transactions', 'coin_balance', 'ledger_generation',
+            'finalized', 'finalized_at', 'source', 'entity_table', 'entity_key',
+            'operation_id', 'source_device_id', 'user_id', 'workspace_id',
+            'is_deleted', 'server_version_ms'
+          ]) &&
+          request.resource.data.date == summaryDate &&
+          request.resource.data.workspace_id == workspaceId &&
+          request.resource.data.source == 'authoritative_windows_ledger' &&
+          request.resource.data.opening_balance is number &&
+          request.resource.data.points_earned is number &&
+          request.resource.data.points_deducted is number &&
+          request.resource.data.closing_balance is number &&
+          request.resource.data.finalized == true &&
+          request.resource.data.ledger_generation is number;
+        allow delete: if false;
+      }
+
+      match /notification_delivery_logs/{deliveryId} {
+        allow read: if isWorkspaceOwner(workspaceId);
+        allow write: if false;
+      }
+
+      match /notification_outbox/{outboxId} {
+        allow read, write: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: activity_logs/{logId}
+      // -----------------------------------------------------------------------
+      match /activity_logs/{logId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidActivityLog(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: device_heartbeats/{deviceId}
+      // -----------------------------------------------------------------------
+      match /device_heartbeats/{deviceId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidDeviceHeartbeat(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: admin_commands/{commandId}
+      // -----------------------------------------------------------------------
+      match /admin_commands/{commandId} {
+        allow read: if isWorkspaceAuthorized(workspaceId) || isFirebaseAdmin();
+        allow create: if isFirebaseAdmin() &&
+                         isValidAdminCommand(request.resource.data, commandId) &&
+                         request.resource.data.status == 'QUEUED' &&
+                         request.resource.data.created_by_uid == request.auth.uid;
+        allow update: if (isWorkspaceAuthorized(workspaceId) || isFirebaseAdmin()) &&
+                         isValidAdminCommand(request.resource.data, commandId) &&
+                         areImmutableFieldsUnchanged([
+                           'command_id', 'command_type', 'created_by_uid',
+                           'created_at', 'created_at_ms', 'payload'
+                         ]);
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: preferences/{prefId}
+      // -----------------------------------------------------------------------
+      match /preferences/{prefId} {
+        allow read: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidPreferenceDoc(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Synced Child-Owned Data Categories (Android & Windows Local Databases)
+      // -----------------------------------------------------------------------
+      match /coins_rewards/{rewardId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /nutrition_meals/{mealId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /hydration_records/{hydId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /workouts/{workoutId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /sleep_records/{sleepId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /attendance_records/{attId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /bookings/{bookingId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /focus_sessions/{sessionId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /daily_summary_snapshots/{snapshotId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /accessibility_history/{eventId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /browser_monitoring/{recordId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /restriction_events/{eventId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /notifications_history/{notifId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /assistant_conversations/{msgId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /audit_events/{auditId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      match /activity_events/{eventId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
+                                 isValidSyncedWorkspaceRecord(request.resource.data) &&
+                                 (!('child_uid' in request.resource.data) || request.resource.data.child_uid == workspaceId);
+        allow delete: if isWorkspaceOwner(workspaceId);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Server-Only Admin SDK Collections (Client Access Explicitly Denied)
+    // -------------------------------------------------------------------------
+    match /strictrecordsParentAccessRequests/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /strictrecordsParentChildLinks/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /strictrecordsParentAccessAudit/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /strictrecordsAppAdmin/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /strictrecordsAppAdminAudit/{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Default Deny Fallback
+    // -------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

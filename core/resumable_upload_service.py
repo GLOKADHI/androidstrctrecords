@@ -52,6 +52,16 @@ class ResumableUploadService:
         "COMPLETED",
     )
 
+    ANALYSIS_STAGES = (
+        "UPLOADING_IMAGES",
+        "WAITING_FOR_SERVER_ACK",
+        "GEMMA_GEMINI_ANALYSIS",
+        "MULTI_IMAGE_CONSISTENCY_CHECKING",
+        "DATABASE_SAVE",
+        "POINTS_LEDGER_PROCESSING",
+        "COMPLETED",
+    )
+
     _instance = None
     _instance_lock = threading.Lock()
 
@@ -66,6 +76,7 @@ class ResumableUploadService:
         if getattr(self, "_initialized", False):
             return
         self._lock = threading.RLock()
+        self._validating = set()
         self._ensure_tables()
         self._initialized = True
 
@@ -104,20 +115,76 @@ class ResumableUploadService:
                     points_transaction_status TEXT NOT NULL DEFAULT 'PENDING',
                     temp_file_path TEXT NOT NULL DEFAULT '',
                     final_file_path TEXT NOT NULL DEFAULT '',
+                    batch_id TEXT NOT NULL DEFAULT '',
+                    evidence_id TEXT NOT NULL DEFAULT '',
+                    image_index INTEGER NOT NULL DEFAULT 1,
+                    total_images INTEGER NOT NULL DEFAULT 1,
+                    analysis_stage TEXT NOT NULL DEFAULT 'UPLOADING_IMAGES',
+                    stalled_since TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 )
                 """
             )
+            cur.execute("PRAGMA table_info(resumable_proof_uploads)")
+            existing_cols = {row[1] for row in cur.fetchall()}
+            migrations = {
+                "batch_id": "TEXT NOT NULL DEFAULT ''",
+                "evidence_id": "TEXT NOT NULL DEFAULT ''",
+                "image_index": "INTEGER NOT NULL DEFAULT 1",
+                "total_images": "INTEGER NOT NULL DEFAULT 1",
+                "analysis_stage": "TEXT NOT NULL DEFAULT 'UPLOADING_IMAGES'",
+                "stalled_since": "TEXT NOT NULL DEFAULT ''",
+            }
+            for col_name, col_def in migrations.items():
+                if col_name not in existing_cols:
+                    cur.execute(f"ALTER TABLE resumable_proof_uploads ADD COLUMN {col_name} {col_def}")
             conn.commit()
             conn.close()
+
+    @staticmethod
+    def compute_upload_percent(upload_offset: int, file_size: int, state: str = "") -> int:
+        if state in ("UPLOADED", "SERVER_PROCESSING", "AI_VALIDATION_PENDING", "AI_VALIDATING", "APPROVED", "REJECTED", "MANUAL_REVIEW", "COMPLETED"):
+            return 100
+        if file_size <= 0:
+            return 0
+        pct = int((max(0, upload_offset) * 100) // file_size)
+        return max(0, min(100, pct))
+
+    @staticmethod
+    def resolve_analysis_stage(row: Dict[str, Any]) -> str:
+        explicit = str(row.get("analysis_stage") or "").strip()
+        state = str(row.get("state") or "").upper()
+        pts_tx = str(row.get("points_transaction_status") or "").upper()
+        if state == "COMPLETED" or pts_tx in ("CREDITED", "COMMITTED", "ZERO_POINTS_COMMITTED"):
+            return "COMPLETED"
+        if explicit in ResumableUploadService.ANALYSIS_STAGES:
+            return explicit
+        if state in ("CREATED", "QUEUED", "UPLOADING", "UPLOAD_PAUSED", "UPLOAD_RETRY_PENDING"):
+            return "UPLOADING_IMAGES"
+        if state in ("UPLOADED", "SERVER_PROCESSING"):
+            return "WAITING_FOR_SERVER_ACK"
+        if state in ("AI_VALIDATION_PENDING", "AI_VALIDATING"):
+            return "GEMMA_GEMINI_ANALYSIS"
+        if state == "APPROVED":
+            return "POINTS_LEDGER_PROCESSING" if pts_tx == "PENDING_LEDGER_COMMIT" else "COMPLETED"
+        if state in ("REJECTED", "MANUAL_REVIEW"):
+            return "COMPLETED"
+        return "UPLOADING_IMAGES"
 
     def _row_to_dict(self, row) -> Dict[str, Any]:
         if row is None:
             return {}
         d = dict(row)
-        return {
+        file_size = int(d.get("file_size") or 0)
+        upload_offset = int(d.get("upload_offset") or 0)
+        state = d.get("state", "CREATED")
+        out = {
             "submission_id": d.get("submission_id", ""),
+            "batch_id": d.get("batch_id", "") or d.get("submission_id", ""),
+            "evidence_id": d.get("evidence_id", "") or d.get("submission_id", ""),
+            "image_index": int(d.get("image_index") or 1),
+            "total_images": int(d.get("total_images") or 1),
             "session_id": d.get("session_id", ""),
             "activity_id": d.get("activity_id", ""),
             "task_type": d.get("task_type", "HOURLY"),
@@ -126,12 +193,14 @@ class ResumableUploadService:
             "description": d.get("description", ""),
             "filename": d.get("filename", "evidence.jpg"),
             "mime_type": d.get("mime_type", "image/jpeg"),
-            "file_size": int(d.get("file_size") or 0),
+            "file_size": file_size,
             "sha256_checksum": d.get("sha256_checksum", ""),
-            "upload_offset": int(d.get("upload_offset") or 0),
+            "upload_offset": upload_offset,
+            "upload_percent": self.compute_upload_percent(upload_offset, file_size, state),
             "retry_count": int(d.get("retry_count") or 0),
             "last_upload_error": d.get("last_upload_error", ""),
-            "state": d.get("state", "CREATED"),
+            "stalled_since": d.get("stalled_since", ""),
+            "state": state,
             "server_acknowledgement": d.get("server_acknowledgement", ""),
             "ai_validation_status": d.get("ai_validation_status", "PENDING"),
             "ai_provider": d.get("ai_provider", ""),
@@ -143,6 +212,8 @@ class ResumableUploadService:
             "created_at": d.get("created_at", ""),
             "updated_at": d.get("updated_at", ""),
         }
+        out["analysis_stage"] = self.resolve_analysis_stage({**d, **out})
+        return out
 
     def get_submission(self, submission_id: str) -> Optional[Dict[str, Any]]:
         if not submission_id:
@@ -203,10 +274,15 @@ class ResumableUploadService:
                 return {
                     "success": True,
                     "resumed": True,
+                    "acknowledged": True,
                     "submission_id": submission_id,
+                    "batch_id": existing["batch_id"],
+                    "evidence_id": existing["evidence_id"],
                     "upload_offset": existing["upload_offset"],
                     "file_size": existing["file_size"],
+                    "upload_percent": self.compute_upload_percent(existing["upload_offset"], existing["file_size"], existing["state"]),
                     "state": existing["state"],
+                    "analysis_stage": existing["analysis_stage"],
                     "record": existing,
                 }
 
@@ -215,6 +291,11 @@ class ResumableUploadService:
             # Ensure fresh part file
             with open(part_path, "wb") as _:
                 pass
+
+            batch_id = str(payload.get("batch_id") or submission_id).strip()
+            evidence_id = str(payload.get("evidence_id") or f"ev_{submission_id}").strip()
+            image_index = max(1, int(payload.get("image_index") or 1))
+            total_images = max(image_index, int(payload.get("total_images") or 1))
 
             ack_id = f"ack_init_{uuid.uuid4().hex[:12]}"
             conn = get_connection()
@@ -225,8 +306,10 @@ class ResumableUploadService:
                     category, description, filename, mime_type, file_size,
                     sha256_checksum, upload_offset, retry_count, last_upload_error,
                     state, server_acknowledgement, ai_validation_status,
-                    points_transaction_status, temp_file_path, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '', 'UPLOADING', ?, 'PENDING', 'PENDING', ?, ?, ?)
+                    points_transaction_status, temp_file_path,
+                    batch_id, evidence_id, image_index, total_images, analysis_stage,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '', 'UPLOADING', ?, 'PENDING', 'PENDING', ?, ?, ?, ?, ?, 'UPLOADING_IMAGES', ?, ?)
                 """,
                 (
                     submission_id,
@@ -242,6 +325,10 @@ class ResumableUploadService:
                     sha256_checksum,
                     ack_id,
                     part_path,
+                    batch_id,
+                    evidence_id,
+                    image_index,
+                    total_images,
                     now_iso,
                     now_iso,
                 ),
@@ -253,10 +340,15 @@ class ResumableUploadService:
             return {
                 "success": True,
                 "resumed": False,
+                "acknowledged": True,
                 "submission_id": submission_id,
+                "batch_id": batch_id,
+                "evidence_id": evidence_id,
                 "upload_offset": 0,
                 "file_size": file_size,
+                "upload_percent": 0,
                 "state": "UPLOADING",
+                "analysis_stage": "UPLOADING_IMAGES",
                 "server_acknowledgement": ack_id,
                 "record": record,
             }
@@ -316,7 +408,8 @@ class ResumableUploadService:
             conn.execute(
                 """
                 UPDATE resumable_proof_uploads
-                SET upload_offset = ?, state = 'UPLOADING', last_upload_error = '', updated_at = ?
+                SET upload_offset = ?, state = 'UPLOADING', analysis_stage = 'UPLOADING_IMAGES',
+                    last_upload_error = '', stalled_since = '', updated_at = ?
                 WHERE submission_id = ?
                 """,
                 (new_offset, now_iso, submission_id),
@@ -327,9 +420,13 @@ class ResumableUploadService:
             return {
                 "success": True,
                 "submission_id": submission_id,
+                "batch_id": record["batch_id"],
+                "evidence_id": record["evidence_id"],
                 "upload_offset": new_offset,
                 "file_size": record["file_size"],
+                "upload_percent": self.compute_upload_percent(new_offset, record["file_size"], "UPLOADING"),
                 "state": "UPLOADING",
+                "analysis_stage": "UPLOADING_IMAGES",
             }
 
     def complete_upload(self, payload: Dict[str, Any], async_validation: bool = True) -> Dict[str, Any]:
@@ -399,8 +496,10 @@ class ResumableUploadService:
                 UPDATE resumable_proof_uploads
                 SET upload_offset = ?,
                     state = 'AI_VALIDATION_PENDING',
+                    analysis_stage = 'WAITING_FOR_SERVER_ACK',
                     server_acknowledgement = ?,
                     ai_validation_status = 'AI_VALIDATION_PENDING',
+                    stalled_since = '',
                     final_file_path = ?,
                     updated_at = ?
                 WHERE submission_id = ?
@@ -423,14 +522,172 @@ class ResumableUploadService:
         updated = self.get_submission(submission_id)
         return {
             "success": True,
+            "acknowledged": True,
             "submission_id": submission_id,
+            "batch_id": (updated or record).get("batch_id", submission_id),
+            "evidence_id": (updated or record).get("evidence_id", f"ev_{submission_id}"),
             "state": updated["state"] if updated else "AI_VALIDATION_PENDING",
+            "analysis_stage": updated["analysis_stage"] if updated else "WAITING_FOR_SERVER_ACK",
             "server_acknowledgement": ack,
             "sha256_verified": True,
             "record": updated,
         }
 
     def _run_server_side_validation(self, submission_id: str, file_bytes: Optional[bytes] = None) -> Dict[str, Any]:
+        with self._lock:
+            if submission_id in self._validating:
+                return self.get_submission(submission_id) or {}
+            self._validating.add(submission_id)
+        try:
+            return self._validate_submission_once(submission_id, file_bytes)
+        finally:
+            with self._lock:
+                self._validating.discard(submission_id)
+
+    def _update_analysis_stage(self, submission_id: str, analysis_stage: str, state: Optional[str] = None) -> None:
+        if analysis_stage not in self.ANALYSIS_STAGES:
+            return
+        with self._lock:
+            conn = get_connection()
+            if state:
+                conn.execute(
+                    """
+                    UPDATE resumable_proof_uploads
+                    SET analysis_stage = ?, state = ?, updated_at = ?
+                    WHERE submission_id = ?
+                    """,
+                    (analysis_stage, state, self._now_iso(), submission_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE resumable_proof_uploads
+                    SET analysis_stage = ?, updated_at = ?
+                    WHERE submission_id = ?
+                    """,
+                    (analysis_stage, self._now_iso(), submission_id),
+                )
+            conn.commit()
+            conn.close()
+
+    def mark_stalled(self, submission_id: str, reason: str = "Transfer stalled — retrying") -> Optional[Dict[str, Any]]:
+        if not submission_id:
+            return None
+        now_iso = self._now_iso()
+        with self._lock:
+            conn = get_connection()
+            conn.execute(
+                """
+                UPDATE resumable_proof_uploads
+                SET state = 'UPLOAD_RETRY_PENDING',
+                    stalled_since = COALESCE(NULLIF(stalled_since, ''), ?),
+                    last_upload_error = ?,
+                    analysis_stage = 'UPLOADING_IMAGES',
+                    updated_at = ?
+                WHERE submission_id = ?
+                  AND state IN ('CREATED', 'QUEUED', 'UPLOADING', 'UPLOAD_PAUSED', 'UPLOAD_RETRY_PENDING')
+                """,
+                (now_iso, reason, now_iso, submission_id),
+            )
+            conn.commit()
+            conn.close()
+        return self.get_submission(submission_id)
+
+    def confirm_points_ledger_commit(
+        self,
+        submission_id: str,
+        points_awarded: int,
+        transaction_status: str = "CREDITED",
+    ) -> Optional[Dict[str, Any]]:
+        if not submission_id:
+            return None
+        now_iso = self._now_iso()
+        with self._lock:
+            conn = get_connection()
+            conn.execute(
+                """
+                UPDATE resumable_proof_uploads
+                SET state = 'COMPLETED',
+                    points_awarded = ?,
+                    points_transaction_status = ?,
+                    analysis_stage = 'COMPLETED',
+                    updated_at = ?
+                WHERE submission_id = ?
+                """,
+                (max(0, int(points_awarded)), transaction_status, now_iso, submission_id),
+            )
+            conn.commit()
+            conn.close()
+        return self.get_submission(submission_id)
+
+    def get_batch_progress(self, batch_id: str) -> Dict[str, Any]:
+        if not batch_id:
+            return {
+                "batch_id": "",
+                "total_images": 0,
+                "uploaded_images": 0,
+                "remaining_images": 0,
+                "total_bytes": 0,
+                "uploaded_bytes": 0,
+                "overall_percent": 0,
+                "analysis_stage": "UPLOADING_IMAGES",
+                "items": [],
+            }
+        with self._lock:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT * FROM resumable_proof_uploads
+                WHERE batch_id = ? OR submission_id = ?
+                ORDER BY image_index ASC, created_at ASC
+                """,
+                (batch_id, batch_id),
+            )
+            items = [self._row_to_dict(r) for r in cur.fetchall()]
+            conn.close()
+
+        uploaded_states = {
+            "UPLOADED", "SERVER_PROCESSING", "AI_VALIDATION_PENDING",
+            "AI_VALIDATING", "APPROVED", "REJECTED", "MANUAL_REVIEW", "COMPLETED",
+        }
+        total_images = len(items)
+        uploaded_images = sum(1 for item in items if item["state"] in uploaded_states)
+        remaining_images = max(0, total_images - uploaded_images)
+        total_bytes = sum(max(0, int(item["file_size"])) for item in items)
+        uploaded_bytes = sum(
+            max(0, int(item["file_size"])) if item["state"] in uploaded_states
+            else max(0, min(int(item["upload_offset"]), int(item["file_size"])))
+            for item in items
+        )
+        overall_percent = (
+            max(0, min(100, int((uploaded_bytes * 100) // total_bytes)))
+            if total_bytes > 0
+            else (100 if total_images > 0 and remaining_images == 0 else 0)
+        )
+        stage_order = {s: idx for idx, s in enumerate(self.ANALYSIS_STAGES)}
+        if not items:
+            batch_stage = "UPLOADING_IMAGES"
+        elif remaining_images > 0:
+            batch_stage = "UPLOADING_IMAGES"
+        else:
+            batch_stage = min(
+                (item["analysis_stage"] for item in items),
+                key=lambda s: stage_order.get(s, 0),
+            )
+        return {
+            "batch_id": batch_id,
+            "total_images": total_images,
+            "uploaded_images": uploaded_images,
+            "remaining_images": remaining_images,
+            "total_bytes": total_bytes,
+            "uploaded_bytes": uploaded_bytes,
+            "overall_percent": overall_percent,
+            "analysis_stage": batch_stage,
+            "items": items,
+        }
+
+    def _validate_submission_once(self, submission_id: str, file_bytes: Optional[bytes] = None) -> Dict[str, Any]:
         """
         Runs AI validation on the server using `ai_health_coordinator` (Taufa AI primary ->
         Official OpenAI API fallback) and updates the submission record + points transaction.
@@ -444,7 +701,10 @@ class ResumableUploadService:
             conn.execute(
                 """
                 UPDATE resumable_proof_uploads
-                SET state = 'AI_VALIDATING', ai_validation_status = 'AI_VALIDATING', updated_at = ?
+                SET state = 'AI_VALIDATING',
+                    ai_validation_status = 'AI_VALIDATING',
+                    analysis_stage = 'GEMMA_GEMINI_ANALYSIS',
+                    updated_at = ?
                 WHERE submission_id = ?
                 """,
                 (self._now_iso(), submission_id),
@@ -477,6 +737,13 @@ class ResumableUploadService:
                     task_type="HOURLY",
                     filenames=[record.get("filename") or "evidence.jpg"],
                 )
+                # Multi-image consistency stage when part of a batch
+                batch_id = record.get("batch_id") or submission_id
+                if int(record.get("total_images") or 1) > 1 or batch_id != submission_id:
+                    self._update_analysis_stage(submission_id, "MULTI_IMAGE_CONSISTENCY_CHECKING")
+
+                self._update_analysis_stage(submission_id, "DATABASE_SAVE")
+
                 if val_res.validator_status in ("UNCONFIGURED", "FAILED_RETRYABLE", "DISABLED"):
                     new_state = "AI_VALIDATION_PENDING"
                     ai_status = "PENDING_VALIDATION"
@@ -485,14 +752,19 @@ class ResumableUploadService:
                     reason = val_res.reason or "AI provider temporarily unavailable; queued for retry."
                     provider = val_res.validation_provider or "UNAVAILABLE"
                     score = None
+                    final_stage = "GEMMA_GEMINI_ANALYSIS"
                 elif val_res.is_valid and val_res.qualifies_for_points and (val_res.score or 0) > 0:
                     pts = int(val_res.score or 0)
                     score = pts
                     new_state = "APPROVED"
                     ai_status = "APPROVED"
-                    pts_tx = "COMMITTED"
-                    reason = val_res.reason or f"Approved ({pts}/8 pts)"
+                    # A model verdict is not a committed score event. The canonical
+                    # proof-approval transaction must reconcile this evidence first.
+                    pts_tx = "PENDING_LEDGER_COMMIT"
+                    pts = 0
+                    reason = val_res.reason or f"AI approved ({score}/8); canonical ledger reconciliation pending."
                     provider = val_res.validation_provider or "TAUFA_AI"
+                    final_stage = "POINTS_LEDGER_PROCESSING"
                 elif val_res.validator_status in ("REVIEW_REQUIRED", "NEEDS_REVIEW", "AWAITING_APPROVAL"):
                     pts = 0
                     score = val_res.score
@@ -501,6 +773,7 @@ class ResumableUploadService:
                     pts_tx = "PENDING_REVIEW"
                     reason = val_res.reason or "Flagged for manual review"
                     provider = val_res.validation_provider or "TAUFA_AI"
+                    final_stage = "COMPLETED"
                 else:
                     pts = 0
                     score = int(val_res.score or 0)
@@ -509,15 +782,18 @@ class ResumableUploadService:
                     pts_tx = "ZERO_POINTS_COMMITTED"
                     reason = val_res.reason or "Evidence rejected (0 pts)"
                     provider = val_res.validation_provider or "TAUFA_AI"
+                    final_stage = "COMPLETED"
             else:
-                # Non-hourly proof (GYM / BATH) uploaded via resumable queue
-                pts = 10 if task_type == "GYM" else (5 if task_type == "BATH" else 0)
-                score = pts
-                new_state = "APPROVED"
-                ai_status = "APPROVED"
-                pts_tx = "COMMITTED"
-                reason = f"{task_type} evidence verified and stored on server."
-                provider = "SERVER_VERIFIER"
+                # Storing an image alone cannot establish physical task completion.
+                self._update_analysis_stage(submission_id, "DATABASE_SAVE")
+                pts = 0
+                score = None
+                new_state = "MANUAL_REVIEW"
+                ai_status = "MANUAL_REVIEW"
+                pts_tx = "PENDING_REVIEW"
+                reason = f"{task_type} evidence retained; requires the canonical task verification workflow."
+                provider = "TASK_VERIFICATION_REQUIRED"
+                final_stage = "COMPLETED"
 
             with self._lock:
                 conn = get_connection()
@@ -531,6 +807,7 @@ class ResumableUploadService:
                         ai_reason = ?,
                         points_awarded = ?,
                         points_transaction_status = ?,
+                        analysis_stage = ?,
                         updated_at = ?
                     WHERE submission_id = ?
                     """,
@@ -542,6 +819,7 @@ class ResumableUploadService:
                         reason,
                         pts,
                         pts_tx,
+                        final_stage,
                         self._now_iso(),
                         submission_id,
                     ),
@@ -559,6 +837,7 @@ class ResumableUploadService:
                         ai_validation_status = 'PENDING_VALIDATION',
                         ai_reason = ?,
                         points_transaction_status = 'PENDING_AI_RECOVERY',
+                        analysis_stage = 'GEMMA_GEMINI_ANALYSIS',
                         updated_at = ?
                     WHERE submission_id = ?
                     """,
@@ -604,10 +883,20 @@ class ResumableUploadService:
                         daemon=True,
                     ).start()
 
+        batch_ids = []
+        seen_batches = set()
+        for r in rows:
+            bid = r.get("batch_id") or r.get("submission_id")
+            if bid and bid not in seen_batches:
+                seen_batches.add(bid)
+                batch_ids.append(bid)
+        batch_summaries = [self.get_batch_progress(bid) for bid in batch_ids]
+
         return {
             "success": True,
             "submissions": rows,
             "count": len(rows),
+            "batch_summaries": batch_summaries,
             "ai_health": health,
         }
 

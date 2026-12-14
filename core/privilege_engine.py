@@ -403,3 +403,20 @@ class PrivilegeEngine:
             success_reason = f"Allowed by access policy (Score {current_score}/{required_score})."
         return _build_result(True, success_reason)
 
+    def authorize_admin_override(
+        self,
+        *,
+        auth_handler: Any = None,
+        admin_context: Optional[Dict[str, Any]] = None,
+        action_name: str = "PRIVILEGE_ADMIN_OVERRIDE",
+    ) -> Dict[str, Any]:
+        """Verifies server-side administrator identity before allowing privilege policy overrides."""
+        from core.admin_auth_guard import enforce_admin_context_or_raise
+
+        return enforce_admin_context_or_raise(
+            handler=auth_handler,
+            admin_context=admin_context,
+            db=self.db,
+            action_name=action_name,
+        )
+

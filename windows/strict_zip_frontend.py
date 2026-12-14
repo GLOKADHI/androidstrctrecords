@@ -80,7 +80,8 @@ class ZipStrictFocus:
         return bool(self.api._window and getattr(self.api._window, 'native', None) and (frontend_directory() / 'index.html').is_file())
 
     def owns_foreground(self, pid):
-        return pid == os.getpid()
+        from windows.strict_focus_process import owns_focus_process
+        return owns_focus_process(pid)
 
     def _queue(self, callback):
         from System import Action
@@ -326,6 +327,11 @@ class ZipStrictFocus:
                     self.form.WindowState = FormWindowState.Minimized
                 elif action == 'CLOSE':
                     self._request_end()
+            elif kind == 'MEDIA_RENDERED' and not self._offline_validation:
+                from windows.strict_ios_media_health import IOSMediaHealthManager
+                stamp = float(message.get('frame_timestamp', 0))
+                if 0 <= time.time() - stamp < 3:
+                    IOSMediaHealthManager.get_instance().record_rendered(message.get('source_id'), stamp)
             elif kind == 'SHORTCUT_BLOCKED':
                 self._record_attempt('TAB_SWITCH_ATTEMPT','A browser tab/window switching shortcut was blocked.')
         except (ValueError, TypeError, KeyError, AttributeError):

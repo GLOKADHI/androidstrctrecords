@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 /** Only temporary eligibility, never a points balance or ledger entry. */

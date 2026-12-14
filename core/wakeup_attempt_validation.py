@@ -3,7 +3,27 @@ import hashlib
 import math
 from pathlib import Path
 import wave
-from core.window_state import WAKEUP_WINDOW_END
+from core.window_state import resolve_wakeup_window_end, wakeup_window_end_for_college
+
+
+def wakeup_evidence_payload_error(payload, raw_bytes=None):
+    """Validate durable wake-up evidence upload & acknowledgement payload integrity."""
+    if not isinstance(payload, dict):
+        return "INVALID_PAYLOAD"
+    evidence_id = str(payload.get("evidence_id") or "").strip()
+    submission_id = str(payload.get("submission_id") or "").strip()
+    if not evidence_id:
+        return "EVIDENCE_ID_REQUIRED"
+    if not submission_id:
+        return "SUBMISSION_ID_REQUIRED"
+    expected_sha = str(payload.get("image_checksum") or payload.get("sha256") or "").strip().lower()
+    if raw_bytes is not None:
+        if len(raw_bytes) == 0:
+            return "EMPTY_EVIDENCE_IMAGE"
+        actual_sha = hashlib.sha256(raw_bytes).hexdigest().lower()
+        if expected_sha and expected_sha != actual_sha:
+            return "CHECKSUM_MISMATCH"
+    return None
 
 
 def configured_track_manifest():
@@ -23,7 +43,10 @@ def camera_policy_error(live):
         claimed = float(live["valid_sample_ratio"])
         if live.get("policy_version") != 2 or live.get("session_state") != "PASSED":
             return "CAMERA_POLICY_VERSION"
-        if duration < 20000 or duration != int(live["duration_ms"]) or valid < 40 or valid > total or int(live["unique_frames"]) != total:
+        is_10s_head_or_eye = live.get("scan_mode") in ("HEAD_POSE_10S_4DIR", "EYE_SCAN_10S_4DIR")
+        min_dur = 10000 if is_10s_head_or_eye else 20000
+        min_valid = 20 if is_10s_head_or_eye else 40
+        if duration < min_dur or duration != int(live["duration_ms"]) or valid < min_valid or valid > total or int(live["unique_frames"]) != total:
             return "CAMERA_OBSERVATION_INCOMPLETE"
         if ratio < .70 or not math.isfinite(claimed) or abs(claimed - ratio) > .000001:
             return "CAMERA_SAMPLE_RATIO"
@@ -66,7 +89,7 @@ def playback_policy_error(playback, live, attempt_id):
     return None
 
 
-def android_attempt_error(payload, *, allow_late_prerequisite=False):
+def android_attempt_error(payload, *, allow_late_prerequisite=False, db=None, account_id="user_lok", conn=None, window_end=None):
     if payload.get("demo") or payload.get("is_dev_mode"):
         return "DEMO_CANNOT_SUBMIT"
     if not payload.get("photo_liveness_passed"):
@@ -91,9 +114,17 @@ def android_attempt_error(payload, *, allow_late_prerequisite=False):
     from core.time_window_engine import iso_to_dt, IST
     try:
         completed = iso_to_dt(payload["completed_at"]).astimezone(IST)
-        if completed.date().isoformat() != payload.get("date"):
+        date_str = str(payload.get("date") or "")
+        if completed.date().isoformat() != date_str:
             return "WAKEUP_WINDOW_CLOSED"
-        if not allow_late_prerequisite and not "07:00" <= completed.strftime("%H:%M") < WAKEUP_WINDOW_END:
+        eff_end = window_end or resolve_wakeup_window_end(
+            db,
+            date_str,
+            account_id=account_id,
+            conn=conn,
+            default_attends_college=payload.get("attends_college"),
+        )
+        if not allow_late_prerequisite and not "07:00" <= completed.strftime("%H:%M") < eff_end:
             return "WAKEUP_WINDOW_CLOSED"
         if allow_late_prerequisite and completed.strftime("%H:%M") < "07:00":
             return "WAKEUP_WINDOW_CLOSED"

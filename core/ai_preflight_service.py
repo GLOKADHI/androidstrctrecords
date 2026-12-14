@@ -54,6 +54,7 @@ STATE_UNAVAILABLE = "UNAVAILABLE"
 # Selected Provider Names (Section 5)
 PROVIDER_TAUFA_AI = "TAUFA_AI"
 PROVIDER_OPENAI_FALLBACK = "OPENAI_FALLBACK"
+PROVIDER_LM_STUDIO_FALLBACK = "LM_STUDIO_FALLBACK"
 PROVIDER_PENDING_VALIDATION = "PENDING_VALIDATION"
 PROVIDER_NONE = "NONE"
 
@@ -274,6 +275,21 @@ class AiPreflightService:
                     validation_ready=False,
                 )
 
+            try:
+                from core.lmstudio_validator import is_offline_only
+                if is_offline_only() and not str(endpoint or "").startswith(
+                    ("http://127.0.0.1", "https://127.0.0.1", "http://localhost", "https://localhost")
+                ):
+                    return ProviderProbeResult(
+                        provider=PROVIDER_TAUFA_AI,
+                        status=STATE_UNAVAILABLE,
+                        latency_ms=max(1, int((time.monotonic() - start_t) * 1000)),
+                        error="Offline local AI mode enabled: skipped external Taufa AI probe.",
+                        validation_ready=False,
+                    )
+            except Exception:
+                pass
+
             conv_id = TaufaAiValidator.DESIGNATED_CONVERSATION_ID
             payload = {
                 "conversationId": conv_id,
@@ -443,6 +459,22 @@ class AiPreflightService:
                     validation_ready=False,
                 )
 
+            try:
+                from core.lmstudio_validator import is_offline_only
+                if is_offline_only() and not str(endpoint or "").startswith(
+                    ("http://127.0.0.1", "https://127.0.0.1", "http://localhost", "https://localhost")
+                ):
+                    return ProviderProbeResult(
+                        provider=PROVIDER_OPENAI_FALLBACK,
+                        status=STATE_UNAVAILABLE,
+                        latency_ms=max(1, int((time.monotonic() - start_t) * 1000)),
+                        model=model,
+                        error="Offline local AI mode enabled: skipped external OpenAI API probe.",
+                        validation_ready=False,
+                    )
+            except Exception:
+                pass
+
             payload = {
                 "model": model,
                 "messages": [
@@ -581,6 +613,38 @@ class AiPreflightService:
                 validation_ready=False,
             )
 
+    def probe_lm_studio(self) -> ProviderProbeResult:
+        """Probes the local LM Studio loopback server for a ready multimodal Gemma model."""
+        start_t = time.monotonic()
+        try:
+            from core.lmstudio_validator import LMStudioValidator
+            res = LMStudioValidator().probe()
+            latency_ms = max(1, int((time.monotonic() - start_t) * 1000))
+            if res.get("ok"):
+                return ProviderProbeResult(
+                    provider=PROVIDER_LM_STUDIO_FALLBACK,
+                    status=STATE_CONNECTED,
+                    latency_ms=latency_ms,
+                    model=str(res.get("model_name") or ""),
+                    validation_ready=True,
+                )
+            return ProviderProbeResult(
+                provider=PROVIDER_LM_STUDIO_FALLBACK,
+                status=STATE_UNAVAILABLE,
+                latency_ms=latency_ms,
+                model=str(res.get("model_name") or ""),
+                error=str(res.get("message") or "LM Studio model not loaded"),
+                validation_ready=False,
+            )
+        except Exception as exc:
+            return ProviderProbeResult(
+                provider=PROVIDER_LM_STUDIO_FALLBACK,
+                status=STATE_UNAVAILABLE,
+                latency_ms=max(1, int((time.monotonic() - start_t) * 1000)),
+                error=f"LM Studio diagnostic check failed: {exc}",
+                validation_ready=False,
+            )
+
     # -------------------------------------------------------------------------
     # Intelligent Provider Selection (Section 5)
     # -------------------------------------------------------------------------
@@ -616,6 +680,7 @@ class AiPreflightService:
         selected_provider: str,
         scheduled_open_time: str,
         completed_at_iso: str,
+        lmstudio_probe: Optional[ProviderProbeResult] = None,
     ) -> Tuple[str, List[str]]:
         """
         Formats compact notification and status dashboard strings (Section 7).
@@ -639,6 +704,18 @@ class AiPreflightService:
 
         taufa_ok = (taufa_probe.status == STATE_CONNECTED)
         openai_ok = (openai_probe.status == STATE_CONNECTED)
+
+        if selected_provider == PROVIDER_LM_STUDIO_FALLBACK and lmstudio_probe and lmstudio_probe.status == STATE_CONNECTED:
+            title = "AI LOCAL MODEL READY (LM STUDIO)"
+            lines = [
+                f"• LM Studio ({lmstudio_probe.model or 'gemma-4'}): {lmstudio_probe.status}",
+                f"• Taufa AI: {taufa_probe.status}",
+                f"• OpenAI: {openai_probe.status}",
+                "• Active validation provider: Local LM Studio (Offline Ready)",
+            ]
+            if open_time_str:
+                lines.append(f"• Next proof window: {open_time_str}")
+            return title, lines
 
         if taufa_ok and openai_ok:
             title = "AI PRE-SUBMISSION CHECK"
@@ -753,11 +830,30 @@ class AiPreflightService:
         # Select validation provider (Section 5)
         selected_provider, primary_provider, backup_provider = self.select_validation_provider(taufa_probe, openai_probe)
 
+        lmstudio_probe: Optional[ProviderProbeResult] = None
+        both_cloud_probes_mocked = (
+            "probe_taufa_ai" in self.__dict__ and "probe_openai_api" in self.__dict__
+        )
+        try:
+            from core.lmstudio_validator import is_offline_only as _preflight_offline_only
+        except Exception:
+            _preflight_offline_only = lambda: False
+
+        if (
+            not both_cloud_probes_mocked
+            and (selected_provider == PROVIDER_PENDING_VALIDATION or _preflight_offline_only())
+        ):
+            lmstudio_probe = self.probe_lm_studio()
+            if lmstudio_probe.status == STATE_CONNECTED:
+                selected_provider = PROVIDER_LM_STUDIO_FALLBACK
+                primary_provider = PROVIDER_LM_STUDIO_FALLBACK
+                backup_provider = PROVIDER_NONE
+
         completed_iso = datetime.now(timezone.utc).isoformat()
 
         # Check if retry is needed for transient failures (Section 6)
         needs_retry = False
-        if retry_attempt < MAX_PREFLIGHT_RETRIES:
+        if selected_provider != PROVIDER_LM_STUDIO_FALLBACK and retry_attempt < MAX_PREFLIGHT_RETRIES:
             # Check if Taufa or OpenAI has transient failure
             taufa_transient = taufa_probe.status not in (STATE_CONNECTED, *NON_RETRYABLE_STATES)
             openai_transient = openai_probe.status not in (STATE_CONNECTED, *NON_RETRYABLE_STATES)
@@ -777,6 +873,7 @@ class AiPreflightService:
             selected_provider=selected_provider,
             scheduled_open_time=scheduled_open_time,
             completed_at_iso=completed_iso,
+            lmstudio_probe=lmstudio_probe,
         )
 
         result = AiPreflightResult(

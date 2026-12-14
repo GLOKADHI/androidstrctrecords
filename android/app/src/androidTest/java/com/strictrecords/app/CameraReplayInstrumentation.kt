@@ -14,6 +14,14 @@ class CameraReplayInstrumentation : Instrumentation() {
     private var mode = "replay"
     override fun onCreate(arguments: Bundle?) { mode = arguments?.getString("mode") ?: "replay"; super.onCreate(arguments); start() }
     override fun onStart() {
+        if (mode == "page_capture") { PageCaptureDeviceRegression.run(this); return }
+        if (mode == "proof_award") { ProofAwardDeviceRegression.run(this); return }
+        if (mode == "monitoring_ui") { AppMonitoringUiRegression.run(this); return }
+        if (mode == "reminder_ui") { ReminderUiRegression.run(this); return }
+        if (mode == "reminder_host") { ReminderHostRegression.run(this); return }
+        if (mode == "settings_ai") { OfflineAiDeviceRegression.runSettingsDemo(this); return }
+        if (mode == "ai_card") { OfflineAiDeviceRegression.runCard(this); return }
+        if (mode == "offline_ai") { OfflineAiDeviceRegression.run(this); return }
         if (mode == "widgets") { StrictWidgetDeviceRegression.run(this); return }
         if (mode == "extension_penalty") { ExtensionPenaltyDeviceRegression.run(this); return }
         if (mode == "restriction_popup") { RestrictionPopupRegression.run(this); return }

@@ -1,0 +1,2058 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
+package com.strictrecords.app
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+
+/**
+ * Modular EverydayIsUseful-inspired Home Dashboard components for StrictRecords.
+ *
+ * Hierarchy:
+ * 1. Tropical Entrance Hero (Date, Greeting, Large Live Clock, Routine Status, Secondary StrictBot)
+ * 2. Strict Session Status (High-priority active timer OR calm inactive state)
+ * 3. Daily Progress Overview (Separate Points Today & Available Coins summary panels)
+ * 4. Today's Schedule (Single vertical timeline filtering out completed tasks)
+ * 5. Quick Actions (Compact 2-column / 3-column grid for 6 core destinations)
+ * 6. Active Restrictions & Rewards (Clean summary card with in-place expand/collapse)
+ * 7. Connected Devices (Compact Windows/Android/iOS sync status, pending count, errors)
+ * 8. Up Next (Single highest-priority next action at bottom of dashboard)
+ */
+object HomeDashboardUi {
+
+    data class HeroData(
+        val dateDisplay: String,
+        val timeDisplay: String,
+        val greeting: String,
+        val motivationalLine: String,
+        val routineStatusLabel: String,
+        val routineStatusTone: TropicalDesignComponents.BadgeTone,
+        val botStateText: String,
+        val isSynced: Boolean
+    )
+
+    data class HeroHandles(
+        val view: LinearLayout,
+        val liveClockTv: TextView,
+        val botStatusTv: TextView?,
+        val mascotView: ImageView
+    )
+
+    data class StrictSessionData(
+        val isActive: Boolean,
+        val sessionId: String,
+        val phaseLabel: String,
+        val phaseTone: TropicalDesignComponents.BadgeTone,
+        val timerDisplay: String,
+        val timerSubtitle: String,
+        val windowsLabel: String,
+        val windowsOnline: Boolean,
+        val androidMonitoringLabel: String,
+        val androidHealthy: Boolean,
+        val iosLabel: String?,
+        val latestVerificationLabel: String,
+        val hasUsagePermission: Boolean
+    )
+
+    data class StrictSessionHandles(
+        val view: LinearLayout,
+        val timerTv: TextView?
+    )
+
+    data class DailyProgressData(
+        val pointsToday: Int,
+        val dailyTarget: Int,
+        val verifiedPoints: Int,
+        val provisionalPoints: Int,
+        val progressAccentHex: String,
+        val pointsSubtitle: String,
+        val availableCoins: Int,
+        val coinDebt: Int,
+        val pointsToNextCoin: Int,
+        val coinsLoaded: Boolean
+    )
+
+    data class ScheduleEntry(
+        val title: String,
+        val timeRange: String,
+        val categoryLabel: String,
+        val pointsLabel: String,
+        val isOpenNow: Boolean,
+        val isUrgent: Boolean,
+        val actionLabel: String,
+        val onClick: () -> Unit
+    )
+
+    data class ScheduleSectionHandles(
+        val view: LinearLayout,
+        val windowRangeTv: TextView?,
+        val windowStateTv: TextView?,
+        val windowCountdownTv: TextView?,
+        val windowActionBtn: TextView?
+    )
+
+    data class QuickActionItem(
+        val iconSymbol: String,
+        val label: String,
+        val subLabel: String,
+        val highlightAccent: Boolean = false,
+        val onClick: () -> Unit
+    )
+
+    data class AppRestrictionSummary(
+        val appName: String,
+        val isAllowed: Boolean,
+        val detailLine: String
+    )
+
+    data class ActiveEntitlementSummary(
+        val packageName: String,
+        val statusDetail: String
+    )
+
+    data class RestrictionsRewardsData(
+        val apps: List<AppRestrictionSummary>,
+        val unlockHeadline: String,
+        val allUnlocked: Boolean,
+        val earlySleepBadge: String,
+        val earlySleepDetail: String,
+        val activeEntitlements: List<ActiveEntitlementSummary>
+    )
+
+    data class ConnectedDevicesData(
+        val windowsName: String,
+        val windowsStateLabel: String,
+        val windowsTone: TropicalDesignComponents.BadgeTone,
+        val androidStateLabel: String,
+        val androidTone: TropicalDesignComponents.BadgeTone,
+        val iosStateLabel: String?,
+        val lastSyncLabel: String,
+        val pendingSyncCount: Int,
+        val errorSummary: String?,
+        val isOnline: Boolean
+    )
+
+    data class UpNextData(
+        val eyebrow: String,
+        val title: String,
+        val subtitle: String,
+        val actionLabel: String,
+        val tone: TropicalDesignComponents.BadgeTone,
+        val onAction: () -> Unit
+    )
+
+    data class LocationVerifiedPlacesData(
+        val places: List<VerifiedPlacesManager.VerifiedPlace>,
+        val hasPermission: Boolean,
+        val gpsStatusLabel: String,
+        val gpsTone: TropicalDesignComponents.BadgeTone,
+        val currentLocationSummary: String,
+        val gpsAccuracyLabel: String,
+        val syncStatusLabel: String,
+        val syncTone: TropicalDesignComponents.BadgeTone,
+        val lastVerificationLabel: String,
+        val pendingSyncCount: Int
+    )
+
+    private fun dp(context: Context, value: Float): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value,
+            context.resources.displayMetrics
+        ).toInt()
+
+    private fun applyTap(view: View, onClick: () -> Unit) {
+        view.isClickable = true
+        view.isFocusable = true
+        view.setOnClickListener { onClick() }
+    }
+
+    // ── 1. HERO SECTION — TROPICAL ENTRANCE ──────────────────────────────
+
+    fun buildHeroSection(
+        context: Context,
+        data: HeroData,
+        isTablet: Boolean,
+        onOpenStrictBot: () -> Unit,
+        onOpenSummary: () -> Unit
+    ): HeroHandles {
+        val p = EverydayTropicalTheme.palette(context)
+        val heroBgHex = if (p.isLight) "#DCFCF8EE" else "#CC10221A"
+        val heroStrokeHex = if (p.isLight) "#D4C6A6" else "#355846"
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val padH = dp(context, if (isTablet) 20f else 16f)
+            val padV = dp(context, if (isTablet) 18f else 15f)
+            setPadding(padH, padV, padH, dp(context, 14f))
+            background = TropicalDesignComponents.cardDrawable(
+                context = context,
+                fillHex = heroBgHex,
+                strokeHex = heroStrokeHex,
+                cornerDp = 20f,
+                strokeWidthDp = 1f
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(context, 14f)
+            }
+        }
+
+        // Top row: Date + Routine Status badge (Left) & Compact secondary StrictBot button (Right)
+        val topMetaRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(context, 10f)
+            }
+        }
+
+        val dateCol = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(context, 8f)
+            }
+        }
+        dateCol.addView(TextView(context).apply {
+            text = data.dateDisplay
+            textSize = 12.5f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.textSecondary))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        dateCol.addView(View(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(context, 8f), dp(context, 1f))
+        })
+        dateCol.addView(
+            TropicalDesignComponents.statusBadge(
+                context = context,
+                label = data.routineStatusLabel,
+                tone = data.routineStatusTone
+            )
+        )
+        topMetaRow.addView(dateCol)
+
+        // Small, visually secondary StrictBot avatar trigger (36dp inside 44dp touch frame)
+        val mascotImg = ImageView(context).apply {
+            setImageResource(R.drawable.strict_bot_mascot)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "StrictBot assistant"
+            layoutParams = FrameLayout.LayoutParams(dp(context, 28f), dp(context, 28f), Gravity.CENTER)
+        }
+        val mascotChip = FrameLayout(context).apply {
+            background = TropicalDesignComponents.cardDrawable(
+                context = context,
+                fillHex = p.surfaceAlt,
+                strokeHex = p.border,
+                cornerDp = 99f
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(context, 38f), dp(context, 38f))
+            addView(mascotImg)
+            applyTap(this, onOpenStrictBot)
+        }
+        topMetaRow.addView(mascotChip)
+        card.addView(topMetaRow)
+
+        // Greeting (Editorial Serif)
+        card.addView(TextView(context).apply {
+            text = data.greeting
+            textSize = if (isTablet) 28f else 24f
+            typeface = EverydayTropicalTheme.serifBold(context)
+            tag = "editorial_serif"
+            setTextColor(Color.parseColor(p.textPrimary))
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(context, 4f)
+            }
+        })
+
+        // Large, calm, readable Live Clock
+        val liveClockTv = TextView(context).apply {
+            text = data.timeDisplay
+            textSize = if (isTablet) 36f else 32f
+            typeface = EverydayTropicalTheme.monoBold(context)
+            tag = "telemetry_type"
+            setTextColor(Color.parseColor(p.accentGoldText))
+            letterSpacing = -0.02f
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(context, 6f)
+            }
+        }
+        card.addView(liveClockTv)
+
+        // Short calm motivational / guidance line
+        card.addView(TextView(context).apply {
+            text = data.motivationalLine
+            textSize = 13f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(p.textSecondary))
+            setLineSpacing(dp(context, 2.5f).toFloat(), 1f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(context, 12f)
+            }
+        })
+
+        // Subtle footer links row (no bulky competing buttons)
+        val footerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val botDot = View(context).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(context, 99f).toFloat()
+                setColor(Color.parseColor(if (data.isSynced) p.green else p.amber))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(context, 7f), dp(context, 7f)).apply {
+                rightMargin = dp(context, 6f)
+            }
+        }
+        footerRow.addView(botDot)
+
+        val botStatusTv = TextView(context).apply {
+            text = data.botStateText
+            textSize = 11.5f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.textDim))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(context, 8f)
+            }
+        }
+        footerRow.addView(botStatusTv)
+
+        footerRow.addView(TextView(context).apply {
+            text = "Daily Summary"
+            textSize = 12f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.accentGoldText))
+            minimumHeight = dp(context, 36f)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(context, 10f), dp(context, 4f), dp(context, 2f), dp(context, 4f))
+            applyTap(this, onOpenSummary)
+        })
+        card.addView(footerRow)
+
+        return HeroHandles(
+            view = card,
+            liveClockTv = liveClockTv,
+            botStatusTv = botStatusTv,
+            mascotView = mascotImg
+        )
+    }
+
+    // ── 2. STRICT SESSION STATUS — HIGH PRIORITY ─────────────────────────
+
+    fun buildStrictSessionPanel(
+        context: Context,
+        data: StrictSessionData,
+        onViewStatus: () -> Unit,
+        onGrantUsage: () -> Unit
+    ): StrictSessionHandles {
+        val p = EverydayTropicalTheme.palette(context)
+
+        if (!data.isActive) {
+            // Calm, clean inactive state (never an oversized warning)
+            val card = TropicalDesignComponents.standardCard(
+                context = context,
+                paddingDp = 15f,
+                cornerDp = 18f,
+                accentGoldBorder = false,
+                bottomMarginDp = 14f
+            )
+            applyTap(card, onViewStatus)
+
+            val topRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(context, 8f) }
+            }
+            topRow.addView(TextView(context).apply {
+                text = "Strict Session"
+                textSize = 16.5f
+                typeface = EverydayTropicalTheme.serifBold(context)
+                tag = "editorial_serif"
+                setTextColor(Color.parseColor(p.textPrimary))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            topRow.addView(
+                TropicalDesignComponents.statusBadge(
+                    context = context,
+                    label = "OFF",
+                    tone = TropicalDesignComponents.BadgeTone.NEUTRAL
+                )
+            )
+            card.addView(topRow)
+
+            card.addView(TextView(context).apply {
+                text = "No active focus session right now. Monitoring engages automatically when started from Windows."
+                textSize = 12.5f
+                typeface = EverydayTropicalTheme.sansRegular(context)
+                setTextColor(Color.parseColor(p.textSecondary))
+                setLineSpacing(dp(context, 2f).toFloat(), 1f)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(context, 10f) }
+            })
+
+            val metaRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            metaRow.addView(TextView(context).apply {
+                val winDot = if (data.windowsOnline) "●" else "○"
+                val andDot = if (data.androidHealthy) "✓" else "!"
+                text = "$winDot Windows: ${data.windowsLabel}   ·   $andDot Android: ${data.androidMonitoringLabel}"
+                textSize = 11.5f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(if (data.androidHealthy) p.textSecondary else p.amber))
+                maxLines = 2
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = dp(context, 8f)
+                }
+            })
+            metaRow.addView(TextView(context).apply {
+                text = "View Status →"
+                textSize = 12f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(p.accentGoldText))
+                minimumHeight = dp(context, 36f)
+                gravity = Gravity.CENTER_VERTICAL
+            })
+            card.addView(metaRow)
+
+            if (!data.hasUsagePermission) {
+                card.addView(
+                    TropicalDesignComponents.secondaryButton(
+                        context = context,
+                        label = "Grant Usage Access Permission",
+                        accentGold = true,
+                        onClick = onGrantUsage
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(context, 10f) }
+                    }
+                )
+            }
+
+            return StrictSessionHandles(card, null)
+        }
+
+        // ACTIVE STATE — Deep forest-green high-priority panel with antique-gold accent & prominent timer
+        val activeFill = if (p.isLight) p.surfaceForest else "#E8132B21"
+        val activePrimary = p.onForest
+        val activeSecondary = "#D0DCD3"
+        val activeGold = if (p.isLight) "#E7C573" else p.accentGold
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(context, 18f), dp(context, 16f), dp(context, 18f), dp(context, 16f))
+            background = TropicalDesignComponents.cardDrawable(
+                context = context,
+                fillHex = activeFill,
+                strokeHex = activeGold,
+                cornerDp = 20f,
+                strokeWidthDp = 1.4f
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(context, 14f)
+            }
+            applyTap(this, onViewStatus)
+        }
+
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 8f) }
+        }
+        headerRow.addView(TextView(context).apply {
+            text = "Strict Session"
+            textSize = 17f
+            typeface = EverydayTropicalTheme.serifBold(context)
+            tag = "editorial_serif"
+            setTextColor(Color.parseColor(activePrimary))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        headerRow.addView(TextView(context).apply {
+            text = "ON · ${data.phaseLabel.uppercase(Locale.US)}"
+            textSize = 10f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            tag = "tropical_preserve_color"
+            setTextColor(Color.parseColor("#102117"))
+            setPadding(dp(context, 10f), dp(context, 4f), dp(context, 10f), dp(context, 4f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(context, 99f).toFloat()
+                setColor(Color.parseColor(activeGold))
+            }
+        })
+        card.addView(headerRow)
+
+        // Prominent Session Timer (Visual Priority)
+        val timerTv = TextView(context).apply {
+            text = data.timerDisplay
+            textSize = 34f
+            typeface = EverydayTropicalTheme.monoBold(context)
+            tag = "telemetry_type"
+            setTextColor(Color.parseColor(activePrimary))
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 2f) }
+        }
+        card.addView(timerTv)
+
+        card.addView(TextView(context).apply {
+            text = data.timerSubtitle
+            textSize = 12f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            tag = "tropical_preserve_color"
+            setTextColor(Color.parseColor(activeGold))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 12f) }
+        })
+
+        // Compact real telemetry rows
+        fun addActiveRow(label: String, value: String, valueHex: String = activePrimary) {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(context, 5f) }
+            }
+            row.addView(TextView(context).apply {
+                text = label
+                textSize = 12f
+                typeface = EverydayTropicalTheme.sansRegular(context)
+                tag = "tropical_preserve_color"
+                setTextColor(Color.parseColor(activeSecondary))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            row.addView(TextView(context).apply {
+                text = value
+                textSize = 12f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                tag = "tropical_preserve_color"
+                setTextColor(Color.parseColor(valueHex))
+            })
+            card.addView(row)
+        }
+
+        addActiveRow("Windows", data.windowsLabel, if (data.windowsOnline) "#9CE2A6" else "#F2C97D")
+        addActiveRow("Android Monitoring", data.androidMonitoringLabel, if (data.androidHealthy) "#9CE2A6" else "#F2C97D")
+        if (!data.iosLabel.isNullOrBlank()) {
+            addActiveRow("iOS Media", data.iosLabel, activePrimary)
+        }
+        addActiveRow("Latest Verification", data.latestVerificationLabel, activeSecondary)
+
+        val btnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(context, 10f) }
+        }
+        btnRow.addView(
+            TropicalDesignComponents.primaryButton(
+                context = context,
+                label = "View Status →",
+                useGold = true,
+                onClick = onViewStatus
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        if (!data.hasUsagePermission) {
+            btnRow.addView(View(context).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(context, 8f), dp(context, 1f))
+            })
+            btnRow.addView(
+                TropicalDesignComponents.secondaryButton(
+                    context = context,
+                    label = "Usage Access",
+                    accentGold = true,
+                    onClick = onGrantUsage
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+            )
+        }
+        card.addView(btnRow)
+
+        return StrictSessionHandles(card, timerTv)
+    }
+
+    // ── 3. DAILY PROGRESS OVERVIEW (SEPARATE POINTS & COINS PANELS) ──────
+
+    fun buildDailyProgressOverview(
+        context: Context,
+        data: DailyProgressData,
+        onOpenPointsLedger: () -> Unit,
+        onOpenMarketplace: () -> Unit
+    ): LinearLayout {
+        val p = EverydayTropicalTheme.palette(context)
+
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(context, 14f)
+            }
+        }
+
+        // Panel 1: POINTS TODAY
+        val pointsCard = TropicalDesignComponents.standardCard(
+            context = context,
+            paddingDp = 14f,
+            cornerDp = 18f,
+            accentGoldBorder = false,
+            bottomMarginDp = 0f
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                rightMargin = dp(context, 6f)
+            }
+            applyTap(this, onOpenPointsLedger)
+        }
+
+        pointsCard.addView(TextView(context).apply {
+            text = "POINTS TODAY"
+            textSize = 10.5f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.textSecondary))
+            letterSpacing = 0.06f
+        })
+
+        val ptsNumRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+            setPadding(0, dp(context, 6f), 0, dp(context, 8f))
+        }
+        ptsNumRow.addView(TextView(context).apply {
+            text = "${data.pointsToday}"
+            textSize = 27f
+            typeface = EverydayTropicalTheme.monoBold(context)
+            tag = "telemetry_type"
+            setTextColor(Color.parseColor(data.progressAccentHex))
+            includeFontPadding = false
+        })
+        ptsNumRow.addView(TextView(context).apply {
+            text = " / ${data.dailyTarget} points"
+            textSize = 12.5f
+            typeface = EverydayTropicalTheme.monoRegular(context)
+            tag = "telemetry_type"
+            setTextColor(Color.parseColor(p.textDim))
+            setPadding(dp(context, 2f), 0, 0, dp(context, 3f))
+        })
+        pointsCard.addView(ptsNumRow)
+
+        val frac = (data.pointsToday.toFloat() / data.dailyTarget.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        pointsCard.addView(
+            TropicalDesignComponents.tropicalProgressBar(
+                context = context,
+                progressFraction = frac,
+                useGoldFill = false
+            )
+        )
+
+        val remainingTarget = (data.dailyTarget - data.pointsToday).coerceAtLeast(0)
+        pointsCard.addView(TextView(context).apply {
+            text = "Verified points: ${data.verifiedPoints}\nRemaining to daily target: $remainingTarget"
+            textSize = 11.5f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(p.textSecondary))
+            setPadding(0, dp(context, 8f), 0, 0)
+            setLineSpacing(dp(context, 2f).toFloat(), 1f)
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        if (data.pointsSubtitle.isNotBlank()) {
+            pointsCard.addView(TextView(context).apply {
+                text = data.pointsSubtitle
+                textSize = 10.5f
+                typeface = EverydayTropicalTheme.sansRegular(context)
+                setTextColor(Color.parseColor(p.textDim))
+                setPadding(0, dp(context, 4f), 0, 0)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            })
+        }
+
+        // Panel 2: AVAILABLE COINS
+        val coinsCard = TropicalDesignComponents.standardCard(
+            context = context,
+            paddingDp = 14f,
+            cornerDp = 18f,
+            accentGoldBorder = true,
+            bottomMarginDp = 0f
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                leftMargin = dp(context, 6f)
+            }
+            applyTap(this, onOpenMarketplace)
+        }
+
+        coinsCard.addView(TextView(context).apply {
+            text = "AVAILABLE COINS"
+            textSize = 11f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.accentGoldText))
+            letterSpacing = 0.06f
+        })
+
+        val coinsNumRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+            setPadding(0, dp(context, 6f), 0, dp(context, 6f))
+        }
+        coinsNumRow.addView(TextView(context).apply {
+            text = "${data.availableCoins}"
+            textSize = 27f
+            typeface = EverydayTropicalTheme.monoBold(context)
+            tag = "telemetry_type"
+            setTextColor(Color.parseColor(p.accentGoldText))
+            includeFontPadding = false
+        })
+        coinsNumRow.addView(TextView(context).apply {
+            text = if (data.availableCoins == 1) " Available Coin" else " Available Coins"
+            textSize = 12f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.textSecondary))
+            setPadding(dp(context, 3f), 0, 0, dp(context, 3f))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        coinsCard.addView(coinsNumRow)
+
+        val coinThreshold = 150
+        val effectiveRemaining = if (data.pointsToNextCoin in 1..coinThreshold) {
+            data.pointsToNextCoin
+        } else {
+            (coinThreshold - (data.verifiedPoints.coerceAtLeast(0) % coinThreshold)).let { if (it == 0) coinThreshold else it }
+        }
+        val earnedTowardCoin = (coinThreshold - effectiveRemaining).coerceIn(0, coinThreshold)
+        coinsCard.addView(
+            TropicalDesignComponents.tropicalProgressBar(
+                context = context,
+                progressFraction = earnedTowardCoin.toFloat() / coinThreshold.toFloat(),
+                useGoldFill = true
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(context, 6f)
+                ).apply { bottomMargin = dp(context, 6f) }
+            }
+        )
+
+        val coinSubText = when {
+            data.coinDebt > 0 -> "Debt: ${data.coinDebt} Coin to clear"
+            !data.coinsLoaded && data.availableCoins == 0 -> "$effectiveRemaining points remaining to next Coin ($earnedTowardCoin/$coinThreshold)"
+            data.availableCoins == 0 -> "$effectiveRemaining points remaining to next Coin ($earnedTowardCoin/$coinThreshold)"
+            else -> "Ready to spend · $effectiveRemaining pts to next Coin"
+        }
+        coinsCard.addView(TextView(context).apply {
+            text = coinSubText
+            textSize = 11.5f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(if (data.coinDebt > 0) p.error else p.textSecondary))
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        })
+
+        coinsCard.addView(TextView(context).apply {
+            text = "Open Marketplace →"
+            textSize = 12f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.accentGoldText))
+            setPadding(0, dp(context, 8f), 0, 0)
+        })
+
+        row.addView(pointsCard)
+        row.addView(coinsCard)
+        return row
+    }
+
+    // ── 4. TODAY'S SCHEDULE (ORGANIZED VERTICAL TIMELINE) ────────────────
+
+    fun buildTodaysScheduleSection(
+        context: Context,
+        featuredNext: ScheduleEntry?,
+        upcomingEntries: List<ScheduleEntry>,
+        countdownInitialState: String,
+        countdownInitialValue: String,
+        onOpenFullSchedule: () -> Unit
+    ): ScheduleSectionHandles {
+        val p = EverydayTropicalTheme.palette(context)
+        val wrapper = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 14f) }
+        }
+
+        wrapper.addView(
+            TropicalDesignComponents.sectionHeader(
+                context = context,
+                title = "Today's Schedule",
+                actionLabel = "Full Schedule →",
+                useGoldAccent = false,
+                onAction = onOpenFullSchedule
+            )
+        )
+
+        if (featuredNext == null && upcomingEntries.isEmpty()) {
+            val emptyCard = TropicalDesignComponents.emptyState(
+                context = context,
+                title = "All Caught Up for Today",
+                message = "Every scheduled checkpoint is complete. Open Full Schedule to review completed records or tomorrow's plan."
+            )
+            applyTap(emptyCard, onOpenFullSchedule)
+            wrapper.addView(emptyCard)
+            return ScheduleSectionHandles(wrapper, null, null, null, null)
+        }
+
+        val card = TropicalDesignComponents.standardCard(
+            context = context,
+            paddingDp = 15f,
+            cornerDp = 18f,
+            accentGoldBorder = false,
+            bottomMarginDp = 0f
+        )
+
+        var rangeTv: TextView? = null
+        var stateTv: TextView? = null
+        var cdTv: TextView? = null
+        var actionBtn: TextView? = null
+
+        if (featuredNext != null) {
+            val featuredRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(context, 12f), dp(context, 11f), dp(context, 12f), dp(context, 11f))
+                background = TropicalDesignComponents.cardDrawable(
+                    context = context,
+                    fillHex = p.surfaceAlt,
+                    strokeHex = if (featuredNext.isOpenNow) p.green else p.borderFocus,
+                    cornerDp = 14f
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = if (upcomingEntries.isNotEmpty()) dp(context, 12f) else 0
+                }
+                applyTap(this, featuredNext.onClick)
+            }
+
+            // Left accent stem
+            featuredRow.addView(View(context).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(context, 99f).toFloat()
+                    setColor(Color.parseColor(if (featuredNext.isOpenNow) p.green else p.accentGold))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(context, 3.5f), dp(context, 42f)).apply {
+                    rightMargin = dp(context, 11f)
+                }
+            })
+
+            // Vertical hierarchy so title, slot, submission window, countdown, and Submit Proof never clip or overlap the FAB
+            val featuredCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val topMetaRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(context, 4f) }
+            }
+            topMetaRow.addView(TextView(context).apply {
+                text = featuredNext.categoryLabel.uppercase(Locale.US)
+                textSize = 11f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(if (featuredNext.isOpenNow) p.green else p.accentGoldText))
+                letterSpacing = 0.06f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            stateTv = TextView(context).apply {
+                text = "Status: $countdownInitialState"
+                textSize = 10.5f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(if (featuredNext.isOpenNow) p.green else p.accentGoldText))
+                letterSpacing = 0.04f
+            }
+            topMetaRow.addView(stateTv)
+            featuredCol.addView(topMetaRow)
+
+            featuredCol.addView(TextView(context).apply {
+                text = featuredNext.title
+                textSize = 15f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(p.textPrimary))
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(context, 2f), 0, dp(context, 4f))
+            })
+
+            rangeTv = TextView(context).apply {
+                text = "Submission window: ${featuredNext.timeRange}"
+                textSize = 12f
+                typeface = EverydayTropicalTheme.monoRegular(context)
+                tag = "telemetry_type"
+                setTextColor(Color.parseColor(p.textSecondary))
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            featuredCol.addView(rangeTv)
+
+            val countdownRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(context, 6f) }
+            }
+            countdownRow.addView(TextView(context).apply {
+                text = if (featuredNext.isOpenNow) "Time remaining: " else "Opens in: "
+                textSize = 12f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(p.textSecondary))
+            })
+            cdTv = TextView(context).apply {
+                text = countdownInitialValue
+                textSize = 13f
+                typeface = EverydayTropicalTheme.monoBold(context)
+                tag = "telemetry_type"
+                setTextColor(Color.parseColor(if (featuredNext.isOpenNow) p.green else p.textPrimary))
+                setPadding(dp(context, 9f), dp(context, 3f), dp(context, 9f), dp(context, 3f))
+                background = TropicalDesignComponents.cardDrawable(
+                    context = context,
+                    fillHex = if (featuredNext.isOpenNow) p.greenSoft else p.surfaceSolid,
+                    strokeHex = if (featuredNext.isOpenNow) p.green else p.border,
+                    cornerDp = 99f
+                )
+            }
+            countdownRow.addView(cdTv)
+            featuredCol.addView(countdownRow)
+
+            actionBtn = TextView(context).apply {
+                text = featuredNext.actionLabel
+                textSize = 13f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                tag = "tropical_preserve_color"
+                setTextColor(Color.parseColor(p.onForest))
+                gravity = Gravity.CENTER
+                minimumHeight = dp(context, 48f)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(context, 14f).toFloat()
+                    setColor(Color.parseColor(p.surfaceForest))
+                    setStroke(dp(context, 1f), Color.parseColor(p.green))
+                }
+                setPadding(dp(context, 14f), dp(context, 10f), dp(context, 14f), dp(context, 10f))
+                visibility = if (featuredNext.isOpenNow) View.VISIBLE else View.GONE
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(context, 10f) }
+                applyTap(this, featuredNext.onClick)
+            }
+            featuredCol.addView(actionBtn)
+            featuredRow.addView(featuredCol)
+            card.addView(featuredRow)
+        }
+
+        // Remaining upcoming timeline items (max 3)
+        upcomingEntries.forEachIndexed { idx, entry ->
+            val isLast = idx == upcomingEntries.lastIndex
+            val itemRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(context, 44f)
+                setPadding(dp(context, 4f), dp(context, 6f), dp(context, 4f), dp(context, 6f))
+                applyTap(this, entry.onClick)
+            }
+
+            // Timeline dot
+            itemRow.addView(View(context).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(context, 99f).toFloat()
+                    setColor(Color.parseColor(if (entry.isOpenNow) p.green else p.accentGold))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(context, 8f), dp(context, 8f)).apply {
+                    rightMargin = dp(context, 11f)
+                }
+            })
+
+            val txtCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = dp(context, 8f)
+                }
+            }
+            txtCol.addView(TextView(context).apply {
+                text = entry.title
+                textSize = 13.5f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(p.textPrimary))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            txtCol.addView(TextView(context).apply {
+                text = "${entry.timeRange} · ${entry.categoryLabel}"
+                textSize = 11.5f
+                typeface = EverydayTropicalTheme.sansRegular(context)
+                setTextColor(Color.parseColor(p.textSecondary))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            itemRow.addView(txtCol)
+
+            if (entry.pointsLabel.isNotBlank()) {
+                itemRow.addView(TextView(context).apply {
+                    text = entry.pointsLabel
+                    textSize = 11.5f
+                    typeface = EverydayTropicalTheme.monoBold(context)
+                    tag = "telemetry_type"
+                    setTextColor(Color.parseColor(p.green))
+                })
+            }
+            card.addView(itemRow)
+
+            if (!isLast) {
+                card.addView(View(context).apply {
+                    setBackgroundColor(Color.parseColor(p.border))
+                    alpha = 0.45f
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(context, 0.75f)
+                    ).apply {
+                        leftMargin = dp(context, 22f)
+                    }
+                })
+            }
+        }
+
+        wrapper.addView(card)
+        return ScheduleSectionHandles(wrapper, rangeTv, stateTv, cdTv, actionBtn)
+    }
+
+    // ── 5. QUICK ACTIONS (COMPACT 2-COL / 3-COL GRID) ────────────────────
+
+    fun buildQuickActionsGrid(
+        context: Context,
+        items: List<QuickActionItem>,
+        isTablet: Boolean
+    ): LinearLayout {
+        val p = EverydayTropicalTheme.palette(context)
+        val wrapper = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 14f) }
+        }
+
+        wrapper.addView(
+            TropicalDesignComponents.sectionHeader(
+                context = context,
+                title = "Quick Actions",
+                useGoldAccent = true
+            )
+        )
+
+        val cols = if (isTablet) 3 else 2
+        val rows = items.chunked(cols)
+
+        rows.forEachIndexed { rIdx, rowItems ->
+            val rowLayout = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = if (rIdx < rows.lastIndex) dp(context, 8f) else 0
+                }
+            }
+
+            rowItems.forEachIndexed { cIdx, item ->
+                val tile = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(context, 60f)
+                    setPadding(dp(context, 12f), dp(context, 10f), dp(context, 10f), dp(context, 10f))
+                    background = TropicalDesignComponents.cardDrawable(
+                        context = context,
+                        fillHex = if (item.highlightAccent) p.greenSoft else p.surface,
+                        strokeHex = if (item.highlightAccent) p.green else p.border,
+                        cornerDp = 15f
+                    )
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                        if (cIdx > 0) leftMargin = dp(context, 4f)
+                        if (cIdx < cols - 1) rightMargin = dp(context, 4f)
+                    }
+                    applyTap(this, item.onClick)
+                }
+
+                // Compact icon badge
+                val iconTile = FrameLayout(context).apply {
+                    background = TropicalDesignComponents.cardDrawable(
+                        context = context,
+                        fillHex = if (item.highlightAccent) p.surfaceForest else p.surfaceAlt,
+                        strokeHex = if (item.highlightAccent) p.accentGold else p.border,
+                        cornerDp = 10f
+                    )
+                    layoutParams = LinearLayout.LayoutParams(dp(context, 34f), dp(context, 34f)).apply {
+                        rightMargin = dp(context, 9f)
+                    }
+                    addView(TextView(context).apply {
+                        text = item.iconSymbol
+                        textSize = 15f
+                        setTextColor(Color.parseColor(if (item.highlightAccent) p.onForest else p.textPrimary))
+                        gravity = Gravity.CENTER
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    })
+                }
+                tile.addView(iconTile)
+
+                val textCol = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                textCol.addView(TextView(context).apply {
+                    text = item.label
+                    textSize = 13f
+                    typeface = EverydayTropicalTheme.sansBold(context)
+                    setTextColor(Color.parseColor(p.textPrimary))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                textCol.addView(TextView(context).apply {
+                    text = item.subLabel
+                    textSize = 11f
+                    typeface = EverydayTropicalTheme.sansRegular(context)
+                    setTextColor(Color.parseColor(if (item.highlightAccent) p.green else p.textSecondary))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(context, 1.5f), 0, 0)
+                })
+                tile.addView(textCol)
+
+                rowLayout.addView(tile)
+            }
+
+            // Fill remaining slots evenly if last row is short
+            repeat(cols - rowItems.size) {
+                rowLayout.addView(View(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply { leftMargin = dp(context, 4f) }
+                })
+            }
+
+            wrapper.addView(rowLayout)
+        }
+
+        return wrapper
+    }
+
+    // ── 6. ACTIVE RESTRICTIONS & REWARDS (EXPANDABLE SUMMARY CARD) ───────
+
+    fun buildRestrictionsAndRewardsSection(
+        context: Context,
+        data: RestrictionsRewardsData,
+        initiallyExpanded: Boolean,
+        onToggleExpanded: (Boolean) -> Unit,
+        onOpenRewards: () -> Unit
+    ): LinearLayout {
+        val p = EverydayTropicalTheme.palette(context)
+        var expanded = initiallyExpanded
+
+        val wrapper = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 14f) }
+        }
+
+        val card = TropicalDesignComponents.standardCard(
+            context = context,
+            paddingDp = 15f,
+            cornerDp = 18f,
+            accentGoldBorder = false,
+            bottomMarginDp = 0f
+        )
+
+        // Header Row with Expand / Collapse toggle
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(context, 40f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 10f) }
+        }
+        headerRow.addView(TextView(context).apply {
+            text = "Restrictions & Rewards"
+            textSize = 16.5f
+            typeface = EverydayTropicalTheme.serifBold(context)
+            tag = "editorial_serif"
+            setTextColor(Color.parseColor(p.textPrimary))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+
+        val toggleLabel = TextView(context).apply {
+            text = if (expanded) "Hide Details ▴" else "Details ▾"
+            textSize = 12f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.accentGoldText))
+            setPadding(dp(context, 10f), dp(context, 5f), dp(context, 4f), dp(context, 5f))
+        }
+        headerRow.addView(toggleLabel)
+        card.addView(headerRow)
+
+        // Summary Row: Clean readable status pills for YouTube, Instagram, Spotify (first 3)
+        val pillsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 10f) }
+        }
+        data.apps.take(3).forEachIndexed { idx, app ->
+            val chip = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(context, 10f), dp(context, 8f), dp(context, 10f), dp(context, 8f))
+                background = TropicalDesignComponents.cardDrawable(
+                    context = context,
+                    fillHex = if (app.isAllowed) p.greenSoft else p.errorSoft,
+                    strokeHex = if (app.isAllowed) p.green else p.error,
+                    cornerDp = 12f
+                )
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx > 0) leftMargin = dp(context, 4f)
+                    if (idx < 2) rightMargin = dp(context, 4f)
+                }
+            }
+            chip.addView(TextView(context).apply {
+                text = app.appName
+                textSize = 12f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(p.textPrimary))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            chip.addView(TextView(context).apply {
+                text = if (app.isAllowed) "Allowed" else "Restricted"
+                textSize = 11f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                tag = "tropical_preserve_color"
+                setTextColor(Color.parseColor(if (app.isAllowed) p.green else p.error))
+                setPadding(0, dp(context, 2f), 0, 0)
+            })
+            pillsRow.addView(chip)
+        }
+        card.addView(pillsRow)
+
+        // Single concise unlock headline + active pass highlight if any
+        card.addView(TextView(context).apply {
+            text = data.unlockHeadline
+            textSize = 12.5f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(if (data.allUnlocked) p.green else p.textSecondary))
+            setLineSpacing(dp(context, 2f).toFloat(), 1f)
+        })
+
+        if (data.activeEntitlements.isNotEmpty()) {
+            val firstPass = data.activeEntitlements.first()
+            card.addView(TextView(context).apply {
+                text = "Active Pass: ${firstPass.packageName} · ${firstPass.statusDetail}"
+                textSize = 12f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(p.accentGoldText))
+                setPadding(0, dp(context, 6f), 0, 0)
+            })
+        }
+
+        // Expandable Details Container
+        val detailsBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (expanded) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(context, 12f) }
+        }
+
+        detailsBox.addView(View(context).apply {
+            setBackgroundColor(Color.parseColor(p.border))
+            alpha = 0.6f
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(context, 1f)
+            ).apply { bottomMargin = dp(context, 10f) }
+        })
+
+        // Detailed app enforcement list
+        detailsBox.addView(TextView(context).apply {
+            text = "APP ENFORCEMENT RULES"
+            textSize = 11f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.textDim))
+            letterSpacing = 0.06f
+            setPadding(0, 0, 0, dp(context, 6f))
+        })
+        data.apps.forEach { app ->
+            val r = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(context, 6f) }
+            }
+            r.addView(TextView(context).apply {
+                text = "${app.appName}: ${if (app.isAllowed) "Allowed" else "Restricted"}"
+                textSize = 12.5f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(if (app.isAllowed) p.green else p.error))
+            })
+            r.addView(TextView(context).apply {
+                text = app.detailLine
+                textSize = 11.5f
+                typeface = EverydayTropicalTheme.sansRegular(context)
+                setTextColor(Color.parseColor(p.textSecondary))
+            })
+            detailsBox.addView(r)
+        }
+
+        // Early Sleep Reward block
+        val esBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(context, 11f), dp(context, 9f), dp(context, 11f), dp(context, 9f))
+            background = TropicalDesignComponents.cardDrawable(
+                context = context,
+                fillHex = p.surfaceAlt,
+                strokeHex = p.border,
+                cornerDp = 12f
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(context, 6f)
+                bottomMargin = dp(context, 10f)
+            }
+        }
+        val esHead = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        esHead.addView(TextView(context).apply {
+            text = "Early Sleep Reward (1 YouTube Video)"
+            textSize = 12f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.textPrimary))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        esHead.addView(TextView(context).apply {
+            text = data.earlySleepBadge
+            textSize = 11f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.accentGoldText))
+        })
+        esBox.addView(esHead)
+        esBox.addView(TextView(context).apply {
+            text = data.earlySleepDetail
+            textSize = 11.5f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(p.textSecondary))
+            setPadding(0, dp(context, 4f), 0, 0)
+        })
+        detailsBox.addView(esBox)
+
+        if (data.activeEntitlements.size > 1) {
+            detailsBox.addView(TextView(context).apply {
+                text = "ACTIVE MARKETPLACE ENTITLEMENTS"
+                textSize = 11f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(p.accentGoldText))
+                letterSpacing = 0.06f
+                setPadding(0, 0, 0, dp(context, 4f))
+            })
+            data.activeEntitlements.forEach { ent ->
+                detailsBox.addView(TextView(context).apply {
+                    text = "• ${ent.packageName} — ${ent.statusDetail}"
+                    textSize = 12f
+                    typeface = EverydayTropicalTheme.sansRegular(context)
+                    setTextColor(Color.parseColor(p.textPrimary))
+                    setPadding(0, 0, 0, dp(context, 4f))
+                })
+            }
+        }
+
+        detailsBox.addView(
+            TropicalDesignComponents.secondaryButton(
+                context = context,
+                label = "Open Rewards & Marketplace →",
+                accentGold = true,
+                onClick = onOpenRewards
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(context, 4f) }
+            }
+        )
+
+        card.addView(detailsBox)
+
+        applyTap(headerRow) {
+            expanded = !expanded
+            detailsBox.visibility = if (expanded) View.VISIBLE else View.GONE
+            toggleLabel.text = if (expanded) "Hide Details ▴" else "Details ▾"
+            onToggleExpanded(expanded)
+        }
+
+        wrapper.addView(card)
+        return wrapper
+    }
+
+    // ── 7. CONNECTED DEVICES (COMPACT SYNC PANEL) ────────────────────────
+
+    fun buildConnectedDevicesPanel(
+        context: Context,
+        data: ConnectedDevicesData,
+        onOpenDeviceManagement: () -> Unit
+    ): LinearLayout {
+        val p = EverydayTropicalTheme.palette(context)
+
+        val card = TropicalDesignComponents.standardCard(
+            context = context,
+            paddingDp = 15f,
+            cornerDp = 18f,
+            accentGoldBorder = false,
+            bottomMarginDp = 14f
+        )
+        applyTap(card, onOpenDeviceManagement)
+
+        val headRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 10f) }
+        }
+        headRow.addView(TextView(context).apply {
+            text = "Connected Devices"
+            textSize = 16.5f
+            typeface = EverydayTropicalTheme.serifBold(context)
+            tag = "editorial_serif"
+            setTextColor(Color.parseColor(p.textPrimary))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        headRow.addView(TextView(context).apply {
+            text = "Manage →"
+            textSize = 12f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.accentGoldText))
+        })
+        card.addView(headRow)
+
+        fun addDeviceRow(name: String, stateText: String, tone: TropicalDesignComponents.BadgeTone) {
+            val r = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(context, 8f) }
+            }
+            r.addView(TextView(context).apply {
+                text = name
+                textSize = 13f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(p.textPrimary))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            r.addView(TropicalDesignComponents.statusBadge(context, stateText, tone))
+            card.addView(r)
+        }
+
+        addDeviceRow(data.windowsName, data.windowsStateLabel, data.windowsTone)
+        addDeviceRow("Android Monitoring", data.androidStateLabel, data.androidTone)
+        if (!data.iosStateLabel.isNullOrBlank()) {
+            addDeviceRow("iOS Companion", data.iosStateLabel, TropicalDesignComponents.BadgeTone.NEUTRAL)
+        }
+
+        // Sync footer
+        val footerText = buildString {
+            append("Last sync: ${data.lastSyncLabel}")
+            if (data.pendingSyncCount > 0) {
+                append("  ·  Pending sync: ${data.pendingSyncCount}")
+            }
+        }
+        card.addView(TextView(context).apply {
+            text = footerText
+            textSize = 12f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(p.textSecondary))
+            setPadding(0, dp(context, 4f), 0, 0)
+        })
+
+        if (!data.errorSummary.isNullOrBlank()) {
+            card.addView(TextView(context).apply {
+                text = data.errorSummary
+                textSize = 11.5f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(p.error))
+                setPadding(0, dp(context, 6f), 0, 0)
+            })
+        }
+
+        return card
+    }
+
+    // ── 8. UP NEXT (SINGLE FOCUSED NEXT ACTION) ──────────────────────────
+
+    fun buildUpNextCard(
+        context: Context,
+        data: UpNextData
+    ): LinearLayout {
+        val p = EverydayTropicalTheme.palette(context)
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(context, 16f), dp(context, 14f), dp(context, 14f), dp(context, 14f))
+            background = TropicalDesignComponents.cardDrawable(
+                context = context,
+                fillHex = p.surface,
+                strokeHex = p.borderFocus,
+                cornerDp = 18f
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(context, 12f)
+            }
+            applyTap(this, data.onAction)
+        }
+
+        val accentColor = when (data.tone) {
+            TropicalDesignComponents.BadgeTone.GOLD, TropicalDesignComponents.BadgeTone.WARNING -> p.accentGold
+            TropicalDesignComponents.BadgeTone.ERROR -> p.error
+            else -> p.green
+        }
+        card.addView(View(context).apply {
+            background = TropicalDesignComponents.cardDrawable(context, accentColor, null, cornerDp = 99f)
+            layoutParams = LinearLayout.LayoutParams(dp(context, 3f), dp(context, 38f)).apply {
+                rightMargin = dp(context, 12f)
+            }
+        })
+
+        val textCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(context, 12f)
+            }
+        }
+        textCol.addView(TextView(context).apply {
+            text = data.eyebrow.uppercase(Locale.US)
+            textSize = 11f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.accentGoldText))
+            letterSpacing = 0.08f
+        })
+        textCol.addView(TextView(context).apply {
+            text = data.title
+            textSize = 15f
+            typeface = EverydayTropicalTheme.serifBold(context)
+            tag = "editorial_serif"
+            setTextColor(Color.parseColor(p.textPrimary))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(context, 3f), 0, dp(context, 3f))
+        })
+        textCol.addView(TextView(context).apply {
+            text = data.subtitle
+            textSize = 12f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(p.textSecondary))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setLineSpacing(dp(context, 2f).toFloat(), 1f)
+        })
+        card.addView(textCol)
+
+        card.addView(
+            TropicalDesignComponents.primaryButton(
+                context = context,
+                label = data.actionLabel,
+                useGold = data.tone == TropicalDesignComponents.BadgeTone.GOLD || data.tone == TropicalDesignComponents.BadgeTone.WARNING,
+                onClick = data.onAction
+            ).apply {
+                maxLines = 1
+                isSingleLine = true
+            }
+        )
+
+        return card
+    }
+
+    // ── GLOBAL LOCATION & VERIFIED PLACES CARD ─────────────────────────
+
+    fun buildLocationVerifiedPlacesCard(
+        context: Context,
+        data: LocationVerifiedPlacesData,
+        onManagePlaces: () -> Unit,
+        onRegisterCurrentLocation: () -> Unit,
+        onRefreshGps: () -> Unit
+    ): LinearLayout {
+        val p = EverydayTropicalTheme.palette(context)
+        val card = TropicalDesignComponents.standardCard(
+            context = context,
+            paddingDp = 15f,
+            cornerDp = 18f,
+            bottomMarginDp = 14f
+        )
+
+        // Header row: Title + GPS badge + Sync badge
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 8f) }
+        }
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(context, 8f)
+            }
+        }
+        titleCol.addView(TextView(context).apply {
+            text = "LOCATION & VERIFIED PLACES"
+            textSize = 10.5f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.green))
+            letterSpacing = 0.08f
+        })
+        titleCol.addView(TextView(context).apply {
+            text = "${data.places.size} Registered Place${if (data.places.size == 1) "" else "s"}"
+            textSize = 15f
+            typeface = EverydayTropicalTheme.serifBold(context)
+            setTextColor(Color.parseColor(p.textPrimary))
+        })
+        header.addView(titleCol)
+
+        val badgesCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+        }
+        badgesCol.addView(
+            TropicalDesignComponents.statusBadge(context, data.gpsStatusLabel, data.gpsTone).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(context, 4f) }
+            }
+        )
+        badgesCol.addView(TropicalDesignComponents.statusBadge(context, data.syncStatusLabel, data.syncTone))
+        header.addView(badgesCol)
+        card.addView(header)
+
+        // Separated status rows: A. Current Live GPS, B. Last Successful Verification, C. Cloud Sync
+        val infoBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(context, 11f), dp(context, 9f), dp(context, 11f), dp(context, 9f))
+            background = TropicalDesignComponents.cardDrawable(context, p.surfaceSolid, p.border, 12f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 10f) }
+        }
+        val permStr = if (data.hasPermission) "Permission granted" else "Permission required"
+        infoBox.addView(TextView(context).apply {
+            text = "Current GPS: ${data.gpsAccuracyLabel} · $permStr"
+            textSize = 12f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.textPrimary))
+            setOnClickListener { onRefreshGps() }
+        })
+        infoBox.addView(TextView(context).apply {
+            text = "Last verified: ${data.lastVerificationLabel}"
+            textSize = 11.5f
+            setTextColor(Color.parseColor(p.textSecondary))
+            setPadding(0, dp(context, 4f), 0, dp(context, 4f))
+        })
+        infoBox.addView(TextView(context).apply {
+            text = "Cloud sync: ${data.syncStatusLabel.replace("✓", "").trim()}"
+            textSize = 11.5f
+            setTextColor(Color.parseColor(p.green))
+        })
+        card.addView(infoBox)
+
+        // Compact registered places chips
+        if (data.places.isNotEmpty()) {
+            val chipGrid = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(context, 10f) }
+            }
+            data.places.take(6).chunked(2).forEach { pair ->
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(context, 6f) }
+                }
+                pair.forEachIndexed { idx, pl ->
+                    val icon = when (pl.category) {
+                        VerifiedPlacesManager.PlaceCategory.COLLEGE -> "🎓"
+                        VerifiedPlacesManager.PlaceCategory.OFFICE -> "🏢"
+                        VerifiedPlacesManager.PlaceCategory.GYM -> "🏋️"
+                        VerifiedPlacesManager.PlaceCategory.HOME -> "🏠"
+                        VerifiedPlacesManager.PlaceCategory.TRAVEL -> "✈️"
+                        VerifiedPlacesManager.PlaceCategory.CUSTOM -> "📍"
+                    }
+                    val chip = TextView(context).apply {
+                        text = "$icon ${pl.placeName} (${pl.category.displayLabel})"
+                        textSize = 11.5f
+                        typeface = EverydayTropicalTheme.sansRegular(context)
+                        setTextColor(Color.parseColor(p.textPrimary))
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(dp(context, 10f), dp(context, 8f), dp(context, 10f), dp(context, 8f))
+                        background = TropicalDesignComponents.cardDrawable(context, p.greenSoft, p.border, 10f)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (idx == 0 && pair.size > 1) rightMargin = dp(context, 6f)
+                        }
+                        setOnClickListener { onManagePlaces() }
+                    }
+                    row.addView(chip)
+                }
+                chipGrid.addView(row)
+            }
+            card.addView(chipGrid)
+        } else {
+            card.addView(TextView(context).apply {
+                text = "Suggested initial College: ${VerifiedPlacesManager.SUGGESTED_COLLEGE_NAME} (requires actual GPS confirmation in Manage Places)."
+                textSize = 11.5f
+                setTextColor(Color.parseColor(p.amber))
+                setPadding(0, 0, 0, dp(context, 10f))
+            })
+        }
+
+        // Action row: Manage Places + Register Current Location (equal height, >=48dp, uniform styling)
+        val actions = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        actions.addView(
+            TextView(context).apply {
+                text = "Manage Places"
+                textSize = 12.5f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                tag = "tropical_preserve_color"
+                setTextColor(Color.parseColor(p.onForest))
+                gravity = Gravity.CENTER
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                minimumHeight = dp(context, 48f)
+                setPadding(dp(context, 10f), dp(context, 10f), dp(context, 10f), dp(context, 10f))
+                background = TropicalDesignComponents.cardDrawable(context, p.surfaceForest, p.green, 14f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    rightMargin = dp(context, 8f)
+                }
+                applyTap(this, onManagePlaces)
+            }
+        )
+        actions.addView(
+            TextView(context).apply {
+                text = "Register Current Location"
+                textSize = 12.5f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                tag = "tropical_preserve_color"
+                setTextColor(Color.parseColor(p.green))
+                gravity = Gravity.CENTER
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                minimumHeight = dp(context, 48f)
+                setPadding(dp(context, 10f), dp(context, 10f), dp(context, 10f), dp(context, 10f))
+                background = TropicalDesignComponents.cardDrawable(context, p.greenSoft, p.green, 14f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                applyTap(this, onRegisterCurrentLocation)
+            }
+        )
+        card.addView(actions)
+
+        return card
+    }
+
+    // ── COLLEGE ATTENDANCE & MUSIC PASS QUICK VERIFICATION CARD ────────
+
+    data class CollegeQuickVerifyData(
+        val collegePlace: VerifiedPlacesManager.VerifiedPlace?,
+        val hasLocationPermission: Boolean,
+        val isChecking: Boolean,
+        val lastFix: VerifiedPlacesManager.ActivityLocationFix?,
+        val musicPass: CollegeMusicPassManager.DailyCollegeMusicPass,
+        val remainingSeconds: Long,
+        val pendingSyncCount: Int
+    )
+
+    fun buildCollegeAttendanceQuickCard(
+        context: Context,
+        data: CollegeQuickVerifyData,
+        onVerifyCollegeLocation: () -> Unit,
+        onRegisterCollege: () -> Unit,
+        onGrantPermission: () -> Unit,
+        onManagePlaces: () -> Unit
+    ): LinearLayout {
+        val p = EverydayTropicalTheme.palette(context)
+        val card = TropicalDesignComponents.standardCard(
+            context = context,
+            paddingDp = 15f,
+            cornerDp = 18f,
+            accentGoldBorder = data.musicPass.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED,
+            bottomMarginDp = 14f
+        )
+
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 8f) }
+        }
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(context, 8f)
+            }
+        }
+        titleCol.addView(TextView(context).apply {
+            text = "COLLEGE ATTENDANCE & MUSIC PASS"
+            textSize = 10.5f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.green))
+            letterSpacing = 0.08f
+        })
+        titleCol.addView(TextView(context).apply {
+            text = data.collegePlace?.placeName ?: "No College Registered"
+            textSize = 14.5f
+            typeface = EverydayTropicalTheme.serifBold(context)
+            setTextColor(Color.parseColor(p.textPrimary))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        headerRow.addView(titleCol)
+
+        headerRow.addView(TextView(context).apply {
+            text = "Manage Places →"
+            textSize = 11.5f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.accentGoldText))
+            applyTap(this, onManagePlaces)
+        })
+        card.addView(headerRow)
+
+        val isVerifiedToday = data.musicPass.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED ||
+            data.musicPass.state == CollegeMusicPassManager.PassState.DAILY_ALLOWANCE_EXHAUSTED
+        val fixStatus = data.lastFix?.status
+
+        val (badgeText, badgeTone, statusMessage, buttonLabel, buttonVariant, buttonAction) = when {
+            data.collegePlace == null -> Sext(
+                "NOT REGISTERED",
+                StrictRecordsDesignSystem.StatusTone.WARNING,
+                "Register your college location first.",
+                "Register College",
+                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                onRegisterCollege
+            )
+            !data.hasLocationPermission -> Sext(
+                "PERMISSION REQUIRED",
+                StrictRecordsDesignSystem.StatusTone.WARNING,
+                "Location permission is required to verify college attendance.",
+                "Grant Permission",
+                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                onGrantPermission
+            )
+            data.isChecking -> Sext(
+                "CHECKING",
+                StrictRecordsDesignSystem.StatusTone.INFO,
+                "Checking your current location against ${data.collegePlace.placeName}...",
+                "Checking location...",
+                StrictRecordsDesignSystem.ButtonVariant.LOADING,
+                {}
+            )
+            isVerifiedToday -> {
+                val timeFmt = java.text.SimpleDateFormat("hh:mm a 'IST'", Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+                }
+                val verifiedAtStr = if (data.musicPass.latestVerifiedAtMs > 0L) {
+                    timeFmt.format(java.util.Date(data.musicPass.latestVerifiedAtMs))
+                } else {
+                    "Today"
+                }
+                val accStr = data.lastFix?.accuracyMeters?.let { "±${it.toInt()} m" } ?: "Within geofence"
+                val syncStr = if (data.pendingSyncCount > 0) "Sync pending" else "Synced"
+                val remStr = CollegeMusicPassManager.formatDurationHms(data.remainingSeconds)
+                Sext(
+                    "COLLEGE VERIFIED",
+                    StrictRecordsDesignSystem.StatusTone.SUCCESS,
+                    "Status: COLLEGE VERIFIED\nVerified at: $verifiedAtStr · Accuracy: $accStr\nCloud sync: $syncStr\n\nCOLLEGE MUSIC PASS\nRemaining: $remStr (120m shared daily)\nAllowed: Spotify · YouTube Music",
+                    "Re-verify College Location",
+                    StrictRecordsDesignSystem.ButtonVariant.SECONDARY,
+                    onVerifyCollegeLocation
+                )
+            }
+            fixStatus == VerifiedPlacesManager.GlobalLocationStatus.OUTSIDE_REGISTERED_GEOFENCE -> Sext(
+                "OUTSIDE COLLEGE",
+                StrictRecordsDesignSystem.StatusTone.WARNING,
+                "Your current location does not match your registered college.",
+                "Retry Verification",
+                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                onVerifyCollegeLocation
+            )
+            fixStatus == VerifiedPlacesManager.GlobalLocationStatus.NEEDS_REVIEW -> Sext(
+                "ACCURACY INSUFFICIENT",
+                StrictRecordsDesignSystem.StatusTone.WARNING,
+                "GPS accuracy is insufficient. Move to an open area and retry.",
+                "Retry Verification",
+                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                onVerifyCollegeLocation
+            )
+            fixStatus == VerifiedPlacesManager.GlobalLocationStatus.GPS_UNAVAILABLE -> Sext(
+                "GPS UNAVAILABLE",
+                StrictRecordsDesignSystem.StatusTone.WARNING,
+                "Location is currently unavailable. Ensure GPS is enabled and retry.",
+                "Retry Verification",
+                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                onVerifyCollegeLocation
+            )
+            else -> {
+                val usedMin = data.musicPass.effectiveUsedSeconds(android.os.SystemClock.elapsedRealtime()) / 60L
+                val remMin = data.remainingSeconds / 60L
+                val nextReset = CollegeMusicPassManager.nextMidnightResetLabel()
+                Sext(
+                    "AWAITING VERIFICATION",
+                    StrictRecordsDesignSystem.StatusTone.INFO,
+                    "Today's allowance: 120 minutes · Used today: ${usedMin}m · Remaining: ${remMin}m\nStatus: Awaiting college verification\nNext daily reset: $nextReset",
+                    "VERIFY COLLEGE LOCATION",
+                    StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                    onVerifyCollegeLocation
+                )
+            }
+        }
+
+        card.addView(StrictRecordsDesignSystem.srStatusBadge(context, badgeText, badgeTone))
+
+        card.addView(TextView(context).apply {
+            text = statusMessage
+            textSize = 12.5f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(p.textPrimary))
+            setPadding(0, dp(context, 10f), 0, dp(context, 12f))
+            setLineSpacing(dp(context, 2f).toFloat(), 1f)
+        })
+
+        card.addView(
+            StrictRecordsDesignSystem.srButton(
+                context = context,
+                label = buttonLabel,
+                variant = buttonVariant,
+                onClick = buttonAction
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+        )
+
+        return card
+    }
+
+    private data class Sext<A, B, C, D, E, F>(val a: A, val b: B, val c: C, val d: D, val e: E, val f: F)
+}

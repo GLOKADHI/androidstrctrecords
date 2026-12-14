@@ -180,76 +180,30 @@ class MorningRoutineAndOfflineGymTest {
     }
 
     @Test
-    fun testLateWakeUp_CaseA_wakingBefore0800() {
+    fun scheduledBathNeverRequiresPhotoProofOrMarksALateWakeAsMissed() {
         val date = "2026-10-28"
-        val b1 = BathWindowRules.calculateBathWindow(1, true, date, "07:30", timezone = tzKolkata)
-        val b2 = BathWindowRules.calculateBathWindow(2, true, date, "16:00", timezone = tzKolkata)
-
-        val wakeUpMs = timeMs(date, "07:15")
-        val eval = BathWindowRules.evaluateLateWakeUp(wakeUpMs, true, b1, b2)
-
-        assertEquals(BathWindowRules.BathLateWakeUpState.BEFORE_ACTIVITY, eval.state)
-        assertEquals("07:30 AM–08:00 AM", eval.scheduledActivityWindow)
-        assertEquals("08:00 AM–08:30 AM", eval.proofWindow)
-        assertTrue(eval.bath2Feasible)
+        val first = BathWindowRules.calculateBathWindow(1, true, date, "07:30", timezone = tzKolkata)
+        val second = BathWindowRules.calculateBathWindow(2, true, date, "16:00", timezone = tzKolkata)
+        for (clock in listOf("07:00", "07:45", "08:12", "08:45", "21:15")) {
+            val result = BathWindowRules.evaluateLateWakeUp(timeMs(date, clock), true, first, second)
+            assertFalse("Scheduled bath has no photo prerequisite", result.isProofOpen)
+            assertFalse("Wake-up lateness cannot fabricate a missing-bath violation", result.isMissed)
+            assertEquals("", result.proofWindow)
+            assertEquals(0, result.proofWindowRemainingMinutes)
+            assertTrue(result.message.contains("No proof required"))
+        }
+        assertEquals(timeMs(date, "07:30"), first.reservedStartMs)
     }
 
     @Test
-    fun testLateWakeUp_CaseB_wakingBetween0800And0830() {
+    fun lateWakeUpPreservesNonCollegeBathReservationAndFeasibility() {
         val date = "2026-10-28"
-        val b1 = BathWindowRules.calculateBathWindow(1, true, date, "07:30", timezone = tzKolkata)
-        val b2 = BathWindowRules.calculateBathWindow(2, true, date, "16:00", timezone = tzKolkata)
-
-        val wakeUpMs = timeMs(date, "08:12")
-        val eval = BathWindowRules.evaluateLateWakeUp(wakeUpMs, true, b1, b2)
-
-        assertEquals(BathWindowRules.BathLateWakeUpState.PROOF_WINDOW_OPEN, eval.state)
-        assertTrue(eval.isProofOpen)
-        assertFalse(eval.isMissed)
-        assertTrue(eval.proofWindowRemainingMinutes in 17..18)
-        assertTrue(eval.message.contains("Photo proof window is currently OPEN"))
-        assertTrue(eval.bath2Feasible)
-    }
-
-    @Test
-    fun testLateWakeUp_CaseC_wakingAtOrAfter0830_doesNotShiftSchedule() {
-        val date = "2026-10-28"
-        val b1 = BathWindowRules.calculateBathWindow(1, true, date, "07:30", timezone = tzKolkata)
-        val b2 = BathWindowRules.calculateBathWindow(2, true, date, "16:00", timezone = tzKolkata)
-
-        val wakeUpMs = timeMs(date, "08:45")
-        val eval = BathWindowRules.evaluateLateWakeUp(wakeUpMs, true, b1, b2)
-
-        assertEquals(BathWindowRules.BathLateWakeUpState.EXPIRED_MISSED, eval.state)
-        assertTrue(eval.isMissed)
-        assertFalse(eval.isProofOpen)
-        assertEquals("07:30 AM–08:00 AM", eval.scheduledActivityWindow)
-        assertEquals("08:00 AM–08:30 AM", eval.proofWindow)
-        assertTrue(eval.message.contains("expired at 08:30 AM"))
-        assertTrue(eval.bath2Feasible)
-    }
-
-    @Test
-    fun testLateWakeUp_CaseD_nonCollegeDay_and_CaseE_twoBathFeasibility() {
-        val date = "2026-10-28"
-        val b1 = BathWindowRules.calculateBathWindow(1, false, date, "13:00", timezone = tzKolkata)
-        val b2 = BathWindowRules.calculateBathWindow(2, false, date, "18:00", timezone = tzKolkata)
-
-        // Non-college Bath 1 planned 13:00 -> activity 13:00-14:00, proof 14:30-14:50
-        assertEquals(timeMs(date, "13:00"), b1.reservedStartMs)
-        assertEquals(timeMs(date, "14:00"), b1.reservedEndMs)
-        assertEquals(timeMs(date, "14:30"), b1.proofWindowStartMs)
-        assertEquals(timeMs(date, "14:50"), b1.proofWindowEndMs)
-
-        // During activity interval
-        val evalInAct = BathWindowRules.evaluateLateWakeUp(timeMs(date, "13:30"), false, b1, b2)
-        assertEquals(BathWindowRules.BathLateWakeUpState.IN_ACTIVITY, evalInAct.state)
-        assertTrue(evalInAct.bath2Feasible)
-
-        // Very late wake-up after Bath 2 window ends (21:15) -> Bath 2 infeasible
-        val evalAfterB2 = BathWindowRules.evaluateLateWakeUp(timeMs(date, "21:15"), false, b1, b2)
-        assertEquals(BathWindowRules.BathLateWakeUpState.EXPIRED_MISSED, evalAfterB2.state)
-        assertFalse(evalAfterB2.bath2Feasible)
+        val first = BathWindowRules.calculateBathWindow(1, false, date, "13:00", timezone = tzKolkata)
+        val second = BathWindowRules.calculateBathWindow(2, false, date, "18:00", timezone = tzKolkata)
+        assertEquals(timeMs(date, "13:00"), first.reservedStartMs)
+        assertEquals(timeMs(date, "14:00"), first.reservedEndMs)
+        assertTrue(BathWindowRules.evaluateLateWakeUp(timeMs(date, "13:30"), false, first, second).bath2Feasible)
+        assertFalse(BathWindowRules.evaluateLateWakeUp(timeMs(date, "21:15"), false, first, second).bath2Feasible)
     }
 
     @Test

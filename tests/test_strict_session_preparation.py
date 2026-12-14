@@ -8,9 +8,10 @@ from windows.embedded_strict_focus import allowed_url
 
 
 @pytest.fixture
-def prep(tmp_path):
+def prep(tmp_path, monkeypatch):
+    monkeypatch.setenv('STRICTRECORDS_IOS_REQUIRED', '1')
     db=StrictRecordsDB(str(tmp_path/'preparation.db'));now=[1000.0];environment={'ready':True,'secure_browser':True}
-    service=StrictSessionPreparation(db,lambda _:dict(environment),clock=lambda:now[0])
+    service=StrictSessionPreparation(db,lambda _:dict(environment),clock=lambda:now[0],ios_required=True)
     return db,service,now,environment
 
 

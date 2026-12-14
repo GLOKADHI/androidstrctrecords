@@ -1,3 +1,4 @@
+import { useProctorLayout } from '../../providers/ProctorLayoutContext';
 /**
  * StrictRecords — Compact Desktop Window Header
  *
@@ -63,6 +64,7 @@ export const CompactHeader: React.FC<CompactHeaderProps> = ({
     dispatchHostEvent,
     openMonitoringSection,
   } = useStrictSession();
+  const { telemetry } = useProctorLayout();
 
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -114,6 +116,11 @@ export const CompactHeader: React.FC<CompactHeaderProps> = ({
               — Strict Session ({connectedCount} / {totalSlots} Devices)
             </span>
           </div>
+        </div>
+
+        {/* Readable Text-Based Status Bar */}
+        <div className="hidden md:flex items-center px-2.5 py-0.5 rounded-md bg-[#111927] border border-slate-700/80 text-[11px] text-slate-200 font-mono tracking-tight whitespace-nowrap truncate" title={telemetry.summaryString}>
+          {telemetry.summaryString}
         </div>
 
         {/* Strict Session Active Status Control */}

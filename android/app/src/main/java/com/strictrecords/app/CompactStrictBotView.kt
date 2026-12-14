@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.content.Context
@@ -92,7 +94,12 @@ class CompactStrictBotView @JvmOverloads constructor(
         override fun run() {
             if (!isAnimating) return
             invalidate()
-            postDelayed(this, 33L) // ~30 fps is smooth and very battery efficient
+            val delayMs = when {
+                !StrictRecordsPowerManager.getCurrentConfig(context).animationsAllowed -> 500L
+                urgencyState == UrgencyState.NORMAL -> 100L
+                else -> 50L
+            }
+            postDelayed(this, delayMs)
         }
     }
 

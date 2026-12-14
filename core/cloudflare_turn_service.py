@@ -57,10 +57,11 @@ class CloudflareTURNService:
         # 2. Database system_config table
         if self.db:
             try:
+                from core.database import read_system_config
                 with self.db._connect() as conn:
-                    row = conn.execute("SELECT value FROM system_config WHERE key=?", (key,)).fetchone()
-                    if row and row["value"]:
-                        return str(row["value"]).strip()
+                    raw = read_system_config(conn, key)
+                    if raw:
+                        return str(raw).strip()
             except Exception as e:
                 logger.debug(f"Error querying {key} from system_config: {e}")
         return default
@@ -68,12 +69,10 @@ class CloudflareTURNService:
     def _set_setting(self, key: str, value: str) -> None:
         if self.db:
             try:
+                from core.database import write_system_config
                 now_iso = time.strftime("%Y-%m-%d %H:%M:%S")
                 with self.db._connect() as conn:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES (?, ?, ?)",
-                        (key, value, now_iso),
-                    )
+                    write_system_config(conn, key, value, now_iso)
             except Exception as e:
                 logger.error(f"Error saving {key} to system_config: {e}")
 

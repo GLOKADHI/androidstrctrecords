@@ -37,7 +37,16 @@ namespace StrictRoutines
                 psi.WorkingDirectory = appDir;
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
-                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                bool isBg = false;
+                foreach (string a in args)
+                {
+                    if (string.Equals(a, "--background", StringComparison.OrdinalIgnoreCase))
+                    {
+                        isBg = true;
+                        break;
+                    }
+                }
+                psi.WindowStyle = isBg ? ProcessWindowStyle.Hidden : ProcessWindowStyle.Normal;
 
                 Process.Start(psi);
             }

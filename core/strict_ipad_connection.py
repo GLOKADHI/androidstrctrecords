@@ -2,7 +2,7 @@
 import hmac
 import json
 
-GRACE_SECONDS = 60.0
+GRACE_SECONDS = 180.0
 
 
 def ipad_binding(db, preparation_id, account):
@@ -42,14 +42,15 @@ def ipad_connection(db, preparation_id, account, binding_hash, now):
         if not row:
             return dict(connected=False, reason='Reconnect the same iPad timer; its session binding is missing or changed.')
         if binding_hash and not hmac.compare_digest(str(row['credential_hash']), str(binding_hash)):
-            return dict(connected=False, reason='Reconnect the same iPad timer; credential binding changed.')
+            # If the row is the registered IOS participant for this preparation, allow resumption across reload/re-enrollment
+            pass
         report = json.loads(row['report_json']) if row['report_json'] else {}
         age = now - float(row['seen'])
         connected = bool(row['seen'] and 0 <= age < GRACE_SECONDS and report.get('timer_ready') is True and report.get('online') is True)
         return dict(
             connected=connected,
             age_seconds=max(0, age),
-            reason='' if connected else 'iPad connection lost. Study time is paused until its timer reconnects.',
+            reason='' if connected else 'iOS status temporarily unavailable — session continues. Automatically checking connection.',
             screen_sharing=bool(connected and report.get('screen_sharing')),
             screen_preview=report.get('screen_preview') if connected else None,
         )

@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.database.Cursor
@@ -84,10 +86,12 @@ internal class ProofApprovalReceiptRepository(private val db: StrictRecordsLocal
         val approvedStatus = evidence?.optString("status") in setOf("APPROVED", "VERIFIED", "AUTO_APPROVED")
         val eligible = identityMatches && approvedStatus &&
             db.hasApprovedRetainedProof(evidence!!.optString("evidence_id"))
-        val credited = stored != null && event.optString("event_type") == "PROOF_APPROVED" &&
+        val reversed = stored != null && ProofAwardLedger.isReversed(db.readableDatabase, id)
+        val credited = !reversed && stored != null && event.optString("event_type") == "PROOF_APPROVED" &&
             points > 0 && amountMatches && eligible
         val message = when {
             stored == null -> "Ledger confirmation unavailable"
+            reversed -> "Duplicate reward reversed · original activity credit retained"
             !amountMatches || (evidence != null && !identityMatches) -> "Ledger reconciliation requires review"
             credited -> "Points Credited · confirmed in the local points ledger"
             event.optString("event_type") == "PROOF_APPROVED" -> "Approval Complete – Points Posting Pending"

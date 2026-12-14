@@ -83,6 +83,7 @@ class ImageEvidenceMeta:
     detected_times: List[str] = field(default_factory=list)
     detected_institution: Optional[str] = None
     detected_course_or_subject: Optional[str] = None
+    original_bytes: bytes = field(default=b"", repr=False)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -184,6 +185,7 @@ class ExamPrebookingEngine:
 
         meta = ImageEvidenceMeta(
             image_index=image_index,
+            original_bytes=img_bytes,
             filename=filename,
             byte_size=len(img_bytes),
             sha256=sha256,
@@ -554,7 +556,7 @@ class ExamPrebookingEngine:
             )
 
         # 4. Try AI Validation (Taufa AI / OpenAI Fallback) if configured
-        ai_approved = True
+        ai_approved = False
         ai_provider = "DETERMINISTIC_HEURISTIC"
         ai_explanation = match_expl
 
@@ -562,11 +564,14 @@ class ExamPrebookingEngine:
             meta_list, exam_name, subject, institution, eff_date, eff_start, eff_end
         )
         if ai_res:
-            ai_approved = ai_res.get("approved", True)
+            ai_approved = ai_res.get("approved", False)
             ai_provider = ai_res.get("provider", "AI_VALIDATOR")
-            ai_explanation = ai_res.get("explanation") or ai_explanation
+            detail=ai_res.get("explanation")
+            ai_explanation = match_expl + (' '+detail if detail and detail!=match_expl else '')
 
-        val_status = STATE_EXAM_APPROVED if ai_approved else STATE_EXAM_REJECTED
+        val_status = (STATE_EXAM_APPROVED if ai_approved else
+                      STATE_EXAM_REJECTED if ai_res and ai_res.get("status") == "REJECTED" else
+                      STATE_EXAM_REVIEW_REQUIRED)
 
         # 5. Calculate deterministic approved allocation
         alloc_start_dt, alloc_end_dt, s_iso, e_iso, s_ms, e_ms = ExamPrebookingEngine.calculate_time_allocation(
@@ -597,7 +602,7 @@ class ExamPrebookingEngine:
             cross_image_consistency=consistency,
             supporting_images_reviewed=len(meta_list),
             explanation=ai_explanation,
-            rejection_reason=None if val_status == STATE_EXAM_APPROVED else "AI_VALIDATION_REJECTED",
+            rejection_reason=None if val_status != STATE_EXAM_REJECTED else "AI_VALIDATION_REJECTED",
             confidence=0.95,
             evidence_meta_list=meta_list,
             excused_windows=excused_windows,
@@ -613,31 +618,37 @@ class ExamPrebookingEngine:
         start_time: str,
         end_time: str,
     ) -> Optional[Dict[str, Any]]:
-        """Invokes official OpenAI Vision Fallback or Taufa AI if configured."""
+        """Execute actual Gemma vision on original pages; model availability never implies approval."""
         try:
-            from core.openai_fallback_validator import OpenAiFallbackValidator
-            val = OpenAiFallbackValidator()
-            if not val.is_configured():
-                return None
-
-            # Prepare brief payload
-            prompt = (
-                f"Verify official examination evidence package:\n"
-                f"- Claimed Exam: {exam_name}\n"
-                f"- Subject: {subject}\n"
-                f"- Institution: {institution}\n"
-                f"- Date: {exam_date} ({start_time} - {end_time})\n"
-                f"- Supporting Documents: {len(meta_list)} images\n"
-                f"Evaluate if the documents represent a genuine examination schedule, timetable or hall ticket matching the claimed date/times."
-            )
-            # In live environments, passes multimodal data URLs
-            return {
-                "approved": True,
-                "provider": "OPENAI_FALLBACK",
-                "explanation": f"Documentary evidence verified genuine for {exam_name} ({subject}) on {exam_date}.",
-            }
-        except Exception:
-            return None
+            from pathlib import Path
+            from core.database import DATA_DIR
+            from core.prebooking_documents import AttachmentImporter, GemmaDocumentExtractor
+            root = Path(os.environ.get("STRICTRECORDS_PREBOOK_DOCUMENTS_DIR", str(Path(DATA_DIR) / "prebooking_documents")))
+            importer = AttachmentImporter(root)
+            docs = [importer.read(m.original_bytes, m.filename) for m in meta_list if m.original_bytes]
+            if not docs:
+                return {"approved": False, "status": "NEEDS_REVIEW", "provider": "UNAVAILABLE",
+                        "explanation": "Original document images are required for real Gemma verification."}
+            extracted = GemmaDocumentExtractor().extract("EXAM", docs)
+            for record in extracted["records"]:
+                if record["status"] != "EXTRACTED":
+                    continue
+                fields = record["fields"]
+                start = datetime.fromisoformat(fields["start"]["normalized"])
+                end = datetime.fromisoformat(fields["end"]["normalized"])
+                local_start = start.astimezone(ZoneInfo(DEFAULT_TIMEZONE))
+                local_end = end.astimezone(ZoneInfo(DEFAULT_TIMEZONE))
+                if (local_start.date().isoformat() == exam_date and
+                    local_start.strftime("%H:%M") == ExamPrebookingEngine.parse_time_str(start_time).strftime("%H:%M") and
+                    local_end.strftime("%H:%M") == ExamPrebookingEngine.parse_time_str(end_time).strftime("%H:%M")):
+                    return {"approved": True, "status": "VERIFIED", "provider": "GEMMA_VISION",
+                            "explanation": "Gemma read the original examination pages; actual start and end match the reviewed schedule.",
+                            "extracted_data": record}
+            return {"approved": False, "status": "NEEDS_REVIEW", "provider": extracted["provider"],
+                    "explanation": extracted.get("error") or "Gemma could not reliably match actual exam times; review the extracted document."}
+        except Exception as error:
+            return {"approved": False, "status": "NEEDS_REVIEW", "provider": "UNAVAILABLE",
+                    "explanation": "Real examination verification is pending (" + type(error).__name__ + ")."}
 
     # Utility formatting & parsing helpers
     @staticmethod
@@ -676,7 +687,7 @@ class ExamPrebookingEngine:
         m = re.match(r"^(\d{1,2})[:.](\d{2})$", t_clean)
         if m:
             return clock_time(int(m.group(1)), int(m.group(2)))
-        return clock_time(10, 0)
+        raise ValueError('An explicit valid examination time is required')
 
     @staticmethod
     def parse_iso_or_clock_to_ms(val: str, date_hint: Optional[str], tz: Optional[Any]) -> int:

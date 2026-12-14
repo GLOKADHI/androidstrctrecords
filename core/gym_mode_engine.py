@@ -13,6 +13,7 @@ Enforces GYM Mode temporary music access across Windows EXE and Chrome Extension
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, time, timedelta
 from typing import Any, Dict, Optional, Tuple
@@ -121,6 +122,11 @@ class GymModeEngine:
     def _reconcile_proof(self, conn, account, current):
         ms=int(current.timestamp()*1000)
         from core.scoring_engine import ScoringEngine
+        from core.gym_commitment_manager import GymCommitmentManager
+        try:
+            GymCommitmentManager(self.db).evaluate_deadlines(account, dt=current, conn=conn)
+        except Exception as e:
+            logger.debug("GymCommitmentManager evaluate_deadlines: %s", e)
         # Applicable even if the workout was completed without activating music.
         approved=conn.execute("""SELECT a.*,pr.evidence_id AS gym_evidence_id FROM scheduled_activities a
             JOIN proof_reviews pr ON pr.activity_id=a.activity_id AND pr.user_id=a.account_id AND pr.date=a.date
@@ -189,7 +195,14 @@ class GymModeEngine:
         available=conn.execute('''SELECT activity_id,title,scheduled_time,window_end FROM scheduled_activities a
             WHERE account_id=? AND date=? AND type='GYM' AND is_enabled=1 AND status IN ('SCHEDULED','UPCOMING','NOTIFIED','OPEN','BOOKED','RESERVED')
             AND NOT EXISTS(SELECT 1 FROM gym_mode_sessions m WHERE m.account_id=a.account_id AND m.gym_activity_id=a.activity_id)''',(account,date)).fetchall()
+        comm_info = None
+        try:
+            from core.gym_commitment_manager import GymCommitmentManager
+            comm_info = GymCommitmentManager(self.db).get_dashboard_status(account, date=date, dt=current, conn=conn)
+        except Exception:
+            pass
         return dict(success=True,account_id=account,date=date,timezone=getattr(current.tzinfo,'key','Asia/Kolkata'),decision=decision,
+            gym_commitment=comm_info,
             lifecycle=state,proof_status=proof,is_active=bool(active),active_session=dict(active) if active else None,
             last_session=dict(latest) if latest else None,lives_balance=max(0,min(MAX_LIVES,lives)),
             remaining_seconds=max(0,int((active['access_expiry_ms']-ms)/1000)) if active else 0,
@@ -233,7 +246,7 @@ class GymModeEngine:
             current=self._local_time(conn,account_id,current)
             return self._can_activate(conn,gym_activity_id,account_id,current)
 
-    def activate_session(self,gym_activity_id,proof_deadline_iso=None,account_id='user_lok',dt=None,*,expected_revision=None,request_id=None):
+    def activate_session(self,gym_activity_id,proof_deadline_iso=None,account_id='user_lok',dt=None,*,expected_revision=None,request_id=None,gym_place_id='',location_context=None):
         import uuid
         current=(dt or now_ist()).astimezone(IST)
         with self.db._connect() as conn:
@@ -253,9 +266,43 @@ class GymModeEngine:
             expiry=calculate_access_expiry(current)
             deadline=iso_to_dt(activity['window_end'])
             sid='gym_mode_'+uuid.uuid4().hex
+            loc_eval = None
+            resolved_pid = str(gym_place_id or (location_context or {}).get('verified_place_id') or '').strip()
+            resolved_pname = str((location_context or {}).get('verified_place_name') or '').strip()
+            loc_status = ''
+            if location_context is not None or resolved_pid:
+                from core.global_location_engine import evaluate_location_for_activity
+                loc_eval = evaluate_location_for_activity(
+                    self.db,
+                    account_id=account_id,
+                    activity_type='GYM_MODE_ACTIVATE',
+                    selected_place_id=resolved_pid,
+                    expected_categories=['GYM'],
+                    gps_fix=location_context if isinstance(location_context, dict) else None,
+                    require_location=False,
+                    activity_id=gym_activity_id,
+                    record_event=False,
+                )
+                resolved_pid = loc_eval.get('place_id') or resolved_pid
+                resolved_pname = loc_eval.get('place_name') or resolved_pname
+                loc_status = loc_eval.get('status') or ''
             conn.execute('''INSERT INTO gym_mode_sessions(session_id,account_id,gym_activity_id,activation_time_ms,access_expiry_ms,
-                proof_deadline_ms,status,toggled_off_early,created_at,updated_at) VALUES(?,?,?,?,?,?,'ACTIVE',0,?,?)''',
-                (sid,account_id,gym_activity_id,int(current.timestamp()*1000),int(expiry.timestamp()*1000),int(deadline.timestamp()*1000),current.isoformat(),current.isoformat()))
+                proof_deadline_ms,status,toggled_off_early,created_at,updated_at,gym_place_id,gym_place_name,location_status,location_fix_json) VALUES(?,?,?,?,?,?,'ACTIVE',0,?,?,?,?,?,?)''',
+                (sid,account_id,gym_activity_id,int(current.timestamp()*1000),int(expiry.timestamp()*1000),int(deadline.timestamp()*1000),current.isoformat(),current.isoformat(),resolved_pid,resolved_pname,loc_status,json.dumps(location_context or {},default=str)))
+            try:
+                from core.gym_commitment_manager import GymCommitmentManager
+                GymCommitmentManager(self.db).create_or_activate_commitment(
+                    account_id=account_id,
+                    gym_activity_id=gym_activity_id,
+                    session_id=sid,
+                    scheduled_date=current.strftime('%Y-%m-%d'),
+                    activation_timestamp=current.isoformat(),
+                    deadline_iso=activity['window_end'] if activity and activity['window_end'] else expiry.isoformat(),
+                    dt=current,
+                    conn=conn
+                )
+            except Exception as e:
+                logger.debug("GymCommitmentManager activate_session: %s", e)
             if request_id:
                 revision=expected_revision if expected_revision is not None else self._state(conn,account_id,current)['decision']['revision']
                 conn.execute('INSERT INTO gym_activation_requests(account_id,request_id,gym_activity_id,decision_revision,session_id) VALUES(?,?,?,?,?)',
@@ -273,7 +320,7 @@ class GymModeEngine:
                 (int(current.timestamp()*1000),current.isoformat(),account_id,session_id,session_id))
             return dict(success=True,message='Music access revoked. Existing proof obligation remains.',state=self._state(conn,account_id,current))
 
-    def reconcile_offline_activation(self, gym_activity_id, activation_time_ms, request_id, *, session_id=None, account_id='user_lok', device_id='android_offline', timezone='Asia/Kolkata', dt=None, connection=None):
+    def reconcile_offline_activation(self, gym_activity_id, activation_time_ms, request_id, *, session_id=None, account_id='user_lok', device_id='android_offline', timezone='Asia/Kolkata', dt=None, connection=None, gym_place_id='', location_context=None):
         """
         Idempotently reconciles an offline phone GYM Mode activation without fabricating timestamps
         or double-deducting hearts/lives. Preserves existing ledger history on conflict.
@@ -357,14 +404,32 @@ class GymModeEngine:
             sid = session_id if (isinstance(session_id, str) and 4 <= len(session_id) <= 128) else ('gym_off_' + uuid.uuid4().hex[:16])
             sess_status = 'ACTIVE' if (act_date == current.strftime('%Y-%m-%d') and act_ms <= now_ms < expiry_ms) else 'EXPIRED'
 
+            resolved_pid = str(gym_place_id or (location_context or {}).get('verified_place_id') or '').strip()
+            resolved_pname = str((location_context or {}).get('verified_place_name') or '').strip()
+            loc_status = str((location_context or {}).get('location_status') or '').strip()
             conn.execute(
                 '''INSERT INTO gym_mode_sessions(session_id,account_id,gym_activity_id,activation_time_ms,access_expiry_ms,
-                   proof_deadline_ms,status,toggled_off_early,created_at,updated_at) VALUES(?,?,?,?,?,?,?,0,?,?)''',
-                (sid, account_id, gym_activity_id, act_ms, expiry_ms, deadline_ms, sess_status, act_dt.isoformat(), current.isoformat())
+                   proof_deadline_ms,status,toggled_off_early,created_at,updated_at,gym_place_id,gym_place_name,location_status,location_fix_json) VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?)''',
+                (sid, account_id, gym_activity_id, act_ms, expiry_ms, deadline_ms, sess_status, act_dt.isoformat(), current.isoformat(), resolved_pid, resolved_pname, loc_status, json.dumps(location_context or {}, default=str))
             )
             conn.execute(
                 'INSERT INTO gym_activation_requests(account_id,request_id,gym_activity_id,decision_revision,session_id) VALUES(?,?,?,?,?)',
                 (account_id, request_id, gym_activity_id, decision['revision'], sid)
             )
+            try:
+                from core.gym_commitment_manager import GymCommitmentManager
+                GymCommitmentManager(self.db).create_or_activate_commitment(
+                    account_id=account_id,
+                    gym_activity_id=gym_activity_id,
+                    session_id=sid,
+                    scheduled_date=act_date,
+                    device_id=device_id or 'android_offline',
+                    activation_timestamp=act_dt.isoformat(),
+                    deadline_iso=datetime.fromtimestamp(deadline_ms / 1000.0, tz=zone).isoformat(),
+                    dt=current,
+                    conn=conn
+                )
+            except Exception as e:
+                logger.debug("GymCommitmentManager reconcile_offline: %s", e)
             state = self._state(conn, account_id, current)
             return dict(success=True, replayed=False, session_id=sid, access_expiry=expiry_dt.isoformat(), lives_balance=state['lives_balance'], state=state)

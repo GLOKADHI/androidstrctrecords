@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.graphics.Bitmap
@@ -57,7 +59,13 @@ object BundledFaceAnalysis {
             if (pending?.isComplete == false) return absent("Face detector initializing; waiting for current analysis", true)
             val task = detector.process(InputImage.fromBitmap(bitmap, 0))
             pending = task
-            val faces = Tasks.await(task, 2, TimeUnit.SECONDS)
+            val faces = try {
+                Tasks.await(task, 2, TimeUnit.SECONDS)
+            } catch (e: Throwable) {
+                pending = null
+                throw e
+            }
+            pending = null
             if (faces.isEmpty()) return absent(if (lighting == CameraFaceAnalysisEngine.LightingStatus.GOOD) "Position your face clearly within the camera frame" else lighting.message)
             val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }!!
             val b = face.boundingBox

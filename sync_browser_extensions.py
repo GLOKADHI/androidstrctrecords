@@ -6,6 +6,7 @@ dist_root = "StrictRoutines-Browser-Extensions"
 browsers = ["Arc", "Brave", "Chrome", "Comet", "Edge", "Opera", "Vivaldi"]
 
 check_files = [
+    "video_restriction_overlay.js",
     "global_video_engine.js",
     "yt_main_world.js",
     "content.js",

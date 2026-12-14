@@ -105,9 +105,9 @@ def camera_configuration(env=None, db=None):
 
     if not origin:
 
-        reason = "Cloudflare Tunnel is starting; waiting for public HTTPS address..." if (mgr and mgr.is_running()) else "Trusted iOS camera HTTPS domain is not configured."
+        reason = "iOS camera optional: Cloudflare Tunnel is starting; waiting for public HTTPS address..." if (mgr and mgr.is_running()) else "iOS camera optional: trusted HTTPS domain is not configured; location verification is unaffected."
 
-        return {'configured': False, 'reason': reason}
+        return {'configured': False, 'reason': reason, 'optional': True}
 
     from core.strict_ios_camera import trusted_origin
 
@@ -121,7 +121,7 @@ def camera_configuration(env=None, db=None):
 
         raise ValueError('Camera listener port must be between 1024 and 65535.')
 
-    result = dict(configured=True, origin=origin, proxy=proxy, port=port,
+    result = dict(configured=True, origin=origin, proxy=proxy, port=port, optional=True,
 
                   is_cloudflare=is_cloudflare or ('trycloudflare.com' in origin),
 
@@ -399,6 +399,9 @@ class IOSCameraGateway:
         app.router.add_post('/ios-camera/timer_heartbeat', self._ios_timer_heartbeat)
         app.router.add_post('/ios-camera/media_stopped', self._media_stopped)
         app.router.add_post('/api/strict_session/ios/media_stopped', self._media_stopped)
+        app.router.add_get('/proctor/join', self._proxy_main_server)
+        app.router.add_get('/proctor/join/', self._proxy_main_server)
+        app.router.add_route('*', '/api/proctor/{tail:.*}', self._proxy_main_server)
 
         recv_sig = inspect.signature(IOSVideoReceiver.__init__)
 
@@ -470,6 +473,34 @@ class IOSCameraGateway:
 
                 pass
 
+    async def _proxy_main_server(self, request):
+        from aiohttp import ClientSession, ClientTimeout, web
+        main_port = int(os.environ.get('STRICTRECORDS_SERVER_PORT', '8765') or 8765)
+        target_url = f"http://127.0.0.1:{main_port}{request.path_qs}"
+        body = await request.read()
+        parsed_origin = urlsplit(self.origin)
+        fwd_headers = {
+            'Host': f'127.0.0.1:{main_port}',
+            'X-Forwarded-Proto': parsed_origin.scheme or 'https',
+            'X-Forwarded-Host': parsed_origin.netloc,
+        }
+        if 'Content-Type' in request.headers:
+            fwd_headers['Content-Type'] = request.headers['Content-Type']
+        if 'Origin' in request.headers:
+            fwd_headers['Origin'] = request.headers['Origin']
+        try:
+            async with ClientSession(timeout=ClientTimeout(total=10)) as session:
+                async with session.request(request.method, target_url, data=body, headers=fwd_headers) as upstream:
+                    raw = await upstream.read()
+                    content_type = upstream.headers.get('Content-Type', 'application/octet-stream').split(';', 1)[0]
+                    resp = web.Response(status=upstream.status, body=raw, content_type=content_type)
+                    self._headers(resp)
+                    return resp
+        except Exception as exc:
+            resp = web.json_response({'success': False, 'error': f'Portal upstream unavailable: {exc}'}, status=502)
+            self._headers(resp)
+            return resp
+
 
 
     def _headers(self, response, script_hash=None):
@@ -478,7 +509,7 @@ class IOSCameraGateway:
 
             'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
 
-            'Permissions-Policy': 'camera=(self), microphone=(), display-capture=(), fullscreen=(self)',
+            'Permissions-Policy': 'camera=(self), microphone=(), display-capture=(self), fullscreen=(self)',
 
             'Strict-Transport-Security': 'max-age=300', 'Cross-Origin-Resource-Policy': 'same-origin'})
 
@@ -755,7 +786,7 @@ class IOSCameraGateway:
 
         from aiohttp import web
 
-        if request.query.get('preparation_id'):
+        if request.query.get('preparation_id') or 'ios' in request.query_string.lower():
 
             from core.strict_ios_camera_client import HTML
 
@@ -817,7 +848,7 @@ class IOSCameraGateway:
             with self.manager.db._connect() as c:
                 c.execute(
                     "UPDATE strict_join_participants SET seen=? WHERE role='IOS' AND (preparation_id=? OR credential_hash=?)",
-                    (time.time(), pid, digest(str(cred)))
+                    (time.time(), pid, hashlib.sha256(str(cred).encode()).hexdigest())
                 )
         except Exception:
             pass
@@ -856,14 +887,17 @@ class IOSCameraGateway:
                 identity = self.store.authenticate(cred)
             except Exception:
                 pass
-        if not identity and not self.ready:
+        if not identity:
             return web.json_response({'success': False, 'error': 'Unauthorized'}, status=401)
         try:
             from windows.strict_ios_media_health import IOSMediaHealthManager
             mgr = IOSMediaHealthManager.get_instance()
-            mgr.record_multi_source_heartbeat(body, channel="HTTPS")
+            ack = mgr.record_control(identity, body, 'HTTPS')
+            mgr.record_multi_source_heartbeat(self._bound_media_report(body, identity), channel="HTTPS")
+            return web.json_response(ack)
         except Exception as ex:
             logger.debug(f"HTTPS heartbeat error: {ex}")
+            return web.json_response({'success': False, 'error': 'Invalid or stale media report'}, status=409)
         return web.json_response({'success': True, 'timestamp': time.time(), 'status': 'ACKNOWLEDGED'})
 
     async def _media_stopped(self, request):
@@ -876,7 +910,7 @@ class IOSCameraGateway:
                 identity = self.store.authenticate(cred)
             except Exception:
                 pass
-        if not identity and not self.ready:
+        if not identity:
             return web.json_response({'success': False, 'error': 'Unauthorized'}, status=401)
         source_id = body.get('source_id', 'IOS_FRONT_CAMERA')
         try:
@@ -886,6 +920,16 @@ class IOSCameraGateway:
         except Exception as ex:
             logger.debug(f"HTTPS media stopped error: {ex}")
         return web.json_response({'success': True, 'timestamp': time.time(), 'status': 'ACKNOWLEDGED'})
+
+    def _bound_media_report(self, body, identity):
+        # Scope and source identities come from the authenticated registration,
+        # never a client-provided credential used as a display/device identifier.
+        scope = dict(session_id=identity['session_id'], device_id=identity['camera_id'])
+        report = dict(body, **scope)
+        report['sources'] = {source: dict(data, **scope) for source, data in
+            (body.get('sources') or {}).items() if source in
+            ('IOS_FRONT_CAMERA', 'IOS_FULL_SCREEN_SHARE') and isinstance(data, dict)}
+        return report
 
 
 
@@ -955,6 +999,21 @@ class IOSCameraGateway:
 
 
 
+    def _trace_signal(self, event, **fields):
+        """Metadata only: no SDP, candidates, credentials, IPs or camera images."""
+        allowed = {'message_type', 'error_name', 'close_code', 'elapsed_ms', 'count'}
+        record = {'event': event}
+        for key, value in fields.items():
+            if key in allowed and isinstance(value, (str, int, float, bool)):
+                record[key] = value if not isinstance(value, str) else value[:80]
+        logger.info('iOS signaling %s', json.dumps(record, sort_keys=True))
+        sink = self.config.get('diagnostic_sink')
+        if callable(sink):
+            try:
+                sink(record)
+            except Exception:
+                logger.debug('Diagnostic sink unavailable')
+
     async def _signal(self, request):
 
         from aiohttp import web, WSMsgType
@@ -981,7 +1040,7 @@ class IOSCameraGateway:
 
             return web.Response(status=503)
 
-        ws = web.WebSocketResponse(max_msg_size=65536, heartbeat=10)
+        ws = web.WebSocketResponse(max_msg_size=65536, heartbeat=30)
 
         self._headers(ws)
 
@@ -1010,6 +1069,8 @@ class IOSCameraGateway:
             identity = self.store.authenticate(credential)
 
             camera_id = identity['camera_id']
+
+            self._trace_signal('authenticated')
 
             old = self.sockets.get(camera_id)
 
@@ -1057,7 +1118,8 @@ class IOSCameraGateway:
 
             ice = temporary_ice_servers(self.config, identity)
 
-            await ws.send_json({'type': 'authenticated', 'ice_servers': ice})
+            await ws.send_json({'type': 'authenticated', 'ice_servers': ice,
+                               'device_id': camera_id, 'session_id': identity['session_id']})
 
             count, since = 0, time.monotonic()
 
@@ -1074,6 +1136,8 @@ class IOSCameraGateway:
                     count, since = 1, time.monotonic()
 
                 if count > 100:
+
+                    self._trace_signal('signaling_rate_exceeded', count=count)
 
                     raise PermissionError('Signaling rate exceeded.')
 
@@ -1113,8 +1177,6 @@ class IOSCameraGateway:
 
                     source_id = body.get('source_id')
 
-                    import inspect
-
                     sig = inspect.signature(self.receiver.offer)
 
                     kw = {}
@@ -1125,9 +1187,17 @@ class IOSCameraGateway:
 
                     if 'source_id' in sig.parameters and source_id is not None: kw['source_id'] = source_id
 
-                    ans = await self.receiver.offer(credential, body.get('sdp'), **kw)
+                    self._trace_signal('offer_received')
+
+                    offer_started = time.monotonic()
+
+                    ans = await asyncio.wait_for(self.receiver.offer(credential, body.get('sdp'), **kw), timeout=30)
+
+                    self._trace_signal('answer_generated', elapsed_ms=round((time.monotonic() - offer_started) * 1000))
 
                     await ws.send_json(ans)
+
+                    self._trace_signal('answer_sent')
 
                     try:
 
@@ -1189,19 +1259,47 @@ class IOSCameraGateway:
 
                         pass
 
+                elif kind == 'IOS_TIMER_HEARTBEAT':
+
+                    # The authenticated camera already binds account and prep.
+                    # Client session/device IDs must not select another timer.
+                    current_identity = self.store.authenticate(credential)
+                    timer_source = getattr(self.manager, '_companion_timer', None)
+                    timer = {}
+                    if callable(timer_source):
+                        try:
+                            timer = timer_source(current_identity['preparation_id'], current_identity['account_id']) or {}
+                        except Exception as error:
+                            # Timer polling failure must not tear down video.
+                            self._trace_signal('timer_snapshot_unavailable', error_name=type(error).__name__)
+                    sequence = body.get('sequence_number', 0)
+                    if isinstance(sequence, bool) or not isinstance(sequence, int) or not 0 <= sequence < 2**53:
+                        raise ValueError('Invalid timer heartbeat sequence.')
+                    await ws.send_json({
+                        'type': 'IOS_TIMER_HEARTBEAT_ACK',
+                        'success': bool(timer),
+                        'session_id': timer.get('session_id') or current_identity['session_id'],
+                        'sequence_number': sequence,
+                        'server_timestamp': time.time(),
+                        'authoritative_timer_state': timer,
+                    })
+                    self._trace_signal('timer_heartbeat_acknowledged')
+
                 elif kind == 'IOS_MEDIA_HEARTBEAT':
                     try:
                         from windows.strict_ios_media_health import IOSMediaHealthManager
                         mgr = IOSMediaHealthManager.get_instance()
-                        mgr.record_multi_source_heartbeat(body, channel="WSS")
+                        ack_payload = mgr.record_control(identity, body, 'WSS')
+                        mgr.record_multi_source_heartbeat(self._bound_media_report(body, identity), channel="WSS")
                     except Exception as ex:
                         logger.debug(f"WSS media heartbeat processing error: {ex}")
-                    ack_payload = {
+                        continue
+                    ack_payload = dict(ack_payload, **{
                         'type': 'IOS_MEDIA_HEARTBEAT_ACK',
                         'heartbeat_seq': body.get('heartbeat_seq', 0),
                         'timestamp': time.time(),
                         'status': 'OK',
-                    }
+                    })
                     try:
                         await ws.send_json(ack_payload)
                     except Exception:
@@ -1387,11 +1485,22 @@ class IOSCameraGateway:
 
                     raise ValueError('Unsupported signal type.')
 
-        except (PermissionError, ValueError, TypeError, KeyError, asyncio.TimeoutError, json.JSONDecodeError):
+        except (PermissionError, ValueError, TypeError, KeyError, asyncio.TimeoutError, json.JSONDecodeError) as error:
+
+            self._trace_signal('request_rejected', error_name=type(error).__name__, message_type=locals().get('kind', 'authenticate'))
 
             await ws.close(code=4003, message=b'Camera authorization or signaling failed')
 
+        except Exception as error:
+
+            self._trace_signal('receiver_failed', error_name=type(error).__name__)
+
+            await ws.close(code=1011, message=b'Windows camera receiver failed')
+
         finally:
+
+            self._trace_signal('socket_closed', close_code=ws.close_code or 1006)
+
 
             if camera_id and self.sockets.get(camera_id) is ws:
 
@@ -1409,9 +1518,9 @@ class IOSCameraGateway:
 
                     pass
 
-                await self.receiver.stop_camera(camera_id, report=False)
-
-                self._forget_frame(camera_id)
+                # WSS is an independent control plane. A transient socket close
+                # must not destroy still-authenticated camera/screen media peers.
+                # Expiration/revocation is enforced by receiver_identity per frame.
 
         return ws
 
@@ -1479,6 +1588,8 @@ class IOSCameraGateway:
 
                 pass
 
+        return {'inference_queued': True}
+
 
 
     async def _watchdog(self):
@@ -1486,6 +1597,19 @@ class IOSCameraGateway:
         while True:
 
             await asyncio.sleep(2)
+            try:
+                from windows.strict_ios_media_health import IOSMediaHealthManager
+                from windows.strict_media_stability import MediaStabilityRecorder
+                if not hasattr(self, '_stability_recorder'):
+                    from pathlib import Path
+                    data_dir = Path(self.manager.state_file).parent
+                    self._stability_recorder = MediaStabilityRecorder(data_dir / 'logs/ios-media-stability.jsonl')
+                snapshot = IOSMediaHealthManager.get_instance().get_compact_media_status()
+                active = self.manager.get_lifecycle_state().value == 'SESSION_ACTIVE'
+                await asyncio.to_thread(self._stability_recorder.sample,
+                    self.manager.session_id, active, snapshot)
+            except Exception as error:
+                logger.debug('Media stability journal unavailable: %s', type(error).__name__)
 
             for camera_id, ws in list(self.sockets.items()):
 
@@ -1498,10 +1622,16 @@ class IOSCameraGateway:
                     last_frame = observed.get('last_frame_at')
 
                     if ws and not ws.closed and observed.get('state') in ('IOS_CAMERA_INTERRUPTED', 'CAMERA_DEGRADED', 'CAMERA_INTERRUPTED') and isinstance(last_frame, (int, float)) and (time.time() - last_frame) >= 15.0:
+                        attempts = getattr(self, '_recovery_requested_at', {})
+                        if time.monotonic() - attempts.get(camera_id, -60) < 30:
+                            continue
+                        attempts[camera_id] = time.monotonic()
+                        self._recovery_requested_at = attempts
 
                         try:
 
-                            await ws.send_json({'type': 'reconnect', 'reason': 'Camera frame gap exceeded 15s; attempting automatic WebRTC recovery.'})
+                            await ws.send_json({'type': 'reconnect', 'source_id': 'IOS_FRONT_CAMERA',
+                                'reason': 'Camera frame gap; attempting controlled ICE recovery.'})
 
                         except Exception:
 
@@ -1649,7 +1779,7 @@ class IOSCameraGateway:
                 except Exception:
                     pass
 
-            if live_rx_fps > 0.0:
+            if live_rx_fps > 0.0 and isinstance(last_frame_at, (int, float)) and 0 <= time.time() - last_frame_at < 3:
 
                 # Actual incoming frames are arriving; camera must NOT be classified as interrupted
 
@@ -1691,6 +1821,12 @@ class IOSCameraGateway:
 
             preview['processing_fps'] = 0.0
 
+        if not isinstance(last_frame_at, (int, float)) or not 0 <= time.time() - last_frame_at < 3:
+            status['streaming'] = False
+            if status.get('state') == 'IOS_CAMERA_STREAMING': status['state'] = 'IOS_CAMERA_INTERRUPTED'
+            preview.pop('jpeg', None)
+            if preview:
+                preview['received_fps'] = preview['processing_fps'] = 0.0
         ipad_diag = {}
 
         init_prereq = {}

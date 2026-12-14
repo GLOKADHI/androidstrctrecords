@@ -46,14 +46,17 @@ const ssCheckInfo={
  visibility:{title:'Window visibility',help:'Keep StrictRecords visible on Windows and keep the iPad timer page visible during setup. Refresh after returning to the app. No manual confirmation can replace a current device heartbeat.',actions:['refresh','join']},
  timer:{title:'iPad timer',help:'Open the current iPad invitation and tap Join & open timer. Keep the timer visible. Joining never starts the study countdown; only Start on Windows does.',actions:['join','refresh']},
  display:{title:'iPad display mode',help:'Use Resume fullscreen timer on the iPad. Some Safari contexts allow only an expanded timer. The actual reported display mode is shown; Windows cannot force iOS kiosk mode.',actions:['join','refresh']},
- screenshare:{title:'iOS Full-Screen Sharing (Mandatory)',help:'Tap Share iPad Screen on your iPhone/iPad companion and approve the broadcast prompt. Windows allows up to 60 seconds for initial negotiation and requires 3 seconds of stable decoded screen frames before enabling Start Strict Session.',actions:['join','refresh']},front_camera:{title:'iOS Front Camera (Mandatory)',help:'Tap Start Camera on your iPhone/iPad companion to stream the front camera for face and head-pose monitoring.',actions:['join','refresh']}
+ screenshare:{title:'iOS Full-Screen Sharing (Optional)',help:'Optional: Tap Share iPad Screen on your iPhone/iPad companion and approve the broadcast prompt if using secondary iOS monitoring.',actions:['join','refresh']},front_camera:{title:'iOS Front Camera (Optional)',help:'Optional: Tap Start Camera on your iPhone/iPad companion to stream the front camera if using secondary iOS monitoring.',actions:['join','refresh']}
 };
 function ssCheckReviewSignature(data,key){const hc=data?.environment?.hardware_checks||{};return JSON.stringify([data?.preparation_id,data?.environment?.hardware_camera_id,hc[key]?.status,hc.prohibited_bluetooth?.status,hc.wired_headphones?.status]);}
 function ssCheckPresentation(role,key,passed,data,now=Date.now()){
  const check=role==='WINDOWS'?data?.environment?.hardware_checks?.[key]:null;
+ const iosDev=data?.devices?.IOS||{};
+ const iosOpt=(role==='IOS'&&(iosDev.optional===true||iosDev.required===false)&&!iosDev.camera_required);
  if(key==='microphone')return {state:'not_required',label:'Not required',symbol:'—'};
- if(key==='screenshare'){if(passed===true)return {state:'verified',label:'IOS_SCREEN_SHARE: VERIFIED',symbol:'✓'};const iosDev=data?.devices?.IOS||{};if(iosDev.screen_share_negotiating)return {state:'pending',label:iosDev.screen_share_countdown_label||'SCREEN SHARE NEGOTIATING',symbol:'◔'};if(iosDev.screen_share_failed)return {state:'pending',label:'IOS_SCREEN_SHARE_FAILED · Retry',symbol:'✕'};return {state:'pending',label:'Mandatory · Share iPad Screen',symbol:'○'};}
+ if(key==='screenshare'){if(passed===true)return {state:'verified',label:'IOS_SCREEN_SHARE: VERIFIED',symbol:'✓'};if(iosDev.screen_share_negotiating)return {state:'pending',label:iosDev.screen_share_countdown_label||'SCREEN SHARE NEGOTIATING',symbol:'◔'};if(iosDev.screen_share_failed)return {state:'pending',label:'IOS_SCREEN_SHARE_FAILED · Retry',symbol:'✕'};if(iosOpt)return {state:'not_required',label:'Optional',symbol:'—'};return {state:'pending',label:'Mandatory · Share iPad Screen',symbol:'○'};}
  if(passed===true)return {state:'verified',label:'Verified',symbol:'✓'};
+ if(iosOpt)return {state:'not_required',label:'Optional',symbol:'—'};
  if(check?.passed===false)return {state:'pending',label:'Action required',symbol:'○'};
  if(role==='WINDOWS'&&ssCheckInfo[key]?.manual){
   const review=ssCheckManualReviews.get(role+'.'+key);

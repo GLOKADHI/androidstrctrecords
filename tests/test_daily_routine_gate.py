@@ -50,7 +50,7 @@ class DailyRoutineGateTests(unittest.TestCase):
         self.tw = TimeWindowEngine(self.db)
         self.db.ensure_daily_record(self.date)
         self.gate = DailyRoutineGate(self.db)
-        self.morning = datetime(2026, 10, 12, 9, 0, tzinfo=IST)
+        self.morning = datetime(2026, 10, 12, 8, 55, tzinfo=IST)
         buffer = io.BytesIO()
         Image.new("RGB", (120, 120), (100, 140, 170)).save(buffer, format="JPEG")
         self.photo = buffer.getvalue()
@@ -69,14 +69,14 @@ class DailyRoutineGateTests(unittest.TestCase):
         values = {"camera_verified": 1, "bluetooth_verified": 1, "active_audio_output_verified": 1,
                   "bluetooth_device_name": "Bluetooth earbuds", "motivation_verified": 1,
                   "track_duration_sec": TRACK_SECONDS, "listened_duration_sec": TRACK_SECONDS, "completion_pct": 100,
-                  "completed_at": f"{self.date} 09:00:00", "camera_evidence_id": evidence["evidence_id"],
+                  "completed_at": f"{self.date} 08:55:00", "camera_evidence_id": evidence["evidence_id"],
                   "playback_session_json": json.dumps(self.playback)}
         values.update(changes)
         with self.db._connect() as conn:
             query = ",".join(f"{key}=?" for key in values)
             conn.execute(f"UPDATE wake_up_sessions SET {query} WHERE date=? AND is_dev_mode=0", (*values.values(), self.date))
             conn.execute("UPDATE proof_reviews SET status=?, reviewed_at=? WHERE evidence_id=?",
-                         ("APPROVED" if approved else "PENDING", f"{self.date} 09:00:00" if approved else None, evidence["evidence_id"]))
+                         ("APPROVED" if approved else "PENDING", f"{self.date} 08:55:00" if approved else None, evidence["evidence_id"]))
         return evidence
 
     def test_incomplete_wakeup_shows_plan_without_attendance_or_penalty(self):
@@ -185,7 +185,8 @@ class DailyRoutineGateTests(unittest.TestCase):
         self.save_checks(completed_at=f"{self.date} 10:00:00")
         reference = datetime(2026, 10, 12, 10, 0, tzinfo=IST)
         self.assertFalse(self.gate.reconcile(self.date, reference_now=reference)["active"])
-        self.assertTrue(self.tw.calculate_wakeup_activity_window(self.date, "07:30")["window_end"].startswith(f"{self.date}T09:30:00"))
+        self.assertTrue(self.tw.calculate_wakeup_activity_window(self.date, "07:30")["window_end"].startswith(f"{self.date}T09:00:00"))
+        self.assertTrue(self.tw.calculate_wakeup_activity_window(self.date, "07:30", attends_college=True)["window_end"].startswith(f"{self.date}T11:00:00"))
 
     def test_approved_exception_survives_first_materialization_and_restart(self):
         self.save_checks()
@@ -205,12 +206,12 @@ class DailyRoutineGateTests(unittest.TestCase):
         self.assertEqual({a["activity_id"] for a in excused}, {a["activity_id"] for a in restarted if a["status"] == "EXCUSED"})
 
     def test_confirmed_timezone_controls_absolute_windows_and_wakeup_gate(self):
-        self.save_checks(completed_at=f"{self.date}T09:00:00-04:00")
+        self.save_checks(completed_at=f"{self.date}T08:45:00-04:00")
         self.db.save_routine_schedule_record({"schedule_id": "ny-v1", "schedule_date": self.date, "schedule_version": 1,
                                             "status": "SCHEDULED", "timezone": "America/New_York"})
         with self.db._connect() as conn:
-            conn.execute("UPDATE proof_reviews SET reviewed_at=? WHERE date=?", (f"{self.date}T09:00:00-04:00", self.date))
-        reference = datetime.fromisoformat(f"{self.date}T09:00:00-04:00")
+            conn.execute("UPDATE proof_reviews SET reviewed_at=? WHERE date=?", (f"{self.date}T08:45:00-04:00", self.date))
+        reference = datetime.fromisoformat(f"{self.date}T08:45:00-04:00")
         activities = self.tw.ensure_activities_in_db(self.date, reference_now=reference)
         self.assertTrue(self.gate.reconcile(self.date, reference_now=reference)["active"])
         hourly = next(a for a in activities if a["type"] == "HOURLY" and a["submission_eligible"])
@@ -260,21 +261,21 @@ class DailyRoutineGateTests(unittest.TestCase):
                         track_duration_sec=manifest["duration_sec"], completed_duration_sec=manifest["duration_sec"],
                         track_sha256=manifest["sha256"], route_verified_duration_ms=round(manifest["duration_sec"] * 1000),
                         route_observations=10)
-        payload = {"date": self.date, "completed_at": f"{self.date}T09:00:00+05:30",
+        payload = {"date": self.date, "completed_at": f"{self.date}T08:55:00+05:30",
                    "attempt_id": "fixture-attempt",
                    "photo_liveness_passed": True, "earbuds_route_passed": True, "active_audio_output_verified": True,
                    "full_track_passed": True, "bt_device": "Bluetooth earbuds", "track_name": "Configured track",
                    "playback_session": playback, "liveness_metadata": live, "evidence_id": "real-android-photo",
                    "image_base64": base64.b64encode(self.photo).decode()}
         with self.db._connect() as conn:
-            ingested = self.gate.ingest_android_wakeup(conn, payload, device_id, "user_lok", f"{self.date}T09:01:00+05:30")
+            ingested = self.gate.ingest_android_wakeup(conn, payload, device_id, "user_lok", f"{self.date}T08:55:00+05:30")
         self.assertEqual(ingested, self.date)
         checks = self.gate.inspect_checks(self.date)
         self.assertTrue(checks["hardware_passed"])
         self.assertFalse(checks["proof_approved"])
         self.assertFalse(self.gate.reconcile(self.date, reference_now=self.morning)["active"])
         with self.db._connect() as conn:
-            conn.execute("UPDATE proof_reviews SET status='APPROVED', reviewed_at=? WHERE evidence_id='real-android-photo'", (f"{self.date} 09:00:00",))
+            conn.execute("UPDATE proof_reviews SET status='APPROVED', reviewed_at=? WHERE evidence_id='real-android-photo'", (f"{self.date} 08:55:00",))
         self.assertTrue(self.gate.reconcile(self.date, reference_now=self.morning)["active"])
 
 

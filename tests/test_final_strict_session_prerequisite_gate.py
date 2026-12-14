@@ -140,6 +140,7 @@ def test_scenario_d_and_e_independent_ios_front_camera_and_screen_share():
         camera_observer=cam_obs,
         android_observer=lambda pid, refresh=False: {"ready": True, "status": "ANDROID_READY_ACKNOWLEDGED"},
         browser_observer=lambda pid, refresh=False: {"passed": True, "status": "EXTERNAL_BROWSERS_CLOSED"},
+        ios_required=True,
     )
     snap = prep.state("lok")
     prep_id = snap["preparation_id"]

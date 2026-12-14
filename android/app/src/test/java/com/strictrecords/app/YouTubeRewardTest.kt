@@ -184,7 +184,7 @@ class YouTubeRewardTest {
         assertTrue(reward.isAvailable)
         assertFalse(reward.isActive)
         assertFalse(reward.isConsumed)
-        assertEquals(1200, reward.allowedSeconds)
+        assertEquals("Preserve the backend-authorized duration; never extend a 660-second grant", 660, reward.allowedSeconds)
     }
 
     @Test

@@ -428,15 +428,23 @@ class TimeWindowEngine:
         date_str: str,
         target_time: str,
         duration_minutes: int = 20,
+        attends_college: Optional[bool] = None,
+        db: Any = None,
+        account_id: str = "user_lok",
     ) -> Dict[str, Any]:
-        """Returns 07:00 <= proof time < 09:30, independent of target slot."""
+        """Returns 07:00 <= proof time < 11:00 (college) or 09:00 (holiday), independent of target slot."""
         ok, norm, _ = cls.parse_time_24h(target_time)
         if not ok:
             raise ValueError(f"Invalid time format: {target_time}")
         window = cls.calculate_activity_window(date_str, norm, duration_minutes)
         start_dt = datetime.strptime(f"{date_str} 07:00:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
-        from core.window_state import WAKEUP_WINDOW_END
-        close_dt = datetime.strptime(f"{date_str} {WAKEUP_WINDOW_END}:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
+        from core.window_state import resolve_wakeup_window_end, wakeup_window_end_for_college
+        end_hm = (
+            wakeup_window_end_for_college(attends_college)
+            if attends_college is not None
+            else resolve_wakeup_window_end(db, date_str, account_id)
+        )
+        close_dt = datetime.strptime(f"{date_str} {end_hm}:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
         warn_dt = close_dt - timedelta(minutes=1)
         start_hm = start_dt.strftime("%H:%M")
         close_hm = close_dt.strftime("%H:%M")
@@ -500,12 +508,11 @@ class TimeWindowEngine:
             except Exception:
                 pass
             try:
+                from core.database import read_system_config
                 with self.db._connect() as conn:
-                    row = conn.execute(
-                        "SELECT value FROM system_config WHERE key = 'routine_scheduler_policy'"
-                    ).fetchone()
-                    if row and row["value"]:
-                        custom_pol = json.loads(row["value"])
+                    raw = read_system_config(conn, "routine_scheduler_policy")
+                    if raw:
+                        custom_pol = json.loads(raw)
                         cfg.update(custom_pol)
             except Exception:
                 pass
@@ -516,16 +523,10 @@ class TimeWindowEngine:
         cfg = self._get_task_policy_config()
         cfg.update(policy_updates)
         if self.db:
+            from core.database import write_system_config
             now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             with self.db._connect() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO system_config (key, value, updated_at)
-                    VALUES ('routine_scheduler_policy', ?, ?)
-                    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-                    """,
-                    (json.dumps(cfg), now_iso),
-                )
+                write_system_config(conn, "routine_scheduler_policy", json.dumps(cfg), now_iso)
         return cfg
 
     def set_admin_task_policy(
@@ -569,10 +570,11 @@ class TimeWindowEngine:
         hourly_points: int = 8,
         timezone_name: str = "Asia/Kolkata",
         gym_duration_minutes: Optional[int] = None,
+        attends_college: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
         """
         Generates the authoritative schedule for the given date:
-          - Wake-Up activity (independent 07:00–10:00 submission period)
+          - Wake-Up activity (independent 07:00–11:00 college / 07:00–09:00 holiday submission period)
           - Optional Bath activity (target -> ±10m window, notification 1m prior)
           - Optional Gym activity (target -> ±10m window, notification 1m prior)
           - Optional Custom activities (Study, Programming, Exercise, Personal, etc.)
@@ -589,7 +591,11 @@ class TimeWindowEngine:
         # Base target scheduled time
         w_sched_dt = datetime.strptime(f"{date_str} {w_hour:02d}:{w_min:02d}:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
 
-        wake_window = TimeWindowEngine.calculate_wakeup_activity_window(date_str, norm_w)
+        wake_window = TimeWindowEngine.calculate_wakeup_activity_window(
+            date_str,
+            norm_w,
+            attends_college=attends_college,
+        )
         w_open_dt = iso_to_dt(wake_window["window_start"])
         w_close_dt = iso_to_dt(wake_window["window_end"])
 
@@ -921,7 +927,9 @@ class TimeWindowEngine:
         # Build candidate windows for overlap checking if times are valid
         candidate_windows: List[Dict[str, Any]] = []
         if w_ok:
-            w_win = self.calculate_wakeup_activity_window(date_str, norm_wakeup, 20)
+            owner_id = payload.get("account_id") or "user_lok"
+            attends_c = bool(college["attends_college"]) if college.get("attends_college") is not None else None
+            w_win = self.calculate_wakeup_activity_window(date_str, norm_wakeup, 20, attends_college=attends_c, db=self.db, account_id=owner_id)
             candidate_windows.append({
                 "label": "Wake-up",
                 "type": "WAKE_UP",
@@ -1080,7 +1088,14 @@ class TimeWindowEngine:
         g_time = validation["gym_time"] if self.parse_time_24h(validation["gym_time"])[0] else "18:30"
         g_enabled = validation["gym_enabled"] and daily_gym['gym_planned'] is not False
 
-        w_win = self.calculate_wakeup_activity_window(date_str, w_time, 20)
+        w_win = self.calculate_wakeup_activity_window(
+            date_str,
+            w_time,
+            20,
+            attends_college=(bool(college["attends_college"]) if college.get("attends_college") is not None else None),
+            db=self.db,
+            account_id=account_id,
+        )
         b_win = self.calculate_activity_window(date_str, b_time, 20)
         g_win = self.calculate_gym_window(date_str, g_time, validation['gym_duration_minutes'])
 
@@ -1333,16 +1348,40 @@ class TimeWindowEngine:
         account_id: str = "user_lok",
         actor: str = "user_lok",
         device_id: str = "windows_pc",
+        request_id: Optional[str] = None,
+        request_received_at: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         """
         Section 8 & 9: Validates and confirms the next-day routine schedule, locking it
         as an immutable version (status = SCHEDULED), generating the authoritative
         activity windows, and queueing cross-device synchronization.
         """
+        if request_id and self.db and hasattr(self.db, "get_schedule_submission_idempotency"):
+            cached = self.db.get_schedule_submission_idempotency(request_id)
+            if cached:
+                return cached
+
         target_date = payload.get("schedule_date") or self.get_next_calendar_date()
         if self.db:
             confirmed = self.db.get_confirmed_routine_schedule(target_date, account_id)
             if confirmed:
+                if request_id:
+                    summary = self.build_routine_summary(confirmed, account_id)
+                    w_disp = summary["wake_up"]["target_display"].lstrip("0")
+                    idemp_res = {
+                        "success": True,
+                        "status": "SCHEDULED",
+                        "is_locked": True,
+                        "idempotent": True,
+                        "schedule_id": confirmed.get("schedule_id", ""),
+                        "schedule_version": confirmed.get("schedule_version", 1),
+                        "message": f"Tomorrow's schedule ({target_date}) is confirmed and locked.",
+                        "strictbot_message": f"Tomorrow's wake-up target is {w_disp}. Your other activities are scheduled.",
+                        "schedule": summary,
+                    }
+                    if hasattr(self.db, "record_schedule_submission_idempotency"):
+                        self.db.record_schedule_submission_idempotency(request_id, "ROUTINE_SCHEDULE", target_date, idemp_res)
+                    return idemp_res
                 return {
                     "success": False,
                     "error": "Tomorrow's schedule is already confirmed and locked. Ordinary edits are not permitted after confirmation.",
@@ -1404,7 +1443,7 @@ class TimeWindowEngine:
 
         summary = self.build_routine_summary(rec, account_id)
         w_disp = summary["wake_up"]["target_display"].lstrip("0")
-        return {
+        res_dict = {
             "success": True,
             "status": "SCHEDULED",
             "is_locked": True,
@@ -1414,6 +1453,9 @@ class TimeWindowEngine:
             "strictbot_message": f"Tomorrow's wake-up target is {w_disp}. Your other activities are scheduled.",
             "schedule": summary,
         }
+        if request_id and self.db and hasattr(self.db, "record_schedule_submission_idempotency"):
+            self.db.record_schedule_submission_idempotency(request_id, "ROUTINE_SCHEDULE", target_date, res_dict)
+        return res_dict
 
     def admin_reschedule_routine(
         self,
@@ -1592,6 +1634,8 @@ class TimeWindowEngine:
         account_id = sched_rec.get("account_id", "user_lok")
         policy = self._get_task_policy_config()
 
+        from core.window_state import WAKEUP_WINDOW_END_COLLEGE, resolve_wakeup_window_end
+        is_college_day = resolve_wakeup_window_end(self.db, date_str, account_id) == WAKEUP_WINDOW_END_COLLEGE
         items = self.generate_daily_schedule(
             date_str=date_str,
             account_id=account_id,
@@ -1608,6 +1652,7 @@ class TimeWindowEngine:
             hourly_points=int(policy["hourly_points"]),
             timezone_name=sched_rec.get("timezone") or "Asia/Kolkata",
             gym_duration_minutes=sched_rec.get('gym_duration_minutes'),
+            attends_college=is_college_day,
         )
         items = self._apply_daily_bath_plan(items,date_str,account_id,sched_rec)
         from core.daily_routine_gate import DailyRoutineGate
@@ -1948,8 +1993,15 @@ class TimeWindowEngine:
         if confirmed:
             return self._materialize_routine_activities_in_db(confirmed, reference_now=reference_now)
 
-        schedule = self.generate_daily_schedule(date_str, account_id, wakeup_time,
-            gym_enabled=self.daily_gym_is_not_disabled(date_str,account_id))
+        from core.window_state import WAKEUP_WINDOW_END_COLLEGE, resolve_wakeup_window_end
+        is_college_day = resolve_wakeup_window_end(self.db, date_str, account_id) == WAKEUP_WINDOW_END_COLLEGE
+        schedule = self.generate_daily_schedule(
+            date_str,
+            account_id,
+            wakeup_time,
+            gym_enabled=self.daily_gym_is_not_disabled(date_str, account_id),
+            attends_college=is_college_day,
+        )
         schedule = self._apply_daily_bath_plan(schedule,date_str,account_id)
         from core.daily_routine_gate import DailyRoutineGate
         gate = self.get_daily_routine_gate(date_str, account_id, reference_now)
@@ -2018,6 +2070,8 @@ class TimeWindowEngine:
         with self.db._connect() as conn:
             from core.daily_college_decision import DailyCollegeDecision
             DailyCollegeDecision.reconcile_bath_reservations(conn,account_id,date_str,now)
+            from core.exam_protection import reconcile_confirmed_activity_excuses
+            reconcile_confirmed_activity_excuses(conn,account_id)
             rows = conn.execute(
                 """
                 SELECT *
@@ -2044,6 +2098,27 @@ class TimeWindowEngine:
 
                 if not act.get("title"):
                     act["title"] = f"{act['type'].replace('_', ' ').title()} ({w_start.strftime('%H:%M')})"
+                if act.get("type") == "WAKE_UP" and current_status in ("SCHEDULED", "UPCOMING", "NOTIFIED", "OPEN", "MISSED") and not act.get("submitted_at"):
+                    from core.window_state import resolve_wakeup_window_end
+                    desired_end_hm = resolve_wakeup_window_end(self.db, date_str, account_id, conn=conn)
+                    if w_end.strftime("%H:%M") != desired_end_hm:
+                        w_end = datetime.strptime(f"{date_str} {desired_end_hm}:00", "%Y-%m-%d %H:%M:%S").replace(tzinfo=w_start.tzinfo or IST)
+                        warn_iso = dt_to_iso(w_end - timedelta(minutes=1))
+                        dur_mins = max(1, int((w_end - w_start).total_seconds() // 60))
+                        details["window_display"] = f"{self.format_time_12h(w_start.strftime('%H:%M'))}–{self.format_time_12h(w_end.strftime('%H:%M'))}"
+                        new_st = "OPEN" if (current_status == "MISSED" and now < w_end) else current_status
+                        act["window_end"] = dt_to_iso(w_end)
+                        act["closing_warning_time"] = warn_iso
+                        act["window_duration_minutes"] = dur_mins
+                        act["details_json"] = json.dumps(details)
+                        if new_st != current_status:
+                            current_status = new_st
+                            act["status"] = new_st
+                            act["attendance_status"] = "OPEN"
+                        conn.execute(
+                            "UPDATE scheduled_activities SET window_end=?, closing_warning_time=?, window_duration_minutes=?, details_json=?, status=?, attendance_status=? WHERE activity_id=?",
+                            (act["window_end"], warn_iso, dur_mins, act["details_json"], current_status, act.get("attendance_status", "PENDING"), act["activity_id"]),
+                        )
                 if current_status in ("EXCUSED", "CANCELLED"):
                     if current_status=='EXCUSED':
                         act['attendance_status']='EXCUSED'
@@ -2835,6 +2910,10 @@ class TimeWindowEngine:
             return []
 
         now = reference_now or now_ist()
+        from core.exam_protection import suppress_routine
+        if suppress_routine(self.db,now,account_id):
+            self.last_notification_activities=[]
+            return []
         activities = self.ensure_activities_in_db(date_str, account_id, reference_now=now)
         # Reuse this evaluated batch for the Windows shared reminder presenter.
         self.last_notification_activities = activities
@@ -2960,7 +3039,7 @@ class TimeWindowEngine:
                             slot = details.get("hour_slot") or title
                             msg = f"1 minute remaining to submit hourly proof for {slot}."
                         elif atype == "WAKE_UP":
-                            msg = "1 minute remaining in wake-up verification window. Closes at 09:30 AM."
+                            msg = f"1 minute remaining in wake-up verification window. Closes at {TimeWindowEngine.format_time_12h(w_end.strftime('%H:%M'))}."
                         else:
                             msg = f"1 minute remaining in activity window. ({title})"
                         notification = {
@@ -3023,7 +3102,7 @@ class TimeWindowEngine:
                             if attendance == "ABSENT":
                                 hourly_to_expire.append(aid)
                         elif atype == "WAKE_UP":
-                            msg = "Wake-up window closed at 09:30 AM. Activity marked missed."
+                            msg = f"Wake-up window closed at {TimeWindowEngine.format_time_12h(w_end.strftime('%H:%M'))}. Activity marked missed."
                         else:
                             msg = f"The activity window has closed. Moving to next scheduled task. ({title})"
                         pending.append({

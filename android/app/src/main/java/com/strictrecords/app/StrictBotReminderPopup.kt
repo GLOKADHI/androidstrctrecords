@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.NotificationManager
@@ -6,9 +8,7 @@ import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -18,10 +18,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.TextView
 
 /** A compact, temporary companion to the existing task notification, not a task gate. */
 internal object StrictBotReminderPopup {
@@ -79,9 +76,12 @@ internal object StrictBotReminderPopup {
         // No forced activity launch or wake-lock fallback when Android denies it.
     }
 
-    fun show(context: Context, title: String, message: String, eventKey: String, openTask: PendingIntent) {
+    fun show(context: Context, title: String, message: String, eventKey: String, openTask: PendingIntent,
+        activityId: String? = null, mode: String = "") {
+        if (ExamProtectionManager.isSuspended(context)) return
         val app = context.applicationContext
         main.post {
+            if (ExamProtectionManager.isSuspended(app)) return@post
             if (!runCatching { mayShow(app) }.getOrDefault(false)) return@post
             val service = StrictAccessibilityService.activeInstance
             val host: Context = service ?: app
@@ -99,41 +99,32 @@ internal object StrictBotReminderPopup {
             val density = host.resources.displayMetrics.density
             fun dp(value: Int) = (value * density).toInt()
             val wm = host.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            val card = LinearLayout(host).apply {
-                orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(10), dp(10), dp(10))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#101C27")); cornerRadius = dp(16).toFloat()
-                    setStroke(dp(1), Color.parseColor("#24AFA1"))
-                }
-            }
-            card.addView(TextView(host).apply {
-                text = title.removePrefix("STRICTROUTINES — "); textSize = 13f
-                setTextColor(Color.parseColor("#5DE4C5")); setPadding(dp(2), 0, dp(2), dp(8))
-            })
-            val bot = StrictBotAnnouncementView(host, message, eventKey)
-            card.addView(bot, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT))
-            val actions = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL }
-            actions.addView(Button(host).apply {
-                text = "Open task"; isAllCaps = false; textSize = 12f; minimumHeight = dp(44)
-                setOnClickListener {
+            val db = StrictRecordsLocalDb.getInstance(app)
+            val card = StrictBotReminderCardView(
+                context = host, message = message, eventKey = eventKey,
+                schedule = ReminderScheduleReader.read(app, activityId.orEmpty(), mode),
+                now = { db.authoritativeNowMs() },
+                onOpen = {
                     hide()
                     runCatching { openTask.send() }
                     // The original notification remains available if Android declines
                     // a background activity launch. Existing form checks still apply.
-                }
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            actions.addView(Button(host).apply {
-                text = "Dismiss"; isAllCaps = false; textSize = 12f; minimumHeight = dp(44)
-                setOnClickListener { hide() }
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            card.addView(actions)
+                },
+                onDismiss = { hide() }
+            )
+            val bot = card.announcement
             val scroll = ScrollView(host).apply { addView(card); isFillViewport = false }
-            val width = minOf(dp(340), (host.resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(1))
-            val heightLimit = (host.resources.displayMetrics.heightPixels * 0.75f).toInt().coerceAtLeast(1)
+            val metrics = host.resources.displayMetrics
+            val bounds = if (Build.VERSION.SDK_INT >= 30) wm.currentWindowMetrics.bounds else null
+            val insets = if (Build.VERSION.SDK_INT >= 30) wm.currentWindowMetrics.windowInsets.getInsets(
+                android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout()) else null
+            val usableWidth = (bounds?.width() ?: metrics.widthPixels) - (insets?.left ?: 0) - (insets?.right ?: 0)
+            val usableHeight = (bounds?.height() ?: metrics.heightPixels) - (insets?.top ?: 0) - (insets?.bottom ?: 0)
+            val width = minOf(dp(520), (usableWidth - dp(32)).coerceAtLeast(1))
+            val heightLimit = (usableHeight - dp(32)).coerceAtLeast(1)
             val params = WindowManager.LayoutParams(width, WindowManager.LayoutParams.WRAP_CONTENT, type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(12) }
+                PixelFormat.TRANSLUCENT).apply { gravity = Gravity.CENTER; y = 0 }
             scroll.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(heightLimit, View.MeasureSpec.AT_MOST))
             params.height = minOf(scroll.measuredHeight, heightLimit)
@@ -156,6 +147,8 @@ internal object StrictBotReminderPopup {
             }
         }
     }
+
+    internal fun dismissForExamProtection() { main.post { hide() } }
 
     private fun hide() {
         check?.let { main.removeCallbacks(it) }; check = null

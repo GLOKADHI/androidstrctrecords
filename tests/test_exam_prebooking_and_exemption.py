@@ -23,6 +23,11 @@ from core.exam_prebooking_engine import (
 )
 
 
+@pytest.fixture(autouse=True)
+def local_consistency_tests_do_not_invoke_a_live_model(monkeypatch):
+    monkeypatch.setenv('STRICTRECORDS_LM_STUDIO_ENABLED','0')
+
+
 def create_test_image(text: str, width: int = 600, height: int = 400) -> bytes:
     """Creates a sample test image with rendered text for OCR & visual testing."""
     img = Image.new("RGB", (width, height), color=(245, 245, 250))
@@ -134,7 +139,8 @@ def test_cross_image_matching_complementary_timetable_and_email():
     )
     assert decision.supporting_images_reviewed == 2
     assert decision.cross_image_consistency == CONSISTENCY_CONSISTENT
-    assert decision.validation_status == STATE_EXAM_APPROVED
+    # Consistent OCR is not real model approval; the unconfigured provider must leave review pending.
+    assert decision.validation_status == STATE_EXAM_REVIEW_REQUIRED
 
 
 def test_up_to_five_images_handled():
@@ -156,7 +162,8 @@ def test_up_to_five_images_handled():
         supporting_images=docs,
     )
     assert decision.supporting_images_reviewed == 5
-    assert decision.validation_status == STATE_EXAM_APPROVED
+    # Five corroborating attachments still cannot invent missing exam times or a model approval.
+    assert decision.validation_status == STATE_EXAM_REVIEW_REQUIRED
 
 
 def test_rescheduling_notice_precedence():

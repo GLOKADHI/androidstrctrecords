@@ -4,125 +4,746 @@ The existing timer companion is deliberately independent. Camera credentials liv
 only in this page's memory; no media frames or recordings are sent through REST.
 """
 
-HTML = r'''<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
+HTML = r"""<!doctype html>
+<html lang="en" class="dark"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#101019"><title>StrictRecords – iPhone Camera Companion</title>
+<meta name="theme-color" content="#0a0e16"><title>StrictRecords – iOS Companion & Multi-Angle Proctoring</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/ios-camera/client.css"></head>
 <body><main>
-<header>
-  <div class="brand"><strong>◈ StrictRecords</strong><span>iPhone Camera Companion</span></div>
-  <span id="timerSyncStatus" class="timer-badge" data-state="pending">Connecting to Windows</span>
+
+<!-- TOP STATUS HEADER (Obsidian Sentinel Theme) -->
+<header class="stitch-header">
+  <div class="brand">
+    <div class="brand-icon">
+      <span class="material-symbols-outlined text-[19px]">shield</span>
+    </div>
+    <div class="brand-text">
+      <strong>StrictRecords</strong>
+      <span>iOS Camera & Companion</span>
+    </div>
+  </div>
+  <div class="header-badges">
+    <span id="timerSyncStatus" class="timer-badge" data-state="pending">Connecting to Windows</span>
+  </div>
 </header>
+
+<!-- CONNECTED SESSION CONTEXT BANNER -->
 <section class="session-box">
-  <span>Connected Windows Session:</span> <strong id="sessionDisplay">Connecting to Windows…</strong>
+  <div class="session-left">
+    <span class="material-symbols-outlined session-icon">devices</span>
+    <span>Connected Windows Session:</span>
+  </div>
+  <strong id="sessionDisplay">Connecting to Windows…</strong>
 </section>
+
+<!-- iOS MEDIA HEALTH MONITOR CARD -->
 <section class="media-health-card" id="mediaHealthSection">
   <div class="health-header">
-    <span class="health-title">iOS Media Health:</span>
+    <div class="health-title-group">
+      <span class="material-symbols-outlined health-icon">sensors</span>
+      <span class="health-title">iOS Media & WebRTC Health</span>
+    </div>
     <strong id="compactMediaStatus" data-state="pending">Initializing…</strong>
   </div>
   <div class="health-details">
-    <div class="health-source-pill"><span>Camera:</span> <span id="camHealthPill" class="pill" data-state="inactive">Off</span></div>
-    <div class="health-source-pill"><span>Screen:</span> <span id="scrHealthPill" class="pill" data-state="inactive">Off</span></div>
-    <div class="health-hb-time"><span>Last Heartbeat:</span> <span id="lastHeartbeatTime">None</span></div>
+    <div class="health-source-pill"><span>Camera (CAM-02):</span> <span id="camHealthPill" class="pill" data-state="inactive">Off</span></div>
+    <div class="health-source-pill"><span>Screen Sharing:</span> <span id="scrHealthPill" class="pill" data-state="inactive">Off</span></div>
+    <div class="health-hb-time"><span>Last Telemetry Sync:</span> <span id="lastHeartbeatTime">None</span></div>
   </div>
 </section>
+
+<!-- SYNCHRONIZED COUNTDOWN TIMER CARD -->
 <section class="timer-card">
+  <div class="timer-meta-bar">
+    <span class="material-symbols-outlined text-cyan-400 text-[18px]">timer</span>
+    <span class="timer-label-caps">PROCTOR SESSION COUNTDOWN</span>
+  </div>
   <div id="companionTimer" role="timer" aria-label="Windows session countdown">--:--</div>
   <p id="timerPhase">Waiting for Windows to start session</p>
-  <button id="fullscreenTimer" class="display-control" type="button">Expand to Fullscreen</button>
+  <button id="fullscreenTimer" class="display-control" type="button">
+    <span class="material-symbols-outlined text-[16px]">fullscreen</span>
+    <span>Expand to Fullscreen</span>
+  </button>
 </section>
+
+<!-- 45-DEGREE SECONDARY CAMERA FEED CARD -->
 <section class="camera-card">
+  <div class="card-header-stitch">
+    <div class="card-header-left">
+      <span class="material-symbols-outlined text-cyan-400 text-[20px]">videocam</span>
+      <h2 class="card-title">CAM-02: iOS Side Angle (Room & Desk View)</h2>
+    </div>
+    <span class="pill-webrtc">45° DESK ANGLE</span>
+  </div>
   <div class="permission-box"><span id="cameraPermissionStatus">Camera permission: Not requested</span></div>
   <div class="preview">
     <video id="cameraPreview" muted autoplay playsinline aria-label="Your camera preview"></video>
-    <span id="cameraActive" hidden>● VIDEO STREAMING TO WINDOWS</span>
-    <span id="cameraPlaceholder">Camera preview is off</span>
+    <span id="cameraActive" hidden>
+      <span class="live-dot animate-pulse"></span>
+      ● VIDEO STREAMING TO WINDOWS
+    </span>
+    <div id="cameraPlaceholder" class="preview-placeholder">
+      <span class="material-symbols-outlined text-[42px] text-slate-500 mb-2">videocam_off</span>
+      <span>Camera preview is off</span>
+      <span class="text-[11px] text-slate-500 mt-1">Tap Start Camera below to begin live WebRTC feed</span>
+    </div>
   </div>
   <div class="actions">
-    <button id="startCamera" type="button" disabled>Start Camera</button>
-    <button id="stopCamera" type="button" disabled>Stop Camera</button>
+    <button id="startCamera" type="button" disabled>
+      <span class="material-symbols-outlined text-[20px]">videocam</span>
+      <span>Start Camera</span>
+    </button>
+    <button id="stopCamera" type="button" disabled>
+      <span class="material-symbols-outlined text-[20px]">videocam_off</span>
+      <span>Stop Camera</span>
+    </button>
   </div>
   <p id="cameraState" role="status" aria-live="polite">Connecting this iPad to Windows before camera setup…</p>
-  <p id="cameraHelp">Start Camera asks permission to send video to your Windows session for additional validation. No microphone or recording. Keep this page visible; locking or backgrounding it interrupts camera and timer reporting.</p>
+  <p id="cameraHelp">Position your iPhone/iPad at a 45° side angle showing your hands, keyboard, and workspace. Strictly zero audio/microphone access is requested. Keep this page visible to maintain continuous streaming.</p>
 </section>
+
+<!-- WHOLE-DEVICE SCREEN SHARING CARD -->
 <section class="camera-card screen-card" id="screenShareSection">
+  <div class="card-header-stitch">
+    <div class="card-header-left">
+      <span class="material-symbols-outlined text-cyan-400 text-[20px]">screen_share</span>
+      <h2 class="card-title">iPad Screen Sharing (Secondary Monitor)</h2>
+    </div>
+    <span class="pill-webrtc">DISPLAY STREAM</span>
+  </div>
   <div class="permission-box"><span id="screenCapStatus">iPad Screen Sharing: Detecting capability…</span></div>
   <div class="preview">
     <video id="screenPreview" muted autoplay playsinline aria-label="Your iPad screen share preview"></video>
-    <span id="screenActive" hidden>● iPAD SCREEN STREAMING TO WINDOWS</span>
-    <span id="screenPlaceholder">Screen sharing is off</span>
+    <span id="screenActive" hidden>
+      <span class="live-dot animate-pulse"></span>
+      ● iPAD SCREEN STREAMING TO WINDOWS
+    </span>
+    <div id="screenPlaceholder" class="preview-placeholder">
+      <span class="material-symbols-outlined text-[42px] text-slate-500 mb-2">screen_share</span>
+      <span>Screen sharing is off</span>
+      <span class="text-[11px] text-slate-500 mt-1">Tap Share iPad Screen below to stream display</span>
+    </div>
   </div>
   <div class="actions">
-    <button id="startScreenShare" type="button" disabled>Share iPad Screen</button>
-    <button id="stopScreenShare" type="button" disabled>Stop Screen Share</button>
+    <button id="startScreenShare" type="button" disabled>
+      <span class="material-symbols-outlined text-[20px]">present_to_all</span>
+      <span>Share iPad Screen</span>
+    </button>
+    <button id="stopScreenShare" type="button" disabled>
+      <span class="material-symbols-outlined text-[20px]">cancel_presentation</span>
+      <span>Stop Screen Share</span>
+    </button>
   </div>
   <p id="screenState" role="status" aria-live="polite">Tap 'Share iPad Screen' to stream your display during session.</p>
-  <p id="screenHelp">Whole-device iPad screen sharing streams your display directly to the Windows proctoring engine. Zero microphone access. Keep study apps visible.</p>
+  <p id="screenHelp">Streams your iPad screen directly to the Windows proctoring engine for multi-screen monitoring. Zero audio capture.</p>
 </section>
+
+<!-- DIAGNOSTICS & TELEMETRY ACCORDION -->
 <details id="diagnosticsDetails">
-  <summary>Connection diagnostics & logs</summary>
+  <summary>
+    <span class="material-symbols-outlined text-[17px] text-cyan-400 mr-1.5">analytics</span>
+    <span>Connection Diagnostics & WebRTC Telemetry</span>
+  </summary>
   <dl id="cameraDiagnostics"></dl>
-  <div style="margin-top:12px;display:flex;gap:8px;">
-    <button id="exportDiagnosticsBtn" type="button" style="background:#23202b;border:1px solid #484157;color:#e8eded;font-size:0.85rem;min-height:38px;padding:8px 14px;">📋 Export Diagnostics</button>
+  <div style="margin-top:14px;display:flex;gap:8px;">
+    <button id="exportDiagnosticsBtn" type="button" class="export-btn">
+      <span class="material-symbols-outlined text-[16px]">file_download</span>
+      <span>Export Diagnostics JSON</span>
+    </button>
   </div>
 </details>
-<p class="fine">Video-only encrypted stream. Microphone is strictly never requested or accessed. Video streaming is confirmed only after Windows receives actual frames.</p>
-</main><script src="/ios-camera/client.js" defer></script></body></html>'''
 
-CSS = r'''
-*{box-sizing:border-box}body{margin:0;background:#101019;color:#e8eded;font:16px/1.55 system-ui,-apple-system,BlinkMacSystemFont,sans-serif}
-main{max-width:680px;margin:auto;padding:max(20px,env(safe-area-inset-top)) 18px max(24px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:18px}
-header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-.brand{display:flex;align-items:center;gap:10px}
-.brand strong{font-size:1.15rem;color:#b58aff}
-.brand span{font-size:.85rem;color:#9baeb0}
-.timer-badge{padding:4px 10px;border-radius:20px;background:#153629;color:#72eaa8;font-size:.75rem;font-weight:600;border:1px solid #2a7550}
-.timer-badge[data-state="pending"]{background:#242932;color:#b8c2cf;border-color:#414b5a}.timer-badge[data-state="warning"]{background:#332b1d;color:#e5c483;border-color:#665332}
-.session-box{background:#161622;border:1px solid #362a47;border-radius:12px;padding:12px 16px;font-size:.85rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
-.session-box strong{color:#d6beff;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
-.timer-card{background:linear-gradient(145deg,#1f1a2e,#12111a);border:1px solid #49385f;border-radius:18px;padding:24px 18px;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,0.3)}
-#companionTimer{font-size:clamp(4.2rem,18vw,7.5rem);font-weight:700;font-variant-numeric:tabular-nums;line-height:1.1;letter-spacing:-.04em;color:#f3eeff;text-shadow:0 0 40px rgba(181,138,255,0.35)}
-#timerPhase{margin:6px 0 0;font-size:1.05rem;color:#cbb5ef;font-weight:500}
-.display-control{flex:none;min-width:0;min-height:42px;margin-top:12px;padding:7px 14px;font-size:.85rem;background:#23202b;border-color:#484157}
-body.timer-expanded main{position:fixed;inset:0;max-width:none;background:#101019;overflow:auto}
-body.timer-expanded .timer-card{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center}
-body.timer-expanded .camera-card{align-self:center;width:min(100%,380px)}
-.camera-card{background:#161622;border:1px solid #362a47;border-radius:18px;padding:18px;display:flex;flex-direction:column;gap:14px}
-.permission-box{font-size:.82rem;color:#b4a8c8}
-.preview{position:relative;aspect-ratio:4/3;max-height:48dvh;overflow:hidden;background:#090c12;border:1px solid #354548;border-radius:14px;display:grid;place-items:center}
-video{width:100%;height:100%;object-fit:contain}
-.preview video:not([src]){position:absolute}
-#cameraPlaceholder{position:absolute;color:#9baeb0;font-size:.9rem;text-align:center;padding:12px}
-#cameraActive{position:absolute;top:10px;left:10px;padding:4px 10px;border-radius:6px;background:#103526e8;color:#80e4ae;font-size:.72rem;font-weight:600;letter-spacing:.02em}
-#cameraState{color:#e8eded;font-weight:650;overflow-wrap:anywhere;margin:0;font-size:.95rem}
-#cameraHelp{color:#9baeb0;font-size:.82rem;line-height:1.5;margin:0}
-.actions{display:flex;gap:12px;flex-wrap:wrap}
-button{flex:1;min-height:50px;min-width:140px;padding:12px 20px;border:1px solid #b88cff;border-radius:12px;background:linear-gradient(130deg,#9333ea,#6b21a8);color:white;font:600 1.05rem system-ui,-apple-system,sans-serif;cursor:pointer;transition:opacity 0.2s}
-button:disabled{opacity:.4;cursor:default}
-#stopCamera{background:#23202b;border-color:#484157;color:#e8eded}
-details{background:#161622;border:1px solid #362a47;border-radius:12px;padding:12px}
-summary{cursor:pointer;font-size:.85rem;color:#cbb5ef;font-weight:600}
-dl{display:grid;grid-template-columns:minmax(120px,1fr) minmax(0,2fr);gap:8px;font-size:.8rem;margin:10px 0 0}
-dt{color:#9baeb0}dd{margin:0;overflow-wrap:anywhere;color:#e8eded}
-.diag-cat-title{grid-column:1/-1;font-weight:700;color:#cbb5ef;margin-top:6px;padding-top:4px;border-top:1px solid #282436}
-.media-health-card{background:#161622;border:1px solid #362a47;border-radius:14px;padding:12px 16px;display:flex;flex-direction:column;gap:8px}
-.health-header{display:flex;justify-content:space-between;align-items:center;font-size:0.88rem}
-.health-title{color:#9baeb0}
-#compactMediaStatus{color:#b58aff;font-size:0.88rem}
-#compactMediaStatus[data-state="active"]{color:#72eaa8}
-#compactMediaStatus[data-state="warning"]{color:#e5c483}
-#compactMediaStatus[data-state="stopped"]{color:#b8c2cf}
-.health-details{display:flex;gap:12px;font-size:0.78rem;flex-wrap:wrap;color:#9baeb0}
-.pill{padding:2px 8px;border-radius:10px;font-weight:600}
-.pill[data-state="active"]{background:#153629;color:#72eaa8}
-.pill[data-state="stopped"]{background:#23202b;color:#b8c2cf}
-.pill[data-state="warning"]{background:#332b1d;color:#e5c483}
-.pill[data-state="inactive"]{background:#1c1b24;color:#7e8b8c}
-.fine{font-size:.78rem;color:#7e8b8c;line-height:1.6;margin:0;text-align:center}
-[hidden]{display:none!important}
-'''
+<p class="fine">Encrypted peer-to-peer WebRTC stream. Microphone is strictly never requested or accessed. All video streaming is verified continuously by the Windows proctoring host.</p>
+</main><script src="/ios-camera/client.js" defer></script></body></html>"""
+
+CSS = r"""
+/* Obsidian Sentinel Theme: Stitch Web Proctoring Platform Palette */
+:root {
+  --surface: #0f131c;
+  --surface-lowest: #0a0e16;
+  --surface-low: #181c24;
+  --surface-card: #151d29;
+  --surface-high: #262a33;
+  --border-color: #273447;
+  --primary-cyan: #22d3ee;
+  --primary-blue: #adc6ff;
+  --text-primary: #dfe2ee;
+  --text-muted: #8c909f;
+  --accent-emerald: #4edea3;
+  --accent-emerald-bg: rgba(6, 78, 59, 0.4);
+  --accent-amber: #ffb95f;
+  --accent-amber-bg: rgba(120, 53, 15, 0.4);
+  --accent-red: #ffb4ab;
+  --accent-red-bg: rgba(127, 29, 29, 0.4);
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background-color: var(--surface);
+  color: var(--text-primary);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+main {
+  max-width: 720px;
+  margin: auto;
+  padding: max(20px, env(safe-area-inset-top)) 16px max(32px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* TOP STATUS HEADER */
+.stitch-header {
+  background: var(--surface-lowest);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 12px 18px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.15), rgba(77, 142, 255, 0.25));
+  border: 1px solid rgba(34, 211, 238, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--primary-cyan);
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.2);
+}
+
+.brand-text {
+  display: flex;
+  flex-direction: column;
+}
+
+.brand-text strong {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #fff;
+  letter-spacing: -0.01em;
+}
+
+.brand-text span {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.timer-badge {
+  padding: 5px 12px;
+  border-radius: 20px;
+  background: var(--accent-emerald-bg);
+  color: var(--accent-emerald);
+  font-size: 0.75rem;
+  font-weight: 600;
+  border: 1px solid rgba(78, 222, 163, 0.35);
+  font-family: 'JetBrains Mono', monospace;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.timer-badge[data-state="pending"] {
+  background: var(--surface-low);
+  color: #94a3b8;
+  border-color: var(--border-color);
+}
+
+.timer-badge[data-state="warning"] {
+  background: var(--accent-amber-bg);
+  color: var(--accent-amber);
+  border-color: rgba(255, 185, 95, 0.4);
+}
+
+/* CONNECTED SESSION CONTEXT */
+.session-box {
+  background: var(--surface-card);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 12px 16px;
+  font-size: 0.85rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+.session-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+}
+
+.session-icon {
+  font-size: 18px;
+  color: var(--primary-cyan);
+}
+
+.session-box strong {
+  color: var(--primary-cyan);
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 600;
+  font-size: 0.88rem;
+}
+
+/* MEDIA HEALTH CARD */
+.media-health-card {
+  background: var(--surface-card);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+}
+
+.health-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.88rem;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 8px;
+}
+
+.health-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.health-icon {
+  font-size: 18px;
+  color: var(--primary-cyan);
+}
+
+.health-title {
+  color: #fff;
+  font-weight: 600;
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-size: 0.92rem;
+}
+
+#compactMediaStatus {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.78rem;
+  color: var(--primary-blue);
+  letter-spacing: 0.02em;
+}
+
+#compactMediaStatus[data-state="active"] { color: var(--accent-emerald); }
+#compactMediaStatus[data-state="warning"] { color: var(--accent-amber); }
+#compactMediaStatus[data-state="stopped"] { color: #94a3b8; }
+
+.health-details {
+  display: flex;
+  gap: 12px;
+  font-size: 0.78rem;
+  flex-wrap: wrap;
+  color: var(--text-muted);
+}
+
+.pill {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-weight: 600;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+}
+
+.pill[data-state="active"] {
+  background: var(--accent-emerald-bg);
+  color: var(--accent-emerald);
+  border: 1px solid rgba(78, 222, 163, 0.3);
+}
+
+.pill[data-state="stopped"] {
+  background: var(--surface-low);
+  color: #94a3b8;
+  border: 1px solid var(--border-color);
+}
+
+.pill[data-state="warning"] {
+  background: var(--accent-amber-bg);
+  color: var(--accent-amber);
+  border: 1px solid rgba(255, 185, 95, 0.3);
+}
+
+.pill[data-state="inactive"] {
+  background: var(--surface-lowest);
+  color: #64748b;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.health-hb-time {
+  margin-left: auto;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.74rem;
+}
+
+/* TIMER CARD */
+.timer-card {
+  background: linear-gradient(145deg, #181c24, #0a0e16);
+  border: 1px solid var(--border-color);
+  border-radius: 18px;
+  padding: 24px 20px;
+  text-align: center;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.timer-meta-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.timer-label-caps {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--primary-cyan);
+}
+
+#companionTimer {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: clamp(4.2rem, 18vw, 7.5rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  letter-spacing: -0.04em;
+  color: #fff;
+  text-shadow: 0 0 45px rgba(34, 211, 238, 0.35);
+}
+
+#timerPhase {
+  margin: 6px 0 0;
+  font-size: 1rem;
+  color: #c2c6d6;
+  font-weight: 500;
+}
+
+.display-control {
+  min-height: 38px;
+  margin-top: 14px;
+  padding: 7px 18px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  background: var(--surface-low);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.display-control:hover {
+  background: var(--surface-high);
+  border-color: var(--primary-cyan);
+}
+
+/* FULLSCREEN EXPANDED VIEW */
+body.timer-expanded main {
+  position: fixed;
+  inset: 0;
+  max-width: none;
+  background: var(--surface);
+  overflow: auto;
+}
+
+body.timer-expanded .timer-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+body.timer-expanded .camera-card {
+  align-self: center;
+  width: min(100%, 420px);
+}
+
+/* CAMERA & SCREEN CARDS */
+.camera-card {
+  background: var(--surface-card);
+  border: 1px solid var(--border-color);
+  border-radius: 18px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+}
+
+.card-header-stitch {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 10px;
+}
+
+.card-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.card-title {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #fff;
+  margin: 0;
+  letter-spacing: -0.01em;
+}
+
+.pill-webrtc {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  background: rgba(34, 211, 238, 0.12);
+  color: var(--primary-cyan);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+}
+
+.permission-box {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.preview {
+  position: relative;
+  aspect-ratio: 4/3;
+  max-height: 48dvh;
+  overflow: hidden;
+  background: #090c12;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+}
+
+video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.preview video:not([src]) {
+  position: absolute;
+}
+
+.preview-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #94a3b8;
+  font-size: 0.92rem;
+  text-align: center;
+  padding: 16px;
+}
+
+#cameraActive, #screenActive {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(6, 78, 59, 0.85);
+  color: var(--accent-emerald);
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-family: 'JetBrains Mono', monospace;
+  letter-spacing: 0.03em;
+  border: 1px solid rgba(78, 222, 163, 0.4);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-emerald);
+}
+
+#cameraState, #screenState {
+  color: var(--text-primary);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  margin: 0;
+  font-size: 0.92rem;
+}
+
+#cameraHelp, #screenHelp {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  margin: 0;
+}
+
+/* ACTION BUTTONS */
+.actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+button {
+  flex: 1;
+  min-height: 48px;
+  min-width: 140px;
+  padding: 10px 18px;
+  border-radius: 10px;
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-weight: 600;
+  font-size: 0.95rem;
+  cursor: pointer;
+  transition: all 0.2s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+#startCamera, #startScreenShare {
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  border: 1px solid #38bdf8;
+  color: #fff;
+  box-shadow: 0 2px 10px rgba(2, 132, 199, 0.3);
+}
+
+#startCamera:not(:disabled):hover, #startScreenShare:not(:disabled):hover {
+  background: linear-gradient(135deg, #0369a1, #1d4ed8);
+  box-shadow: 0 4px 14px rgba(2, 132, 199, 0.45);
+}
+
+#stopCamera, #stopScreenShare {
+  background: var(--surface-low);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+}
+
+#stopCamera:not(:disabled):hover, #stopScreenShare:not(:disabled):hover {
+  background: rgba(127, 29, 29, 0.35);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+}
+
+/* DETAILS & DIAGNOSTICS */
+details {
+  background: var(--surface-card);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 12px 16px;
+}
+
+summary {
+  cursor: pointer;
+  font-size: 0.88rem;
+  color: #fff;
+  font-weight: 600;
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  display: flex;
+  align-items: center;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: minmax(130px, 1fr) minmax(0, 2fr);
+  gap: 8px;
+  font-size: 0.78rem;
+  margin: 12px 0 0;
+  font-family: 'JetBrains Mono', monospace;
+}
+
+dt { color: var(--text-muted); }
+dd { margin: 0; overflow-wrap: anywhere; color: var(--text-primary); }
+
+.diag-cat-title {
+  grid-column: 1 / -1;
+  font-weight: 700;
+  color: var(--primary-cyan);
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+  font-size: 0.82rem;
+  letter-spacing: 0.04em;
+}
+
+.export-btn {
+  background: var(--surface-low);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: 8px;
+}
+
+.export-btn:hover {
+  background: var(--surface-high);
+  border-color: var(--primary-cyan);
+}
+
+.fine {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  line-height: 1.6;
+  margin: 0;
+  text-align: center;
+}
+
+[hidden] { display: none !important; }
+"""
 
 JS = r'''
 (() => {
@@ -136,7 +757,7 @@ JS = r'''
     IOS_CAMERA_INITIALIZING:'Initializing camera',
     IOS_WEBRTC_NEGOTIATING:'Negotiating encrypted video',
     IOS_VIDEO_CONNECTING:'Connecting video to Windows',
-    IOS_CAMERA_STREAMING:'Video Streaming (Windows receiving frames)',
+    IOS_CAMERA_STREAMING:'iOS Connected — Camera Receiving',
     IOS_CAMERA_INTERRUPTED:'Camera paused — return to this page to reconnect',
     IOS_CAMERA_STOPPED:'Camera Disconnected (Tap Start Camera to stream)',
     IOS_CAMERA_REVOKED:'Camera access revoked',
@@ -192,7 +813,8 @@ JS = r'''
       this.ignoreOffer = false;
     }
     nextTxId() {
-      return 'tx_' + (++this.txCounter) + '_' + Date.now();
+      this.txCounter = (this.txCounter || 0) + 1;
+      return 'tx_' + this.txCounter + '_' + Date.now();
     }
     setState(newState) {
       this.state = newState;
@@ -202,17 +824,49 @@ JS = r'''
   }
 
   class StrictIOSCamera {
+    dispatchObservation(eventType, confidence = 0.9, details = {}) {
+      this.obsSeq = (this.obsSeq || 0) + 1;
+      const obs = {
+        event_type: eventType,
+        session_id: this.sessionID || 'proc_active',
+        device_id: 'iphone_safari',
+        source_id: 'IOS_FRONT_CAMERA',
+        event_timestamp: new Date().toISOString(),
+        sequence_number: this.obsSeq,
+        confidence: confidence,
+        duration_ms: 1000,
+        camera_health: this.confirmedFrames ? 'RECEIVING' : 'INITIALIZING',
+        event_details: details,
+      };
+      if (this.eventChannel && this.eventChannel.readyState === 'open') {
+        try { this.eventChannel.send(JSON.stringify(obs)); } catch (_) {}
+      }
+      fetch('/api/proctor/session/observation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(obs),
+      }).catch(() => {});
+    }
+
     constructor() {
       this.credential = null; this.expiresAt = 0; this.sessionID = null;
       this.stream = null; this.peer = null; this.socket = null; this.pendingCandidates = [];
       this.wanted = false; this.closed = false; this.starting = false; this.generation = 0;
       this.reconnectTimer = null; this.refreshTimer = null; this.reconnectAttempt = 0;
-      this.maxReconnectAttempts = 5;
+      this.maxReconnectAttempts = Infinity; this.lastAckSequence = 0; this.heartbeatSent = new Map();
       this.metadataQueue = Promise.resolve();
       this.integritySequence = Date.now(); this.timerConnected = false;
+      this.timerSeq = 0; this.mediaHeartbeatSeq = 0;
       this.timerSnapshot = null; this.timerSnapshotAt = 0;
       this.state = 'IOS_INVITE_OPENED'; this.confirmedFrames = false; this.lastFrameAt = null;
       this.negotiation = new NegotiationController(this);
+
+      // Auto observation on device orientation change
+      window.addEventListener('orientationchange', () => {
+        if (this.confirmedFrames) {
+          this.dispatchObservation('IOS_ORIENTATION_CHANGED', 0.95, { orientation: window.orientation });
+        }
+      });
 
       // Bounded watchdog timeouts
       this.signalingTimeout = null;
@@ -284,7 +938,8 @@ JS = r'''
             session_id: this.sessionID || 'none',
             state: this.state,
             confirmed_frames: this.confirmedFrames,
-            diagnostics: { ...this.diagnostics }
+            diagnostics: { ...this.diagnostics },
+            events: this.debugEvents || []
           };
           const jsonStr = JSON.stringify(exportData, null, 2);
           try {
@@ -302,7 +957,23 @@ JS = r'''
       }
     }
 
+    trace(event, extra = {}) {
+      // Explicit isolated-test hook. Never send SDP, candidates, tokens or images.
+      if(window.strictIOSDiagnostics?.endpoint !== '/preview/events') return;
+      const safe = value => /^[a-zA-Z0-9_ .:-]{1,90}$/.test(String(value || '')) ? String(value) : 'unknown';
+      const payload = {event:safe(event), elapsed_ms:Math.round(globalThis.performance?.now?.() ?? 0),
+        attempt:this.reconnectAttempt || 0, state:safe(this.state),
+        peer_state:safe(this.peer?.connectionState), signaling_state:safe(this.peer?.signalingState)};
+      for(const key of ['stage','state','error_name']) if(extra[key] !== undefined) payload[key] = safe(extra[key]);
+      for(const key of ['close_code','clean','success']) if(typeof extra[key] === 'number' || typeof extra[key] === 'boolean') payload[key] = extra[key];
+      this.debugEvents = [...(this.debugEvents || []).slice(-99), payload];
+      try { fetch('/preview/events', {method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({diagnostic_credential:window.strictIOSDiagnostics.credential, event:payload}),
+        keepalive:true}).catch(() => {}); } catch(_) {}
+    }
+
     reportStage(stageName, success = true, err = '') {
+      this.trace('stage', {stage:stageName, success:!!success});
       this.send({
         type: 'stage_event',
         stage: stageName,
@@ -314,36 +985,27 @@ JS = r'''
     }
 
     async pollWebrtcStats() {
-      if(this.closed || !this.peer || this.socket?.readyState !== 1) return;
-      try {
-        const track = this.stream?.getVideoTracks?.()?.[0];
-        const settings = track?.getSettings?.() || {};
-        const out = {
-          trackReadyState: track?.readyState || 'ended',
-          trackMuted: track?.muted === true,
-          trackEnabled: track?.enabled !== false,
-          captureWidth: settings.width || 0,
-          captureHeight: settings.height || 0,
-          framesEncoded: 0, framesSent: 0, packetsSent: 0, bytesSent: 0, framesPerSecond: 0
-        };
-        if(typeof this.peer.getStats === 'function') {
-          const report = await this.peer.getStats();
-          report.forEach(s => {
-            if(s.type === 'outbound-rtp' && (s.kind === 'video' || s.mediaType === 'video')) {
-              out.framesEncoded = Number(s.framesEncoded || 0);
-              out.framesSent = Number(s.framesSent || s.framesEncoded || 0);
-              out.packetsSent = Number(s.packetsSent || 0);
-              out.bytesSent = Number(s.bytesSent || 0);
-              out.framesPerSecond = Number(s.framesPerSecond || 0);
-              if(s.frameWidth) out.captureWidth = Number(s.frameWidth);
-              if(s.frameHeight) out.captureHeight = Number(s.frameHeight);
+      if (this.closed) return;
+      for (const [screen, peer] of [[false,this.peer],[true,this.screenPeer]]) {
+        if (!peer || typeof peer.getStats !== 'function') continue;
+        try {
+          const report = await peer.getStats();
+          if ((screen ? this.screenPeer : this.peer) !== peer) continue;
+          report.forEach(stat => {
+            if (stat.type !== 'outbound-rtp' || !(stat.kind === 'video' || stat.mediaType === 'video')) return;
+            if (screen) {
+              this.screenFramesSent = stat.framesSent ?? null;
+              this.screenFramesEncoded = stat.framesEncoded ?? null;
+            } else {
+              this.diagnostics.frames_sent = stat.framesSent ?? null;
+              this.diagnostics.frames_encoded = stat.framesEncoded ?? null;
+              this.diagnostics.packets_sent = stat.packetsSent ?? null;
+              this.send({type:'webrtc_stats', stats:{framesSent:stat.framesSent,
+                framesEncoded:stat.framesEncoded, packetsSent:stat.packetsSent, bytesSent:stat.bytesSent}});
             }
           });
-        }
-        this.diagnostics.frames_sent = out.framesSent;
-        this.diagnostics.packets_sent = out.packetsSent;
-        this.send({ type: 'webrtc_stats', stats: out });
-      } catch(_) {}
+        } catch (_) { /* Unsupported counters remain unknown, never synthesized. */ }
+      }
     }
 
     async sendMediaHeartbeat() {
@@ -351,8 +1013,10 @@ JS = r'''
       const nowEpoch = Date.now() / 1000;
       let binding; try { binding = this.registration(); } catch(_) {}
       const activeSession = this.timerSnapshot?.session_id || this.sessionID || '';
-      const deviceId = binding?.credential || this.credential || 'ios_device';
-      const seq = ++this.mediaHeartbeatSeq;
+      const deviceId = this.deviceID || 'pending-authentication';
+      // A page reload must not replay a lower sequence into the same registration.
+      this.mediaHeartbeatSeq = Math.max(Date.now(), (this.mediaHeartbeatSeq || 0) + 1);
+      const seq = this.mediaHeartbeatSeq;
 
       // Source A: IOS_FRONT_CAMERA
       const camTrack = this.stream?.getVideoTracks?.()[0];
@@ -365,7 +1029,7 @@ JS = r'''
       const camSource = {
         session_id: activeSession,
         device_id: deviceId,
-        connection_generation: this.generation,
+        connection_generation: this.controlGeneration || 1,
         source_id: 'IOS_FRONT_CAMERA',
         heartbeat_seq: seq,
         timestamp: nowEpoch,
@@ -377,7 +1041,7 @@ JS = r'''
         video_track_muted: camMuted,
         captured_frames: this.capturedFramesCamera,
         last_captured_timestamp: this.lastCapturedTimeCamera,
-        encoded_frames: this.diagnostics.frames_sent || this.capturedFramesCamera,
+        encoded_frames: this.diagnostics.frames_encoded ?? null,
         transmitted_frames: this.diagnostics.frames_sent || 0,
         explicit_user_stop: this.explicitStopCamera,
         capture_error: this.diagnostics.camera_error !== 'none' ? this.diagnostics.camera_error : null
@@ -393,7 +1057,7 @@ JS = r'''
       const scrSource = {
         session_id: activeSession,
         device_id: deviceId,
-        connection_generation: this.generation,
+        connection_generation: this.controlGeneration || 1,
         source_id: 'IOS_FULL_SCREEN_SHARE',
         heartbeat_seq: seq,
         timestamp: nowEpoch,
@@ -405,7 +1069,7 @@ JS = r'''
         video_track_muted: scrMuted,
         captured_frames: this.capturedFramesScreen,
         last_captured_timestamp: this.lastCapturedTimeScreen,
-        encoded_frames: this.screenFramesSent || this.capturedFramesScreen,
+        encoded_frames: this.screenFramesEncoded ?? null,
         transmitted_frames: this.screenFramesSent || 0,
         explicit_user_stop: this.explicitStopScreen,
         capture_error: null
@@ -416,9 +1080,11 @@ JS = r'''
         credential: this.credential,
         session_id: activeSession,
         device_id: deviceId,
-        connection_generation: this.generation,
+        connection_generation: this.controlGeneration || 1,
         heartbeat_seq: seq,
         timestamp: nowEpoch,
+        heartbeat_rtt_ms: this.heartbeatRttMs ?? null,
+        last_ack_sequence: this.lastAckSequence,
         sources: {
           'IOS_FRONT_CAMERA': camSource,
           'IOS_FULL_SCREEN_SHARE': scrSource
@@ -426,6 +1092,8 @@ JS = r'''
       };
 
       this.lastMediaHeartbeatTime = nowEpoch;
+      this.heartbeatSent.set(seq, Date.now());
+      if (this.heartbeatSent.size > 20) this.heartbeatSent.delete(this.heartbeatSent.keys().next().value);
 
       let sentWss = false;
       if (this.socket && this.socket.readyState === 1 && this.diagnostics.signaling === 'authenticated') {
@@ -435,9 +1103,10 @@ JS = r'''
         } catch(_) {}
       }
 
-      if (!sentWss && this.credential) {
+      if ((!sentWss || Date.now() / 1000 - this.lastMediaHeartbeatAck > 10) && this.credential) {
         try {
-          await this.http('/ios-camera/heartbeat', heartbeatMsg);
+          const ack = await this.http('/ios-camera/heartbeat', heartbeatMsg);
+          this.acceptHeartbeatAck(ack);
         } catch(_) {
           try {
             await this.http('/api/strict_session/ios/media_heartbeat', heartbeatMsg);
@@ -553,6 +1222,7 @@ JS = r'''
     }
 
     transition(state, help) {
+      if(this.state !== state) this.trace('state_change', {state});
       this.state = state;
       this.render(help);
       if(!state.startsWith('IOS_CAMERA_') && !['IOS_WEBRTC_NEGOTIATING', 'IOS_VIDEO_CONNECTING', 'IOS_RECONNECTING', 'IOS_CONNECTION_FAILED'].includes(state)) return;
@@ -652,7 +1322,8 @@ JS = r'''
       try { if(visible) localStorage.setItem(leaseKey, JSON.stringify({ preparation_id: preparationID, expires_at: Date.now() + 15000 })); else localStorage.removeItem(leaseKey); } catch(_) {}
       this.timerBusy = true;
       const nowMs = Date.now();
-      const seq = ++(this.timerSeq || (this.timerSeq = 0));
+      this.timerSeq = (this.timerSeq || 0) + 1;
+      const seq = this.timerSeq;
 
       // 1. Primary Control Plane: Send IOS_TIMER_HEARTBEAT over persistent WebSocket
       const timerMsg = {
@@ -722,19 +1393,19 @@ JS = r'''
         if (stateLabel === 'TIMER CONNECTED') {
           sBadge.textContent = '● Synchronized with Windows (TIMER CONNECTED)';
           sBadge.dataset.state = 'active';
-          sBadge.style.color = '#4be78b';
+          if (sBadge.style) sBadge.style.color = '#4be78b';
         } else if (stateLabel === 'TIMER TEMPORARILY RECONNECTING') {
           sBadge.textContent = '● TIMER TEMPORARILY RECONNECTING';
           sBadge.dataset.state = 'warning';
-          sBadge.style.color = '#f59e0b';
+          if (sBadge.style) sBadge.style.color = '#f59e0b';
         } else if (stateLabel === 'TIMER SYNCHRONIZING') {
           sBadge.textContent = '● TIMER SYNCHRONIZING…';
           sBadge.dataset.state = 'warning';
-          sBadge.style.color = '#a78bfa';
+          if (sBadge.style) sBadge.style.color = '#a78bfa';
         } else if (stateLabel === 'TIMER CONNECTION LOST') {
-          sBadge.textContent = '✕ TIMER CONNECTION LOST – Reconnecting';
-          sBadge.dataset.state = 'error';
-          sBadge.style.color = '#ef4444';
+          sBadge.textContent = '● TIMER CONNECTION LOST – Reconnecting';
+          sBadge.dataset.state = 'warning';
+          if (sBadge.style) sBadge.style.color = '#ef4444';
         }
       }
       if (cTimer) {
@@ -800,7 +1471,8 @@ JS = r'''
 
     async start() {
       if(this.starting || this.stream || this.closed) return;
-      this.starting = true; this.wanted = true; const generation = ++this.generation;
+      this.reconnectAttempt = 0; // A fresh explicit Start/Retry receives a new budget.
+      this.starting = true; this.wanted = true; this.generation = (this.generation || 0) + 1; const generation = this.generation;
       this.diagnostics.camera_error = 'none';
       try {
         if(location.protocol !== 'https:' || window.isSecureContext !== true) throw Object.assign(Error(ERRORS.SecurityError), { name: 'SecurityError' });
@@ -898,23 +1570,30 @@ JS = r'''
 
     send(message) {
       if(this.socket?.readyState === 1) {
-        try { this.socket.send(JSON.stringify(message)); } catch(_) {}
+        try { this.socket.send(JSON.stringify(message)); return true; } catch(_) {}
       }
+      return false;
     }
 
     connect() {
-      if(!this.wanted || !this.stream || document.hidden || this.closed) return;
-      this.disconnectTransport();
+      if((!this.wanted && !this.screenSharingWanted) || document.hidden || this.closed) return;
+      if(this.socket?.readyState === 0) return;
       this.clearWatchdogs();
-      this.confirmedFrames = false;
-      this.pendingCandidates = [];
-      this.negotiation.reset();
+      if (!this.peer) {
+        this.confirmedFrames = false;
+        this.pendingCandidates = [];
+        this.negotiation.reset();
+      }
       this.diagnostics.connection_id = this.negotiation.connectionId;
 
       // Reuse existing open control plane WebSocket socket if active
       if(this.socket && this.socket.readyState === WebSocket.OPEN) {
-        if(this.diagnostics.signaling === 'authenticated') {
-          this.offer();
+        if(this.socket._strictAuthenticated) {
+          this.diagnostics.signaling = 'authenticated';
+          const socket = this.socket;
+          this.negotiateCamera(socket, this.iceServers).catch(error => {
+            if(this.socket === socket) this.reconnect('Video negotiation failed: ' + error.message);
+          });
         } else {
           this.send({
             type: 'authenticate',
@@ -953,26 +1632,192 @@ JS = r'''
 
       socket.onmessage = event => {
         this.message(event, socket).catch(error => {
+          if(this.socket !== socket) return;
           this.diagnostics.camera_error = error.name || 'SignalingError';
+          this.trace('signaling_handler_failed', {error_name:error.name});
           this.reconnect('Video negotiation failed: ' + error.message);
         });
       };
 
       socket.onerror = () => {
         if(this.socket === socket) {
+          this.trace('signaling_error');
           this.reportStage('3_signaling_ws_connection', false, 'WebSocket error encountered');
           this.diagnostics.signaling = 'failed';
           this.render('Secure signaling failed. Check network or Cloudflare tunnel status.');
         }
       };
 
-      socket.onclose = () => {
+      socket.onclose = event => {
         if(this.socket === socket) {
+          socket._strictAuthenticated = false;
+          this.diagnostics.websocket_close_code = event?.code || 1006;
+          this.diagnostics.websocket_close_clean = event?.wasClean === true;
+          this.trace('signaling_closed', {close_code:event?.code || 1006, clean:event?.wasClean === true});
           this.socket = null;
           this.diagnostics.signaling = 'disconnected';
-          this.reconnect('Signaling connection dropped. Reconnecting.');
+          this.reconnect('Control channel dropped; media retained. Reconnecting.', false);
         }
       };
+    }
+
+    async negotiateCamera(socket, iceServers) {
+      if(this.peer || this.negotiation.makingOffer || this.socket !== socket || !this.stream) return;
+      // Stage 4: Peer Connection Creation
+      this.reportStage('4_webrtc_peer_connection_create', true);
+      const peer = new RTCPeerConnection({
+        iceServers: iceServers || this.iceServers || [],
+        bundlePolicy: 'max-bundle'
+      });
+      this.peer = peer;
+      this.diagnostics.peer_connection = peer.connectionState;
+      try {
+        this.eventChannel = peer.createDataChannel('strict_proctor_events');
+        this.eventChannel.onopen = () => console.log('Proctor events DataChannel open');
+      } catch (e) {
+        console.debug('DataChannel notice:', e);
+      }
+
+      // Stage 6: Video Track Sender Creation
+      const localCandidates = [];
+      let offerSent = false;
+      const vTracks = this.stream?.getVideoTracks() || [];
+      for(const track of vTracks) {
+        peer.addTrack(track, this.stream);
+      }
+      this.reportStage('6_video_sender_transceiver_create', true);
+
+      // Screen share uses an independent peer connection (IOS_FULL_SCREEN_SHARE)
+      if(this.screenTrack && this.screenStream) {
+        this.connectScreenShare().catch(() => {});
+      }
+
+      // ICE candidate trickle with standard field support
+      peer.onicecandidate = ev => {
+        if(this.peer !== peer || !ev.candidate) {
+          if(!ev.candidate) {
+            this.diagnostics.ice_gathering = 'complete';
+            this.render();
+          }
+          return;
+        }
+        const candObj = ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate;
+        if(offerSent) {
+          this.send({
+            type: 'candidate',
+            candidate: candObj,
+            connection_id: this.negotiation.connectionId,
+            tx_id: this.negotiation.nextTxId()
+          });
+          this.reportStage('14_ice_candidate_delivery', true);
+        } else {
+          localCandidates.push(candObj);
+        }
+      };
+
+      peer.onicegatheringstatechange = () => {
+        if(this.peer !== peer) return;
+        this.diagnostics.ice_gathering = peer.iceGatheringState;
+        if(peer.iceGatheringState === 'complete') {
+          this.reportStage('13_local_ice_candidate_gathering', true);
+        }
+        this.render();
+      };
+
+      peer.oniceconnectionstatechange = () => {
+        if(this.peer !== peer) return;
+        this.diagnostics.ice_connection = peer.iceConnectionState;
+        if(peer.iceConnectionState === 'connected' || peer.iceConnectionState === 'completed') {
+          clearTimeout(this.iceTimeout);
+          this.reportStage('16_ice_connectivity_checks', true);
+        } else if(peer.iceConnectionState === 'failed') {
+          this.reportStage('16_ice_connectivity_checks', false, 'ICE connection failed');
+          this.restartSourceIce(peer).catch(() => this.reconnect('Camera ICE recovery failed'));
+        }
+        this.render();
+      };
+
+      peer.onconnectionstatechange = () => {
+        if(this.peer !== peer) return;
+        this.diagnostics.peer_connection = peer.connectionState;
+        if(peer.connectionState === 'failed' || peer.connectionState === 'disconnected') {
+          clearTimeout(this.mediaRecoveryTimer);
+          this.mediaRecoveryTimer = setTimeout(() => {
+            if(this.peer === peer && ['failed','disconnected'].includes(peer.connectionState))
+              this.restartSourceIce(peer).catch(() => this.reconnect('Camera ICE recovery failed'));
+          }, peer.connectionState === 'failed' ? 1000 : 5000);
+        } else if(peer.connectionState === 'connected') {
+          this.transition('IOS_VIDEO_CONNECTING', 'Encrypted media stream established. Awaiting frame reception confirmation from Windows.');
+          // Start First Frame Confirmation Timeout (10 seconds)
+          clearTimeout(this.frameConfirmationTimeout);
+          this.frameConfirmationTimeout = setTimeout(() => {
+            if(!this.confirmedFrames) {
+              this.reportStage('22_windows_frame_queue_insertion', false, 'Windows did not confirm frame reception within 10s');
+              this.reconnect('Media stream connected but no frames acknowledged by Windows. Retrying connection.');
+            }
+          }, 10000);
+        } else {
+          this.render();
+        }
+      };
+
+      // Stage 7: Generate SDP Offer
+      this.negotiation.setState(NEG_STATES.CREATING_OFFER);
+      this.negotiation.makingOffer = true;
+      const txId = this.negotiation.nextTxId();
+      this.offerTxId = txId;
+      const offer = await peer.createOffer();
+      if(this.peer !== peer) return;
+
+      if(/(?:^|\r?\n)m=audio\s/.test(offer.sdp || '')) {
+        throw Error('Unexpected audio negotiation rejected.');
+      }
+
+      await peer.setLocalDescription(offer);
+      if(this.peer !== peer) return;
+
+      this.reportStage('7_sdp_offer_generation', true);
+      this.negotiation.setState(NEG_STATES.OFFER_SENT);
+
+      // Send Offer to Windows with explicit connection_id and tx_id
+      const delivered = this.send({
+        type: 'offer',
+        sdp: peer.localDescription.sdp,
+        connection_id: this.negotiation.connectionId,
+        tx_id: txId
+      });
+      if(!delivered) throw Object.assign(Error('Signaling closed before SDP offer delivery'), {name:'NetworkError'});
+      this.trace('offer_sent');
+      this.negotiation.makingOffer = false;
+      offerSent = true;
+
+      // Bounded answer budget includes Windows ICE gathering and tunnel latency.
+      this.offerAnswerTimeout = setTimeout(() => {
+        if(this.negotiation.state === NEG_STATES.OFFER_SENT) {
+          this.reportStage('10_sdp_answer_generation', false, 'Timed out waiting for Windows SDP answer');
+          this.reconnect('Windows SDP answer timed out (30s). Retrying.');
+        }
+      }, 30000);
+
+      // ICE checks must not time out before the answer can arrive.
+      this.iceTimeout = setTimeout(() => {
+        if(this.peer?.iceConnectionState !== 'connected' && this.peer?.iceConnectionState !== 'completed') {
+          this.reportStage('16_ice_connectivity_checks', false, 'ICE connectivity timed out (15s)');
+          this.reconnect('ICE connection timed out after 45s. Retrying.');
+        }
+      }, 45000);
+
+      // Flush early gathered local candidates
+      for(const cand of localCandidates) {
+        this.send({
+          type: 'candidate',
+          candidate: cand,
+          connection_id: this.negotiation.connectionId,
+          tx_id: this.negotiation.nextTxId()
+        });
+        this.reportStage('14_ice_candidate_delivery', true);
+      }
+      this.transition('IOS_VIDEO_CONNECTING');
     }
 
     async message(event, socket) {
@@ -980,161 +1825,51 @@ JS = r'''
       if(typeof event.data !== 'string' || event.data.length > 131072) throw Error('Invalid signaling message length');
       const message = JSON.parse(event.data);
 
-      if(message.type === 'authenticated') {
+      const screenMessage = ['IOS_SCREEN_SHARE', 'IOS_FULL_SCREEN_SHARE'].includes(message.source_id);
+      if(screenMessage && message.connection_id && message.connection_id !== this.screenConnectionId) return;
+      if(!screenMessage && ['answer','candidate'].includes(message.type) && message.connection_id && message.connection_id !== this.negotiation.connectionId) {
+        this.trace('stale_signal_ignored');
+        return;
+      }
+      if(message.type === 'IOS_TIMER_HEARTBEAT_ACK') {
+        if(message.success === true && Number.isFinite(message.authoritative_timer_state?.remaining_seconds)) {
+          this.lastTimerHeartbeatAck = Date.now();
+          this.timerConnected = true;
+          this.timerSnapshot = message.authoritative_timer_state;
+          this.timerSnapshotAt = globalThis.performance?.now?.() ?? Date.now();
+          this.drawTimer();
+          this.updateTimerStatusUI('TIMER CONNECTED');
+        }
+        return;
+      } else if(message.type === 'IOS_MEDIA_HEARTBEAT_ACK') {
+        this.acceptHeartbeatAck(message);
+        return;
+      } else if(message.type === 'authenticated') {
         clearTimeout(this.signalingTimeout);
         this.diagnostics.signaling = 'authenticated';
+
+        this.iceServers = message.ice_servers || this.iceServers || [];
+        socket._strictAuthenticated = true;
+        this.trace('signaling_authenticated');
+        this.deviceID = message.device_id || this.deviceID;
         this.reconnectAttempt = 0;
-
-        // Stage 4: Peer Connection Creation
-        this.reportStage('4_webrtc_peer_connection_create', true);
-        const peer = new RTCPeerConnection({
-          iceServers: message.ice_servers || this.iceServers || [],
-          bundlePolicy: 'max-bundle'
-        });
-        this.peer = peer;
-        this.diagnostics.peer_connection = peer.connectionState;
-
-        // Stage 6: Video Track Sender Creation
-        const localCandidates = [];
-        let offerSent = false;
-        const vTracks = this.stream?.getVideoTracks() || [];
-        for(const track of vTracks) {
-          peer.addTrack(track, this.stream);
-        }
-        this.reportStage('6_video_sender_transceiver_create', true);
-
-        // Screen share uses an independent peer connection (IOS_FULL_SCREEN_SHARE)
-        if(this.screenTrack && this.screenStream) {
-          this.connectScreenShare().catch(() => {});
-        }
-
-        // ICE candidate trickle with standard field support
-        peer.onicecandidate = ev => {
-          if(this.peer !== peer || !ev.candidate) {
-            if(!ev.candidate) {
-              this.diagnostics.ice_gathering = 'complete';
-              this.render();
-            }
-            return;
-          }
-          const candObj = ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate;
-          if(offerSent) {
-            this.send({
-              type: 'candidate',
-              candidate: candObj,
-              connection_id: this.negotiation.connectionId,
-              tx_id: this.negotiation.nextTxId()
-            });
-            this.reportStage('14_ice_candidate_delivery', true);
-          } else {
-            localCandidates.push(candObj);
-          }
-        };
-
-        peer.onicegatheringstatechange = () => {
-          if(this.peer !== peer) return;
-          this.diagnostics.ice_gathering = peer.iceGatheringState;
-          if(peer.iceGatheringState === 'complete') {
-            this.reportStage('13_local_ice_candidate_gathering', true);
-          }
-          this.render();
-        };
-
-        peer.oniceconnectionstatechange = () => {
-          if(this.peer !== peer) return;
-          this.diagnostics.ice_connection = peer.iceConnectionState;
-          if(peer.iceConnectionState === 'connected' || peer.iceConnectionState === 'completed') {
-            clearTimeout(this.iceTimeout);
-            this.reportStage('16_ice_connectivity_checks', true);
-          } else if(peer.iceConnectionState === 'failed') {
-            this.reportStage('16_ice_connectivity_checks', false, 'ICE connection failed');
-            this.reconnect('ICE connectivity checks failed. Retrying.');
-          }
-          this.render();
-        };
-
-        peer.onconnectionstatechange = () => {
-          if(this.peer !== peer) return;
-          this.diagnostics.peer_connection = peer.connectionState;
-          if(peer.connectionState === 'failed' || peer.connectionState === 'disconnected') {
-            this.reconnect('WebRTC connection dropped (' + peer.connectionState + '). Reconnecting.');
-          } else if(peer.connectionState === 'connected') {
-            this.transition('IOS_VIDEO_CONNECTING', 'Encrypted media stream established. Awaiting frame reception confirmation from Windows.');
-            // Start First Frame Confirmation Timeout (10 seconds)
-            clearTimeout(this.frameConfirmationTimeout);
-            this.frameConfirmationTimeout = setTimeout(() => {
-              if(!this.confirmedFrames) {
-                this.reportStage('22_windows_frame_queue_insertion', false, 'Windows did not confirm frame reception within 10s');
-                this.reconnect('Media stream connected but no frames acknowledged by Windows. Retrying connection.');
-              }
-            }, 10000);
-          } else {
-            this.render();
-          }
-        };
-
-        // Stage 7: Generate SDP Offer
-        this.negotiation.setState(NEG_STATES.CREATING_OFFER);
-        this.negotiation.makingOffer = true;
-        const txId = this.negotiation.nextTxId();
-        const offer = await peer.createOffer();
-        if(this.peer !== peer) return;
-
-        if(/(?:^|\r?\n)m=audio\s/.test(offer.sdp || '')) {
-          throw Error('Unexpected audio negotiation rejected.');
-        }
-
-        await peer.setLocalDescription(offer);
-        if(this.peer !== peer) return;
-
-        this.reportStage('7_sdp_offer_generation', true);
-        this.negotiation.setState(NEG_STATES.OFFER_SENT);
-
-        // Send Offer to Windows with explicit connection_id and tx_id
-        this.send({
-          type: 'offer',
-          sdp: peer.localDescription.sdp,
-          connection_id: this.negotiation.connectionId,
-          tx_id: txId
-        });
-        offerSent = true;
-
-        // 2. Offer/Answer Timeout (10s)
-        this.offerAnswerTimeout = setTimeout(() => {
-          if(this.negotiation.state === NEG_STATES.OFFER_SENT) {
-            this.reportStage('10_sdp_answer_generation', false, 'Timed out waiting for Windows SDP answer');
-            this.reconnect('SDP offer/answer negotiation timed out (10s). Retrying.');
-          }
-        }, 10000);
-
-        // 3. ICE Connection Timeout (15s)
-        this.iceTimeout = setTimeout(() => {
-          if(this.peer?.iceConnectionState !== 'connected' && this.peer?.iceConnectionState !== 'completed') {
-            this.reportStage('16_ice_connectivity_checks', false, 'ICE connectivity timed out (15s)');
-            this.reconnect('ICE connection timed out after 15s. Retrying.');
-          }
-        }, 15000);
-
-        // Flush early gathered local candidates
-        for(const cand of localCandidates) {
-          this.send({
-            type: 'candidate',
-            candidate: cand,
-            connection_id: this.negotiation.connectionId,
-            tx_id: this.negotiation.nextTxId()
-          });
-          this.reportStage('14_ice_candidate_delivery', true);
-        }
-        this.transition('IOS_VIDEO_CONNECTING');
+        if (this.wanted && this.stream && !this.peer) await this.negotiateCamera(socket, this.iceServers);
+        if (this.screenSharingWanted && this.screenStream && !this.screenPeer) await this.connectScreenShare();
 
       } else if(message.type === 'answer' && (message.source_id === 'IOS_SCREEN_SHARE' || message.source_id === 'IOS_FULL_SCREEN_SHARE') && this.screenPeer) {
         if(typeof message.sdp !== 'string' || /(?:^|\r?\n)m=audio\s/.test(message.sdp)) {
           throw Error('Invalid video-only screen share answer received from Windows.');
         }
         await this.screenPeer.setRemoteDescription({ type: 'answer', sdp: message.sdp });
+        for (const candidate of (this.screenPendingCandidates || []).splice(0)) {
+          await this.screenPeer.addIceCandidate(candidate);
+        }
         const sState = node('screenState');
         if (sState) sState.textContent = '● iPad Full-Screen Share streaming to Windows (Verifying 3s stability)';
-      } else if(message.type === 'answer' && this.peer) {
+      } else if(message.type === 'answer' && !screenMessage && this.peer) {
+        if(message.tx_id && this.offerTxId && message.tx_id !== this.offerTxId) return;
+        if(this.peer.remoteDescription?.type === 'answer') return;
+        this.trace('answer_received');
         clearTimeout(this.offerAnswerTimeout);
         if(typeof message.sdp !== 'string' || /(?:^|\r?\n)m=audio\s/.test(message.sdp)) {
           throw Error('Invalid video-only answer received from Windows.');
@@ -1156,6 +1891,9 @@ JS = r'''
         if (sState) sState.textContent = 'SCREEN SHARE NEGOTIATING (60s grace) — Tap Share iPad Screen below to begin.';
         const startBtn = node('startScreenShare');
         if (startBtn) { startBtn.disabled = false; startBtn.focus?.(); }
+      } else if(message.type === 'candidate' && screenMessage) {
+        if(this.screenPeer?.remoteDescription) await this.screenPeer.addIceCandidate(message.candidate);
+        else (this.screenPendingCandidates ||= []).push(message.candidate);
       } else if(message.type === 'candidate' && this.peer) {
         if(this.peer.remoteDescription) {
           try {
@@ -1179,23 +1917,6 @@ JS = r'''
         let fps = 0;
         let lastTs = null;
 
-        if (message.type === 'IOS_TIMER_HEARTBEAT_ACK') {
-          this.lastTimerHeartbeatAck = Date.now();
-          if (message.authoritative_timer_state) {
-            this.timerConnected = true;
-            this.timerSnapshot = message.authoritative_timer_state;
-            this.timerSnapshotAt = globalThis.performance?.now?.() ?? Date.now();
-            this.drawTimer();
-            this.updateTimerStatusUI('TIMER CONNECTED');
-          }
-          return;
-        }
-
-        if (message.type === 'IOS_MEDIA_HEARTBEAT_ACK') {
-          this.lastMediaHeartbeatAck = Date.now() / 1000;
-          return;
-        }
-
         if(message.type === 'IOS_CAMERA_FRAME_READY') {
           procSeq = Number(message.processed_frame_sequence || 0);
           const decSeq = Number(message.decoded_frame_sequence || 0);
@@ -1214,6 +1935,8 @@ JS = r'''
         }
 
         if(confirmed) {
+          const firstConfirmation = !this.confirmedFrames;
+          this.reconnectAttempt = 0;
           clearTimeout(this.frameConfirmationTimeout);
           this.confirmedFrames = true;
           this.lastFrameAt = lastTs;
@@ -1221,7 +1944,10 @@ JS = r'''
           this.diagnostics.processed_frames = procSeq;
           this.diagnostics.confirmed_fps = fps.toFixed(1);
           this.diagnostics.last_frame_at = lastTs;
-          this.reportStage('23_windows_camera_inference_processing', true);
+          if(firstConfirmation) {
+            this.trace('first_frame_confirmed');
+            this.reportStage('23_windows_camera_inference_processing', true);
+          }
           this.transition('IOS_CAMERA_STREAMING', '● Video streaming confirmed — Windows is processing camera frames.');
         } else if(message.state && message.state !== 'IOS_CAMERA_STREAMING' && LABELS[message.state]) {
           this.confirmedFrames = false;
@@ -1232,7 +1958,11 @@ JS = r'''
       } else if(message.type === 'stop') {
         this.end('Strict Session ended or camera access was revoked.');
       } else if(message.type === 'reconnect') {
-        this.reconnect(message.reason || 'Re-establishing WebRTC camera stream.');
+        const peer = screenMessage ? this.screenPeer : this.peer;
+        if (peer) this.restartSourceIce(peer, screenMessage).catch(() => {
+          if (!screenMessage) this.reconnect('Camera ICE recovery failed');
+        });
+        else this.connect();
       } else if(message.type === 'error') {
         if(message.code === 'Unauthorized' || message.code === 'SessionEnded') {
           this.end('Camera authorization is no longer valid.');
@@ -1242,32 +1972,39 @@ JS = r'''
       }
     }
 
-    reconnect(help) {
-      if(!this.wanted || !this.stream || document.hidden || this.closed) return;
-      this.clearWatchdogs();
-      this.confirmedFrames = false;
-      this.diagnostics.received_frames = 'unverified';
+    acceptHeartbeatAck(message) {
+      const seq = Number(message?.heartbeat_seq);
+      const sent = this.heartbeatSent.get(seq);
+      if (!Number.isFinite(seq) || seq <= this.lastAckSequence || sent === undefined) return;
+      this.lastAckSequence = seq;
+      this.lastMediaHeartbeatAck = Date.now() / 1000;
+      this.heartbeatRttMs = Date.now() - sent;
+      this.heartbeatSent.delete(seq);
+    }
 
-      // Anti-looping Reconnect Policy: Capped Exponential Backoff, Max 5 Retries
-      if(this.reconnectAttempt >= this.maxReconnectAttempts) {
-        this.negotiation.setState(NEG_STATES.FAILED);
-        this.transition('IOS_CONNECTION_FAILED', 'Connection could not be established after 5 attempts. Verify network connectivity, then tap Start Camera to retry.');
-        node('startCamera').disabled = false;
-        node('startCamera').textContent = 'Retry Camera Connection';
-        return;
+    reconnect(help, resetCamera = true) {
+      if ((!this.wanted && !this.screenSharingWanted) || document.hidden || this.closed || this.reconnectTimer) return;
+      if (resetCamera) {
+        this.disconnectTransport();
+        this.confirmedFrames = false;
       }
-
       const attempt = ++this.reconnectAttempt;
-      const delayMs = Math.min(15000, 1000 * Math.pow(2, Math.min(4, attempt - 1)));
-      const attemptHelp = `${help} (Attempt ${attempt}/${this.maxReconnectAttempts} in ${Math.round(delayMs / 1000)}s)`;
+      const delayMs = Math.min(30000, 1000 * Math.pow(2, Math.min(5, attempt - 1))) * (0.8 + Math.random() * 0.4);
+      this.transition('IOS_RECONNECTING', help);
+      this.reconnectTimer = setTimeout(() => { this.reconnectTimer = null; this.connect(); }, delayMs);
+    }
 
-      this.transition('IOS_RECONNECTING', attemptHelp);
-
-      if(this.reconnectTimer) return;
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectTimer = null;
-        this.connect();
-      }, delayMs);
+    async restartSourceIce(peer, screen = false) {
+      if (!peer || (screen ? this.screenPeer : this.peer) !== peer || peer.signalingState !== 'stable') return;
+      if (!this.socket?._strictAuthenticated) { this.reconnect('Restoring signaling for ICE recovery', false); return; }
+      const offer = await peer.createOffer({iceRestart:true});
+      if ((screen ? this.screenPeer : this.peer) !== peer) return;
+      await peer.setLocalDescription(offer);
+      const tx = this.negotiation.nextTxId();
+      if (!screen) this.offerTxId = tx;
+      this.send({type:'offer',sdp:peer.localDescription.sdp,renegotiate:true,
+        connection_id:screen ? this.screenConnectionId : this.negotiation.connectionId,
+        tx_id:tx,source_id:screen?'IOS_FULL_SCREEN_SHARE':'IOS_FRONT_CAMERA'});
     }
 
     disconnectTransport() {
@@ -1306,7 +2043,7 @@ JS = r'''
       node('cameraPreview').srcObject = null;
       this.diagnostics.video_track = 'paused';
       this.diagnostics.peer_connection = 'paused';
-      this.diagnostics.signaling = 'disconnected';
+      this.diagnostics.signaling = this.socket?._strictAuthenticated ? 'authenticated' : 'disconnected';
       this.diagnostics.received_frames = 'unverified';
       this.render(help);
     }
@@ -1323,11 +2060,11 @@ JS = r'''
         const stopEvt = {
           type: 'IOS_CAMERA_STOPPED',
           event_id: evId,
-          session_id: this.sessionId,
-          device_id: this.deviceId || this.credential,
+          credential: this.credential,
+        session_id: this.timerSnapshot?.session_id || this.sessionID,
+          device_id: this.deviceID,
           connection_id: this.connectionId,
           source_id: 'IOS_FRONT_CAMERA',
-          event_id: 'stop_cam_' + Math.random().toString(36).substring(2, 10),
           reason: 'USER_STOPPED_CAMERA',
           timestamp: Date.now() / 1000,
           user_initiated: true,
@@ -1345,14 +2082,15 @@ JS = r'''
         }
       }
       this.wanted = false;
-      ++this.generation;
+      this.generation = (this.generation || 0) + 1;
       this.confirmedFrames = false;
       this.reconnectAttempt = 0;
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
       this.clearWatchdogs();
       this.transition(state, help);
-      this.disconnectTransport();
+      if (this.screenSharingWanted && !this.closed) this.disconnectTransport();
+      else this.disconnectAll();
       if(state === 'IOS_CAMERA_REVOKED') {
         this.credential = null;
         this.expiresAt = 0;
@@ -1386,16 +2124,16 @@ JS = r'''
 
     async connectScreenShare() {
       if (!this.screenTrack || !this.screenStream || !this.socket || this.socket.readyState !== 1) return;
-      if (this.screenPeer) {
-        try { this.screenPeer.close(); } catch (_) {}
-        this.screenPeer = null;
-      }
+      if (this.screenPeer && !["failed", "closed"].includes(this.screenPeer.connectionState)) return;
+      if (this.screenPeer) { this.screenPeer.close(); this.screenPeer = null; }
       const screenPeer = new RTCPeerConnection({
         iceServers: this.iceServers || [],
         bundlePolicy: 'max-bundle'
       });
       this.screenPeer = screenPeer;
       const screenConnId = 'scr_' + Math.random().toString(36).slice(2, 10);
+      this.screenConnectionId = screenConnId;
+      this.screenPendingCandidates = [];
       const localCands = [];
       let offerSent = false;
       this.screenSender = screenPeer.addTrack(this.screenTrack, this.screenStream);
@@ -1418,6 +2156,16 @@ JS = r'''
         }
       };
 
+      screenPeer.onconnectionstatechange = () => {
+        if(this.screenPeer !== screenPeer) return;
+        clearTimeout(this.screenRecoveryTimer);
+        if(['failed','disconnected'].includes(screenPeer.connectionState)) {
+          this.screenRecoveryTimer = setTimeout(() => {
+            if(this.screenPeer === screenPeer && ['failed','disconnected'].includes(screenPeer.connectionState))
+              this.restartSourceIce(screenPeer, true).catch(() => this.render('Screen ICE recovery pending'));
+          }, 5000);
+        }
+      };
       const txId = this.negotiation.nextTxId();
       const offer = await screenPeer.createOffer();
       if (this.screenPeer !== screenPeer) return;
@@ -1458,47 +2206,32 @@ JS = r'''
         const track = stream.getVideoTracks()[0];
         if (!track) throw Error('No screen video track returned');
         this.screenStream = stream;
+        this.screenSharingWanted = true; this.explicitStopScreen = null;
         this.screenTrack = track;
         const sPrev = node('screenPreview');
         if (sPrev) { sPrev.srcObject = stream; try { await sPrev.play(); } catch (_) {} }
+        if (sPrev && typeof sPrev.requestVideoFrameCallback === 'function') {
+          const captured = (_now, meta) => {
+            if (this.screenStream !== stream) return;
+            this.capturedFramesScreen = meta.presentedFrames;
+            this.lastCapturedTimeScreen = Date.now() / 1000;
+            sPrev.requestVideoFrameCallback(captured);
+          };
+          sPrev.requestVideoFrameCallback(captured);
+        }
         const sActive = node('screenActive'); if (sActive) sActive.hidden = false;
         const sPl = node('screenPlaceholder'); if (sPl) sPl.hidden = true;
         const startBtn = node('startScreenShare'); if (startBtn) startBtn.disabled = true;
         const stopBtn = node('stopScreenShare'); if (stopBtn) stopBtn.disabled = false;
         if (sState) sState.textContent = '● Connecting iPad Full-Screen Share to Windows...';
-        track.onended = () => this.stopScreenShare();
+        track.onended = () => this.stopScreenShare('CAPTURE_ENDED');
 
-        if (this.socket && this.socket.readyState === 1 && this.diagnostics.signaling === 'authenticated') {
-          await this.connectScreenShare();
-        } else if (this.wanted && this.stream) {
-          this.connect();
-        } else {
-          const wsUrl = 'wss://' + location.host + '/ios-camera/signaling';
-          const socket = new WebSocket(wsUrl);
-          this.socket = socket;
-          socket.onopen = () => {
-            if (this.socket === socket) {
-              this.send({ type: 'authenticate', credential: this.credential, connection_id: this.negotiation.connectionId });
-              this.send({ type: 'screen_negotiating', force_restart: false, source_id: 'IOS_FULL_SCREEN_SHARE' });
-            }
-          };
-          socket.onmessage = ev => {
-            try {
-              const msg = JSON.parse(ev.data);
-              if (msg.type === 'authenticated') {
-                this.diagnostics.signaling = 'authenticated';
-                this.iceServers = msg.ice_servers || this.iceServers || [];
-                this.connectScreenShare().catch(() => {});
-              } else {
-                this.message(ev, socket).catch(() => {});
-              }
-            } catch (_) {}
-          };
-        }
+        if (this.socket?._strictAuthenticated) await this.connectScreenShare();
+        else this.connect();
       } catch (err) {
         const sState = node('screenState');
         if (sState) sState.textContent = 'Screen share cancelled: ' + (err.message || err.name);
-        this.stopScreenShare();
+        this.stopScreenShare('CAPTURE_ERROR');
       }
     }
 
@@ -1515,14 +2248,14 @@ JS = r'''
       const stopEvt = {
         event_id: evId,
         type: 'IOS_SCREEN_SHARE_STOPPED',
-        session_id: this.sessionId,
-        device_id: this.deviceId || this.credential,
+        credential: this.credential,
+        session_id: this.timerSnapshot?.session_id || this.sessionID,
+        device_id: this.deviceID,
         connection_id: this.screenConnectionId || this.connectionId,
         source_id: 'IOS_FULL_SCREEN_SHARE',
-        event_id: 'stop_scr_' + Math.random().toString(36).substring(2, 10),
         reason: reason,
         timestamp: Date.now() / 1000,
-        user_initiated: true,
+        user_initiated: isUser,
         track_state: 'STOPPED'
       };
       this.send(stopEvt);
@@ -1544,7 +2277,7 @@ JS = r'''
         try { this.screenPeer.close(); } catch (_) {}
         this.screenPeer = null;
       }
-      this.screenSender = null;
+      this.screenSender = null; clearTimeout(this.screenRecoveryTimer);
       const sPrev = node('screenPreview'); if (sPrev) sPrev.srcObject = null;
       const sActive = node('screenActive'); if (sActive) sActive.hidden = true;
       const sPl = node('screenPlaceholder'); if (sPl) sPl.hidden = false;
@@ -1554,8 +2287,8 @@ JS = r'''
     }
 
     end(help) {
-      this.stopScreenShare();
-      this.stop('IOS_CAMERA_STOPPED', help);
+      this.stopScreenShare('SESSION_ENDED');
+      this.stop('IOS_CAMERA_REVOKED', help);
       this.closed = true;
       this.credential = null;
       clearTimeout(this.refreshTimer);
@@ -1599,15 +2332,16 @@ JS = r'''
   });
   for(const event of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(event, () => camera.timerHeartbeat());
   document.addEventListener('visibilitychange', () => {
-    if(document.hidden && camera.stream) camera.pause('Camera Paused while backgrounded. Return here and tap Resume Camera.');
+    if(document.hidden && camera.stream) camera.render('iOS may suspend browser capture in background. Session preserved; return to resume.');
     else if(!document.hidden && !camera.stream && camera.credential) camera.render('Session preserved. Tap Resume Camera to restore video.');
+    if (!document.hidden) { camera.sendMediaHeartbeat(); camera.connect(); }
     camera.timerHeartbeat();
   });
   window.addEventListener('pagehide', (event) => {
     if (event.persisted) return;
     if (document.body.classList.contains('timer-expanded')) return;
   });
-  window.addEventListener('online', () => { if(camera.wanted) camera.reconnect('Network restored. Reconnecting video.'); });
+  window.addEventListener('online', () => { camera.reconnect('Network restored. Reconnecting control.', false); });
   window.strictIOSCamera = camera;
 })();
 '''

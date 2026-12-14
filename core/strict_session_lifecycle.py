@@ -5,6 +5,7 @@ Defines authoritative states for Strict Session proctoring and watchdog lifecycl
 - PREREQUISITE_CHECK
 - SESSION_READY
 - START_PENDING
+- SESSION_STARTING
 - SESSION_ACTIVE
 - SESSION_PAUSED
 - SESSION_COMPLETING
@@ -29,6 +30,7 @@ class StrictLifecycleState(str, Enum):
     PREREQUISITE_CHECK = "PREREQUISITE_CHECK"
     SESSION_READY = "SESSION_READY"
     START_PENDING = "START_PENDING"
+    SESSION_STARTING = "SESSION_STARTING"
     SESSION_ACTIVE = "SESSION_ACTIVE"
     SESSION_PAUSED = "SESSION_PAUSED"
     SESSION_COMPLETING = "SESSION_COMPLETING"
@@ -37,6 +39,11 @@ class StrictLifecycleState(str, Enum):
     SESSION_FAILED = "SESSION_FAILED"
     SESSION_ENDING = "SESSION_ENDING"
     SESSION_RESET = "SESSION_RESET"
+
+    # Compatibility names share persisted canonical values, not separate states.
+    SESSION_STOPPING = SESSION_ENDING
+    SESSION_STOPPED = SESSION_COMPLETED
+    SESSION_ERROR = SESSION_FAILED
 
     @property
     def is_active(self) -> bool:
@@ -56,6 +63,7 @@ class StrictLifecycleState(str, Enum):
             StrictLifecycleState.PREREQUISITE_CHECK,
             StrictLifecycleState.SESSION_READY,
             StrictLifecycleState.START_PENDING,
+            StrictLifecycleState.SESSION_STARTING,
         )
 
     @property
@@ -102,6 +110,8 @@ class StrictLifecycleController:
         session_id: Optional[str] = None,
         details: Optional[Dict[str, Any]] = None,
     ) -> StrictLifecycleState:
+        if not isinstance(new_state, StrictLifecycleState):
+            raise ValueError("Lifecycle transitions require a canonical StrictLifecycleState")
         old_state = self._state
         if session_id is not None:
             self._session_id = session_id

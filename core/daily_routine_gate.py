@@ -111,8 +111,11 @@ class DailyRoutineGate:
                         and is_valid_retained_proof_file(evidence.get("file_path"), "WakeUp", evidence.get("sha256_hash")))
         duration = _number(live.get("liveness_duration_sec"), _number(live.get("duration_ms")) / 1000.0)
         ratio = _number(live.get("valid_observation_ratio"), _number(live.get("valid_sample_ratio")))
+        scan_mode = str(live.get("scan_mode") or meta.get("scan_mode") or "").upper()
+        policy_ver = int(_number(live.get("policy_version"), _number(meta.get("policy_version"))))
+        min_duration_sec = 10.0 if ("10S" in scan_mode or policy_ver >= 2) else 20.0
         liveness = (str(live.get("liveness_status", live.get("session_state", ""))).upper() == "PASSED"
-                    and duration >= 20.0 and ratio >= 0.70 and live.get("eyes_detected") is True)
+                    and duration >= min_duration_sec and ratio >= 0.70 and live.get("eyes_detected") is True)
         playback = _json(session.get("playback_session_json"))
         route_ok = bool(session.get("active_audio_output_verified") and is_bluetooth_route(playback.get("audio_route")))
         required_device = str(getattr(settings, "required_bluetooth_device", "") or "").strip()
@@ -171,8 +174,9 @@ class DailyRoutineGate:
         version = int(schedule.get("schedule_version") or 1)
         completed_time = _time(checks["completed_at"])
         local_completion = completed_time.astimezone(zone) if completed_time else None
-        from core.window_state import WAKEUP_WINDOW_END
-        wake_window_passed = bool(local_completion and local_completion.date().isoformat() == date and "07:00" <= local_completion.strftime("%H:%M") < WAKEUP_WINDOW_END)
+        from core.window_state import resolve_wakeup_window_end
+        wakeup_window_end = resolve_wakeup_window_end(self.db, date, account_id)
+        wake_window_passed = bool(local_completion and local_completion.date().isoformat() == date and "07:00" <= local_completion.strftime("%H:%M") < wakeup_window_end)
         passed = checks["hardware_passed"] and checks["proof_approved"] and wake_window_passed
         if checks["hardware_passed"] and completed_time and not wake_window_passed:
             checks["missing"].append("wake_up_window_or_admin_recovery")
@@ -210,7 +214,7 @@ class DailyRoutineGate:
                       "activated_at": activated, "schedule_version": version, "event_id": event_id,
                       "timezone": zone_name, "wake_up_time": wake_up_time,
                       "missing": checks["missing"], "checks": checks["checks"],
-                      "recovery_required": not active and now.astimezone(zone).strftime("%H:%M") >= WAKEUP_WINDOW_END,
+                      "recovery_required": not active and now.astimezone(zone).strftime("%H:%M") >= wakeup_window_end,
                       "recovery_message": "Complete the missing wake-up checks and required proof review. After the wake-up deadline, request an administrator-authorized recovery." if not active else ""}
             inserted = False
             if active:
@@ -293,11 +297,12 @@ class DailyRoutineGate:
         playback = _json(payload.get("playback_session"))
         live = _json(payload.get("liveness_metadata"))
         from core.wakeup_attempt_validation import android_attempt_error
-        if android_attempt_error(payload):
+        if android_attempt_error(payload, db=self.db, account_id=account_id, conn=conn):
             return None
         completion = _time(payload.get("completed_at"))
-        from core.window_state import WAKEUP_WINDOW_END
-        if not completion or completion.astimezone(IST).date().isoformat() != date or not "07:00" <= completion.astimezone(IST).strftime("%H:%M") < WAKEUP_WINDOW_END:
+        from core.window_state import resolve_wakeup_window_end
+        wakeup_window_end = resolve_wakeup_window_end(self.db, date, account_id, conn=conn, default_attends_college=payload.get("attends_college"))
+        if not completion or completion.astimezone(IST).date().isoformat() != date or not "07:00" <= completion.astimezone(IST).strftime("%H:%M") < wakeup_window_end:
             return None
         evidence_id = str(payload.get("evidence_id") or "").strip()
         if not evidence_id or not camera:
@@ -332,10 +337,14 @@ class DailyRoutineGate:
                 (evidence_id, date, record_type, related_record_id, file_path, timestamp, device_id,
                  file_size_bytes, sha256_hash, metadata_json) VALUES (?, ?, 'WakeUp', ?, ?, ?, ?, ?, ?, ?)""",
                 (evidence_id, date, f"wakeup_{date}_0", path, received_at, device_id, len(raw), digest, json.dumps({"liveness_metadata": live})))
+            gemma_status = str(live.get("gemma_analysis_status") or payload.get("gemma_analysis_status") or "").upper()
+            id_verified = bool(live.get("identity_verified") or payload.get("identity_verified"))
+            initial_review_status = "APPROVED" if (id_verified and gemma_status in ("COMPLETED", "APPROVED", "PASSED")) else "PENDING"
             conn.execute("""INSERT OR IGNORE INTO proof_reviews
                 (review_id, evidence_id, user_id, task_code, date, status, submitted_at, signals_json)
-                VALUES (?, ?, ?, 'WAKE_UP', ?, 'PENDING', ?, ?)""",
-                ("wake_sync_" + hashlib.sha256(evidence_id.encode()).hexdigest()[:24], evidence_id, account_id, date, received_at,
+                VALUES (?, ?, ?, 'WAKE_UP', ?, ?, ?, ?)""",
+                ("wake_sync_" + hashlib.sha256(evidence_id.encode()).hexdigest()[:24], evidence_id, account_id, date,
+                 initial_review_status, received_at,
                  json.dumps({"source": "REGISTERED_ANDROID_HARDWARE", "liveness": live})))
         else:
             # Keep the retained evidence metadata authoritative. A later event

@@ -128,8 +128,10 @@ class ClientParityService:
                 if not result.get('success'):
                     raise ValueError(result.get('error') or 'Routine validation failed.')
                 conn.execute('INSERT INTO client_routine_requests VALUES(?,?,?)',(account,request,digest))
-                conn.execute('INSERT INTO system_config(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING',
-                    (f'daily_entry_confirmed:{account}:{day}',json.dumps({'request_id':request,'at':now_ist().isoformat()})))
+                from core.database import write_system_config, read_system_config
+                cfg_key = f'daily_entry_confirmed:{account}:{day}'
+                if read_system_config(conn, cfg_key) is None:
+                    write_system_config(conn, cfg_key, json.dumps({'request_id': request, 'at': now_ist().isoformat()}))
         return self.state(account, day)
 
 

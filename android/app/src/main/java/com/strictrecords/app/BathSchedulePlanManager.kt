@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import org.json.JSONArray
@@ -185,11 +187,35 @@ object BathScheduleMorningPopupRules {
             return ValidationResult(isValid = false, errorMessage = "College decision must be YES or NO.")
         }
         val isCollege = cleanCollege == "YES"
+        if (!isCollege && (sessionCount ?: 1) > 1) {
+            return ValidationResult(isValid = false, errorMessage = "Bath 2 unavailable — No confirmed college schedule for today.")
+        }
         val requiredCount = sessionCount?.coerceIn(1, 2) ?: (if (isCollege) 2 else 1)
 
         if (selectedTimes == null || selectedTimes.size < requiredCount) {
             val label = if (requiredCount == 2) "all 2 bath sessions" else "today's bath time"
             return ValidationResult(isValid = false, errorMessage = "Please select planned time for $label.")
+        }
+
+        if (requiredCount == 2 && selectedTimes.size >= 2) {
+            val p0 = selectedTimes[0].split(":").mapNotNull { it.toIntOrNull() }
+            val p1 = selectedTimes[1].split(":").mapNotNull { it.toIntOrNull() }
+            if (p0.size == 2 && p1.size == 2) {
+                val start1 = p0[0] * 60 + p0[1]
+                val start2 = p1[0] * 60 + p1[1]
+                if (start1 >= start2) {
+                    return ValidationResult(
+                        isValid = false,
+                        errorMessage = "Bath 1 must precede Bath 2 (BATH1_START < BATH2_START)."
+                    )
+                }
+                if (start2 - start1 < 60) {
+                    return ValidationResult(
+                        isValid = false,
+                        errorMessage = "Bath Session 1 and Bath Session 2 intervals must not overlap (BATH1_END <= BATH2_START). Bath sessions must be separated by at least 60 minutes to prevent collision."
+                    )
+                }
+            }
         }
 
         for (i in 0 until requiredCount) {
@@ -199,11 +225,10 @@ object BathScheduleMorningPopupRules {
                 return ValidationResult(isValid = false, errorMessage = "Please choose a planned time for $label.")
             }
             val (minStart, maxEnd) = if (isCollege) {
-                if (i == 0) BathWindowRules.DEFAULT_COLLEGE_BATH1_WINDOW_START to BathWindowRules.DEFAULT_COLLEGE_BATH1_WINDOW_END
+                if (i == 0) (windowStartOverride ?: BathWindowRules.DEFAULT_COLLEGE_BATH1_WINDOW_START) to (windowEndOverride ?: BathWindowRules.DEFAULT_COLLEGE_BATH1_WINDOW_END)
                 else BathWindowRules.DEFAULT_COLLEGE_BATH2_WINDOW_START to BathWindowRules.DEFAULT_COLLEGE_BATH2_WINDOW_END
             } else {
-                if (i == 0) (windowStartOverride ?: BathWindowRules.DEFAULT_NON_COLLEGE_WINDOW_START) to (windowEndOverride ?: BathWindowRules.DEFAULT_NON_COLLEGE_WINDOW_END)
-                else "16:00" to "21:00"
+                (windowStartOverride ?: BathWindowRules.DEFAULT_NON_COLLEGE_WINDOW_START) to (windowEndOverride ?: BathWindowRules.DEFAULT_NON_COLLEGE_WINDOW_END)
             }
             if (!BathWindowRules.isValidPlannedBathTime(t, minStart, maxEnd)) {
                 val label = if (requiredCount == 2) "Bath #${i + 1}" else "Bath"
@@ -213,6 +238,7 @@ object BathScheduleMorningPopupRules {
                 )
             }
         }
+
         return ValidationResult(isValid = true)
     }
 

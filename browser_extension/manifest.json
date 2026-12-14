@@ -212,6 +212,7 @@
         "file:///*"
       ],
       "js": [
+        "video_restriction_overlay.js",
         "global_video_engine.js"
       ],
       "run_at": "document_start",
@@ -349,6 +350,7 @@
         "http://*.youtube.com/*"
       ],
       "js": [
+        "video_restriction_overlay.js",
         "content.js"
       ],
       "run_at": "document_start",
@@ -388,7 +390,8 @@
     {
       "resources": [
         "strictbot.png",
-        "yt_main_world.js"
+        "yt_main_world.js",
+        "video_restriction_overlay.js"
       ],
       "matches": [
         "<all_urls>",

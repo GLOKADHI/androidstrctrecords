@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.usage.UsageEvents
@@ -148,6 +150,7 @@ object UsageAccessMonitor {
         var localFailure = if (confirmedEligibility) "" else "Authoritative score snapshot unavailable/stale: no restricted minutes accrued."
         fun record(minutes: RestrictedUsageTimeline.Minutes?, eventType: String) {
             if (minutes == null) return
+            if (ExamProtectionRules.overlaps(ExamProtectionManager.snapshot(app),minutes.startedAtMs,minutes.endedAtMs)) return
             evidence.add(ContentValues().apply {
                 put("idempotency_key", digest(minutes.idempotencyMaterial(account, device)))
                 put("account_id", account); put("device_id", device); put("package_name", minutes.packageName)
@@ -179,6 +182,11 @@ object UsageAccessMonitor {
                 events.getNextEvent(event)
                 val at = event.timeStamp
                 if (!range.contains(at)) continue
+                if (ExamProtectionManager.active(app,at)!=null) {
+                    timeline.gap("Confirmed examination protection excludes this interval.")
+                    currentPackage=null;interactive=false;unlocked=false
+                    continue
+                }
                 anyEvents = true
                 lastEvent = maxOf(lastEvent, at)
                 val pkg = event.packageName.orEmpty()

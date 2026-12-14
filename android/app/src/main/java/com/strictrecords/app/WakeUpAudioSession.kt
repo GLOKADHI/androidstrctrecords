@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.content.Context
@@ -197,7 +199,7 @@ class WakeUpAudioSession(
 
         // 3. Enforce window check in non-demo mode
         if (!demo && !db.isWakeUpWindowOpen()) {
-            status("Wake-up submission window closed (07:00 AM – 09:30 AM). Attendance unapproved.")
+            status("Wake-up submission window closed (${db.getWakeUpWindowRange12h()}). Attendance unapproved.")
             return
         }
 

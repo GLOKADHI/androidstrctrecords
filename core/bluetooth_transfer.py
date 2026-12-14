@@ -48,9 +48,10 @@ class BluetoothTransferManager:
         self._stop_listener = threading.Event()
         self._last_receipt = None
         try:
+            from core.database import read_system_config
             with db._connect() as conn:
-                row = conn.execute("SELECT value FROM system_config WHERE key='bluetooth_last_receipt_v2'").fetchone()
-                self._last_receipt = json.loads(row[0]) if row else None
+                raw = read_system_config(conn, 'bluetooth_last_receipt_v2')
+                self._last_receipt = json.loads(raw) if raw else None
         except Exception:
             pass
 
@@ -298,8 +299,9 @@ class BluetoothTransferManager:
                     ledger = reconcile(_TransactionDb(self.db, conn), payload_data["ledger_snapshot"], source_device, session["account_id"])
                     if not ledger.get("accepted"):
                         raise TransferConflict(ledger.get("error", "Ledger reconciliation failed"))
-                    last = conn.execute("SELECT value FROM system_config WHERE key='bluetooth_last_receipt_v2'").fetchone()
-                    prior_package = json.loads(last[0]) if last else {}
+                    from core.database import read_system_config, write_system_config
+                    last_raw = read_system_config(conn, 'bluetooth_last_receipt_v2')
+                    prior_package = json.loads(last_raw) if last_raw else {}
                     policy = session.get("metadata_policy", "STRICT")
                     if prior_package.get("package_id") == payload_hash and prior_package.get("metadata_policy", "STRICT") == policy:
                         created, present = 0, count - ledger["event_count"]
@@ -328,8 +330,7 @@ class BluetoothTransferManager:
                     if "points_breakdown" in payload_data and isinstance(payload_data["points_breakdown"], dict):
                         receipt["points_breakdown"] = payload_data["points_breakdown"]
                     receipt.update(extra_fields)
-                    conn.execute("INSERT OR REPLACE INTO system_config(key,value,updated_at) VALUES(?,?,?)",
-                                 ("bluetooth_last_receipt_v2", json.dumps(receipt), stamp))
+                    write_system_config(conn, "bluetooth_last_receipt_v2", json.dumps(receipt), stamp)
                     if self._stop_listener.is_set() or datetime.now(timezone.utc) >= session["expires_at"]:
                         raise ValueError("Transfer cancelled before commit")
                 self._last_receipt = receipt
@@ -341,8 +342,7 @@ class BluetoothTransferManager:
                             receipt["points_breakdown"] = recalc["breakdown"]
                             self._last_receipt = receipt
                             with self.db._connect() as conn2:
-                                conn2.execute("INSERT OR REPLACE INTO system_config(key,value,updated_at) VALUES(?,?,?)",
-                                             ("bluetooth_last_receipt_v2", json.dumps(receipt), stamp))
+                                write_system_config(conn2, "bluetooth_last_receipt_v2", json.dumps(receipt), stamp)
                     except Exception:
                         logger.exception("Score recalculation failed after Bluetooth transfer commit")
                 # Reconciliation already provides the authoritative projection. Never replace it with a client total.

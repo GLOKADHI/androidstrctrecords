@@ -6,7 +6,7 @@ import json
 
 
 
-from core.strict_participants import REQUIRED_ROLES, COMPANION_ROLES
+from core.strict_participants import ALL_PARTICIPANT_ROLES, REQUIRED_ROLES, COMPANION_ROLES
 
 
 
@@ -348,7 +348,7 @@ HTML=r'''
 
 
 
-<div id="ssJoinView" hidden><header class="ss-heading"><h1>Join Devices</h1><p>Scan the iPhone/iPad QR code or open its temporary invitation link</p></header><p class="ss-muted">Open the temporary iOS QR to join the Windows timer. Use the verified HTTPS timer-and-camera link. Tap Start Camera and allow video during these checks; Windows must receive fresh frames before Session Ready or Start is enabled. Microphone access is never requested. Existing APK proof submission and sync are unchanged.</p><div class="ss-invitations" id="ssInvitations"></div><div class="ss-banner" id="ssJoinStatus" role="status"></div><div id="ssJoinBlockers" class="ss-banner" role="status" hidden></div><footer class="ss-actions"><button class="btn btn-outline ss-back" onclick="strictPreparationStep('PRECHECK')">← Prerequisite Check</button><button class="btn btn-outline" onclick="refreshStrictPreparation(true)">↻ Refresh Check</button><button class="ss-primary" id="ssContinueReady" aria-describedby="ssJoinBlockers" onclick="strictPreparationStep('READY')" disabled>Continue to Session Ready →</button></footer></div>
+<div id="ssJoinView" hidden><header class="ss-heading"><h1>Join Companion (Optional)</h1><p>Scan the Cloudflare QR code or open the temporary invitation link for optional iPhone/iPad monitoring</p></header><p class="ss-muted">You can start a Windows Strict Session without an iPhone/iPad. To optionally attach an iOS timer and camera/screen feed, open the verified Cloudflare HTTPS link below on your iPhone/iPad. Microphone access is never requested. Existing APK proof submission and sync remain active.</p><div class="ss-invitations" id="ssInvitations"></div><div class="ss-banner" id="ssJoinStatus" role="status"></div><div id="ssJoinBlockers" class="ss-banner" role="status" hidden></div><footer class="ss-actions"><button class="btn btn-outline ss-back" onclick="strictPreparationStep('PRECHECK')">← Prerequisite Check</button><button class="btn btn-outline" onclick="refreshStrictPreparation(true)">↻ Refresh Check</button><button class="ss-primary" id="ssContinueReady" aria-describedby="ssJoinBlockers" onclick="strictPreparationStep('READY')" disabled>Continue to Session Ready →</button></footer></div>
 
 
 
@@ -896,13 +896,13 @@ async function ssRefreshPreDemoReport(){
     if(!panel || !list) return;
     panel.style.display = 'block';
     if(badge) {
-      badge.textContent = d.all_passed ? 'ALL 8 PASSED' : (d.blockers?.length + ' BLOCKED');
+      badge.textContent = d.all_passed ? 'ALL 8 PASSED' : ((Array.isArray(d.blockers) ? d.blockers.length : 8) + ' PENDING');
       badge.style.background = d.all_passed ? '#103822' : '#2b161e';
       badge.style.color = d.all_passed ? '#4be78b' : '#ef4444';
     }
     list.innerHTML = Object.entries(d.checklist || {}).map(([k, v]) => `
       <div style="display:flex;align-items:center;gap:4px;">
-        <span style="color:${v.passed ? '#4be78b' : '#ef4444'};font-weight:bold;">${v.passed ? 'PASS' : 'FAIL'}</span>
+        <span style="color:${v.passed ? '#4be78b' : '#ef4444'};font-weight:bold;">${v.status || (v.passed ? 'PASS' : 'PENDING')}</span>
         <span style="color:${v.passed ? '#cbd5e1' : '#f87171'};">${k.replace('IOS_', '').replace('WINDOWS_', '').replaceAll('_', ' ')}</span>
       </div>
     `).join('');
@@ -925,11 +925,23 @@ function ssReadinessBlockers(d){
 
 
 
- for(const role of ssRequiredRoles){
+ const rolesToCheck=typeof ssAllRoles!=='undefined'?ssAllRoles:ssRequiredRoles;
+
+
+
+ for(const role of rolesToCheck){
 
 
 
   const device=d.devices?.[role]||{};
+
+
+
+  const roleEnforced = role==='WINDOWS' || device.camera_required===true || device.screen_share_required===true || (device.optional!==true && device.required!==false && (ssRequiredRoles.includes(role) || device.ready===false));
+
+
+
+  if(!roleEnforced) continue;
 
 
 
@@ -995,7 +1007,7 @@ function renderStrictPreparation(){const d=strictPreparationData;if(!d)return;re
 
 
 
- const roleLabels={WINDOWS:'Windows PC (Host)',IOS:'iPhone / iPad (Companion Timer)'};
+ const roleLabels={WINDOWS:'Windows PC (Host)',IOS:'iPhone / iPad (Optional Companion)'};
 
 
 
@@ -1121,7 +1133,7 @@ function renderStrictPreparation(){const d=strictPreparationData;if(!d)return;re
 
    ['Front Camera (IOS_FRONT_CAMERA)',ssIosFrontCamSatisfied(device),'Tap Start Camera on the secure iOS timer; Windows must receive at least 1 decoded front-camera frame.',device.initial_check_state||device.camera_status?.message||'IOS_FRONT_CAMERA verified','front_camera'],
 
-   ['Full-Screen Share (IOS_FULL_SCREEN_SHARE · Mandatory)',ssIosScreenShareSatisfied(device),device.screen_share_negotiating?(device.screen_share_countdown_label||'SCREEN SHARE NEGOTIATING (60s grace)'):device.screen_share_failed?(device.screen_share_failure_reason||'IOS_SCREEN_SHARE_FAILED — Click Retry iOS Screen Share'):'Tap Share iPad Screen and approve broadcast (60s grace, 3s stable frames required).','IOS_SCREEN_SHARE: VERIFIED (3s stable frames)','screenshare'],
+   ['Full-Screen Share (IOS_FULL_SCREEN_SHARE'+(device.screen_share_required?' · Mandatory':' · Optional')+')',ssIosScreenShareSatisfied(device),device.screen_share_negotiating?(device.screen_share_countdown_label||'SCREEN SHARE NEGOTIATING (60s grace)'):device.screen_share_failed?(device.screen_share_failure_reason||'IOS_SCREEN_SHARE_FAILED — Click Retry iOS Screen Share'):(device.screen_share_required?'Tap Share iPad Screen and approve broadcast (60s grace, 3s stable frames required).':'Optional — tap Share iPad Screen if you want secondary iOS screen sharing.'),'IOS_SCREEN_SHARE: VERIFIED (3s stable frames)','screenshare'],
 
 
 
@@ -1141,18 +1153,18 @@ function renderStrictPreparation(){const d=strictPreparationData;if(!d)return;re
 
 
 
- for(const [title,ok,missing,confirmed,key]of entries){const presentation=ssCheckPresentation(role,key,ok,d),li=ssElement('li'),mark=ssElement('span',presentation.symbol);mark.className='ss-mark';mark.dataset.ok=String(presentation.state==='verified');mark.setAttribute('aria-hidden','true');const text=ssElement('div'),badge=ssElement('span',presentation.label);badge.className='ss-check-state';badge.dataset.state=presentation.state;text.append(ssElement('b',title),ssElement('small',ok?(confirmed||'Confirmed by current device report'):missing),badge);li.append(mark,text,ssCheckGear(role,key,title));list.append(li);}card.append(list);if(report.error)card.append(ssElement('p',report.error));if(role==='WINDOWS'){const rb=ssElement('button','↻ Retry Windows Camera');rb.type='button';rb.className='btn btn-outline';rb.style.marginTop='12px';rb.onclick=()=>ssRetryPrerequisite('retry_windows_camera');card.append(rb);}if(role==='IOS'){const note=ssElement('p','iPhone / iPad: Both Front Camera (IOS_FRONT_CAMERA) and Full-Screen Share (IOS_FULL_SCREEN_SHARE) are mandatory.');note.className='ss-muted';card.append(note);const row=ssElement('div');row.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;';const b1=ssElement('button','↻ Retry iOS Front Camera');b1.type='button';b1.className='btn btn-outline';b1.onclick=()=>ssRetryPrerequisite('retry_ios_front_camera');const b2=ssElement('button','↻ Retry iOS Screen Share');b2.type='button';b2.className='btn btn-outline';b2.onclick=()=>ssRetryPrerequisite('retry_ios_screen_share');row.append(b1,b2);card.append(row);}if(previous)root.replaceChild(card,previous);else root.append(card);}ssRenderExtraPrerequisiteCards(root,d);
+ for(const [title,ok,missing,confirmed,key]of entries){const presentation=ssCheckPresentation(role,key,ok,d),li=ssElement('li'),mark=ssElement('span',presentation.symbol);mark.className='ss-mark';mark.dataset.ok=String(presentation.state==='verified');mark.setAttribute('aria-hidden','true');const text=ssElement('div'),badge=ssElement('span',presentation.label);badge.className='ss-check-state';badge.dataset.state=presentation.state;text.append(ssElement('b',title),ssElement('small',ok?(confirmed||'Confirmed by current device report'):missing),badge);li.append(mark,text,ssCheckGear(role,key,title));list.append(li);}card.append(list);if(report.error)card.append(ssElement('p',report.error));if(role==='WINDOWS'){const rb=ssElement('button','↻ Retry Windows Camera');rb.type='button';rb.className='btn btn-outline';rb.style.marginTop='12px';rb.onclick=()=>ssRetryPrerequisite('retry_windows_camera');card.append(rb);}if(role==='IOS'){const note=ssElement('p',device.camera_required?'iPhone / iPad: Both Front Camera (IOS_FRONT_CAMERA) and Full-Screen Share (IOS_FULL_SCREEN_SHARE) are mandatory.':'iPhone / iPad (Optional): Generate a Cloudflare link/QR if you want optional secondary camera & screen sharing. Windows focus can start without iOS.');note.className='ss-muted';card.append(note);const row=ssElement('div');row.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;';const b1=ssElement('button','↻ Retry iOS Front Camera');b1.type='button';b1.className='btn btn-outline';b1.onclick=()=>ssRetryPrerequisite('retry_ios_front_camera');const b2=ssElement('button','↻ Retry iOS Screen Share');b2.type='button';b2.className='btn btn-outline';b2.onclick=()=>ssRetryPrerequisite('retry_ios_screen_share');row.append(b1,b2);card.append(row);}if(previous)root.replaceChild(card,previous);else root.append(card);}ssRenderExtraPrerequisiteCards(root,d);
 
 
  if(focusedSetting){const target=[...document.querySelectorAll('[data-ss-setting]')].find(e=>e.dataset.ssSetting===focusedSetting);target?.focus({preventScroll:true});}if(document.getElementById('ssCheckDialog').open)renderStrictCheckDialog();
 
 
 
- const env=d.environment||{},window=env.window;ssText('ssDuration',env.mode==='DEMO'?'10-minute demo · no proof window required':env.focus_seconds?`${Math.round(env.focus_seconds/60*100)/100} minutes planned · normal cycle 35–40 minutes`:'No eligible schedule confirmed');ssText('ssEnvironment',`${env.browser_message}. ChatGPT allowlist: ${env.allowlist_configured?'configured':'unconfirmed'}. ${env.restriction_status}. ${env.network_message}${env.latency_ms!=null?' ('+env.latency_ms+' ms)':''}`);ssText('ssProofRule',env.mode==='DEMO'?'Not required for the demo.':'Uses your existing scheduled window');ssText('ssRewardRule',env.mode==='DEMO'?'None. Demo points, deductions and rewards are disabled.':'20 minutes maximum after verified proof and manual completion; existing eligibility rules apply');ssText('ssNextWindow',env.mode==='DEMO'?'Not required':window?new Date(window.window_start).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'No eligible window');ssText('ssUntilWindow',env.mode==='DEMO'?'Practice only':env.window_in_seconds==null?'Unavailable':Math.max(0,Math.ceil(env.window_in_seconds/60))+' minutes');const reasons=ssReadinessBlockers(d),overall=document.getElementById('ssReadiness');overall.dataset.ready=String(d.ready);overall.textContent=d.ready?'✓ Windows and iOS checks pass. Continue to Session Ready.':reasons.join(' ');
+ const env=d.environment||{},window=env.window;ssText('ssDuration',env.mode==='DEMO'?'10-minute demo · no proof window required':env.focus_seconds?`${Math.round(env.focus_seconds/60*100)/100} minutes planned · normal cycle 35–40 minutes`:'No eligible schedule confirmed');ssText('ssEnvironment',`${env.browser_message}. ChatGPT allowlist: ${env.allowlist_configured?'configured':'unconfirmed'}. ${env.restriction_status}. ${env.network_message}${env.latency_ms!=null?' ('+env.latency_ms+' ms)':''}`);ssText('ssProofRule',env.mode==='DEMO'?'Not required for the demo.':'Uses your existing scheduled window');ssText('ssRewardRule',env.mode==='DEMO'?'None. Demo points, deductions and rewards are disabled.':'20 minutes maximum after verified proof and manual completion; existing eligibility rules apply');ssText('ssNextWindow',env.mode==='DEMO'?'Not required':window?new Date(window.window_start).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'No eligible window');ssText('ssUntilWindow',env.mode==='DEMO'?'Practice only':env.window_in_seconds==null?'Unavailable':Math.max(0,Math.ceil(env.window_in_seconds/60))+' minutes');const reasons=ssReadinessBlockers(d),overall=document.getElementById('ssReadiness');overall.dataset.ready=String(d.ready);overall.textContent=d.ready?'✓ Required checks pass (iOS companion optional). Continue to Session Ready.':reasons.join(' ');
 
 
 
- ssText('ssJoinStatus',ssRequiredRoles.map(k=>k+': '+(d.devices[k]?.ready?'Ready':d.devices[k]?.status||'Not joined')).join(' · '));
+ const joinRoles=typeof ssAllRoles!=='undefined'?ssAllRoles:ssRequiredRoles;ssText('ssJoinStatus',joinRoles.map(k=>k+': '+(d.devices[k]?.optional&&!d.devices[k]?.joined?'Optional (Not joined)':(d.devices[k]?.ready?'Ready':d.devices[k]?.status||'Not joined'))).join(' · '));
 
 
 
@@ -1160,7 +1172,7 @@ function renderStrictPreparation(){const d=strictPreparationData;if(!d)return;re
 
 
 
- ssText('ssReadySummary',d.ready?(d.environment?.mode==='DEMO'?'✓ Demo ready: all 5 prerequisite gates pass (Windows + iOS Camera + iOS Screen Share + Android APK + External Browsers Closed).':'✓ All 5 prerequisite gates verified and current.'):reasons.join(' '));const iosDev=d.devices?.IOS;const canProceed=d.ready&&ssIosCamSatisfied(iosDev)&&(d.android_prerequisite?.ready!==false);document.getElementById('ssContinueReady').disabled=!canProceed;document.getElementById('ssContinueReady').title=canProceed?'Ready to proceed':reasons.join(' ');document.getElementById('btnStartStrictSession').disabled=!canProceed||strictStudyStarting;document.getElementById('btnStartStrictSession').title=canProceed?'Start session':reasons.join(' ');if(!strictStudyStarting)document.getElementById('btnStartStrictSession').textContent=d.environment?.mode==='DEMO'?'Start 10-minute demo':'Start strict session';ssRenderFinalGatePanel(d);if(typeof ssRefreshPreDemoReport==='function')ssRefreshPreDemoReport();if(typeof ssUpdateDualCameraDashboard==='function'&&typeof ssIOSCameraStatusData!=='undefined')ssUpdateDualCameraDashboard(ssIOSCameraStatusData);if(strictPreparationView==='FOCUS'&&!ssActive())strictPreparationView='PRECHECK';ssApplyView(ssActive()&&strictSessionData.workflow.monitoring_resumed!==false?'FOCUS':strictPreparationView);}
+ ssText('ssReadySummary',d.ready?(d.environment?.mode==='DEMO'?'✓ Demo ready: required prerequisite gates pass (iOS optional).':'✓ Required prerequisite gates verified (iOS companion optional).'):reasons.join(' '));const iosDev=d.devices?.IOS;const canProceed=d.ready&&ssIosCamSatisfied(iosDev)&&(d.android_prerequisite?.ready!==false);document.getElementById('ssContinueReady').disabled=!canProceed;document.getElementById('ssContinueReady').title=canProceed?'Ready to proceed':reasons.join(' ');document.getElementById('btnStartStrictSession').disabled=!canProceed||strictStudyStarting;document.getElementById('btnStartStrictSession').title=canProceed?'Start session':reasons.join(' ');if(!strictStudyStarting)document.getElementById('btnStartStrictSession').textContent=d.environment?.mode==='DEMO'?'Start 10-minute demo':'Start strict session';ssRenderFinalGatePanel(d);if(typeof ssRefreshPreDemoReport==='function')ssRefreshPreDemoReport();if(typeof ssUpdateDualCameraDashboard==='function'&&typeof ssIOSCameraStatusData!=='undefined')ssUpdateDualCameraDashboard(ssIOSCameraStatusData);if(strictPreparationView==='FOCUS'&&!ssActive())strictPreparationView='PRECHECK';ssApplyView(ssActive()&&strictSessionData.workflow.monitoring_resumed!==false?'FOCUS':strictPreparationView);}
 
 function ssRenderExtraPrerequisiteCards(root,d){
  const andr=d.android_prerequisite||{ready:false,status:'ANDROID_MONITOR_CHECKING',message:'Checking Android APK readiness…'};
@@ -1281,9 +1293,9 @@ function ssRenderFinalGatePanel(d){
 
    <div style="background:#0e0d14;border:1px solid #2e2540;border-radius:10px;padding:10px;">
 
-    <div style="display:flex;justify-content:space-between;align-items:center;"><strong>B. iOS Media Receiving</strong>${pill(ssIosCamSatisfied(ios), ssIosCamSatisfied(ios)?'iOS MEDIA: READY – 2/2 VERIFIED':(ssIosFrontCamSatisfied(ios)||ssIosScreenShareSatisfied(ios)?'iOS MEDIA: PARTIAL – 1/2':'iOS MEDIA: WAITING – 0/2'))}</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;"><strong>B. iOS Media Receiving (Optional)</strong>${pill((!ios?.camera_required&&!ios?.joined)||ssIosCamSatisfied(ios), (!ios?.camera_required&&!ios?.joined)?'iOS MEDIA: OPTIONAL (NOT CONNECTED)':(ssIosCamSatisfied(ios)?'iOS MEDIA: READY – 2/2 VERIFIED':(ssIosFrontCamSatisfied(ios)||ssIosScreenShareSatisfied(ios)?'iOS MEDIA: PARTIAL – 1/2':'iOS MEDIA: WAITING – 0/2')))}</div>
 
-    <div class="ss-muted" style="font-size:0.74rem;margin:6px 0;">Camera: ${ssIosFrontCamSatisfied(ios)?'Verified':'Pending'} · Full Screen Share: ${ssIosScreenShareSatisfied(ios)?'Verified':'Pending'} (${(ssIosFrontCamSatisfied(ios)?1:0)+(ssIosScreenShareSatisfied(ios)?1:0)}/2 media sources verified)</div>
+    <div class="ss-muted" style="font-size:0.74rem;margin:6px 0;">${(!ios?.camera_required&&!ios?.joined)?'Optional · You can run Strict Session without an iPhone/iPad or scan the Cloudflare link above.':('Camera: '+(ssIosFrontCamSatisfied(ios)?'Verified':'Pending')+' · Full Screen Share: '+(ssIosScreenShareSatisfied(ios)?'Verified':'Pending')+' ('+((ssIosFrontCamSatisfied(ios)?1:0)+(ssIosScreenShareSatisfied(ios)?1:0))+'/2 media sources verified)')}</div>
 
     <details style="margin-top:6px;background:none;border:none;padding:0;">
 
@@ -1291,9 +1303,9 @@ function ssRenderFinalGatePanel(d){
 
       <div style="font-size:0.7rem;color:#cbd5e1;padding:4px 0;">
 
-        <div>Front Camera: ${ios.initial_check_state||'Requires >= 1 decoded frame'}</div>
+        <div>Front Camera: ${ios.initial_check_state||(ios.camera_required?'Requires >= 1 decoded frame':'Optional')}</div>
 
-        <div>Screen Share: ${ios.screen_share_negotiating?(ios.screen_share_countdown_label||'Negotiating (60s grace)'):ios.screen_share_failed?(ios.screen_share_failure_reason||'Failed after 60s'):(ssIosScreenShareSatisfied(ios)?'IOS_SCREEN_SHARE: VERIFIED (3s stable)':'Mandatory · Tap Share iPad Screen')}</div>
+        <div>Screen Share: ${ios.screen_share_negotiating?(ios.screen_share_countdown_label||'Negotiating (60s grace)'):ios.screen_share_failed?(ios.screen_share_failure_reason||'Failed after 60s'):(ssIosScreenShareSatisfied(ios)?'IOS_SCREEN_SHARE: VERIFIED (3s stable)':(ios.screen_share_required?'Mandatory · Tap Share iPad Screen':'Optional · Tap Share iPad Screen'))}</div>
 
       </div>
 
@@ -1464,6 +1476,17 @@ function renderStrictInvitations(){
 
 
 
+    if(!invite.https_verified && (ssIOSCameraStatusData?.tls_verified === true || strictPreparationData?.environment?.connectivity_ready)){
+      setTimeout(async()=>{
+        try{
+          const result=await ssRequest('invite',{role:'IOS'});
+          if(result?.invitation?.https_verified){
+            strictPreparationData.invitations=[...(strictPreparationData.invitations||[]).filter(i=>i.role!=='IOS'),result.invitation];
+            renderStrictInvitations();
+          }
+        }catch(_){}
+      }, 500);
+    }
     const isVerified=invite.https_verified===true||ssIOSCameraStatusData?.tls_verified===true;
 
 
@@ -1816,7 +1839,7 @@ setInterval(()=>{if(currentTab==='strict-session'&&!document.hidden){ssHostHeart
 
 
 
-JS='const ssRequiredRoles='+json.dumps(REQUIRED_ROLES)+';const ssCompanionRoles='+json.dumps(COMPANION_ROLES)+';\n'+MEDIA_JS+JS+CHECK_JS+PREVIEW_JS+IOS_CAMERA_JS
+JS='const ssRequiredRoles='+json.dumps(REQUIRED_ROLES)+';const ssCompanionRoles='+json.dumps(COMPANION_ROLES)+';const ssAllRoles='+json.dumps(ALL_PARTICIPANT_ROLES)+';\n'+MEDIA_JS+JS+CHECK_JS+PREVIEW_JS+IOS_CAMERA_JS
 
 
 

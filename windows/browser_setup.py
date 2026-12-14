@@ -26,9 +26,12 @@ BROWSERS = {
     "firefox": ("Mozilla Firefox", "firefox.exe", "about:addons"),
 }
 SUPPORTED = set(BROWSERS) - {"firefox"}
-FILES = ("manifest.json", "service_worker.js", "client_bridge.js", "google_identity.js", "content.js", "global_video_engine.js", "yt_main_world.js", "targets.json",
+FILES = ("manifest.json", "service_worker.js", "client_bridge.js", "google_identity.js", "content.js",
+         "global_video_engine.js", "video_restriction_overlay.js", "yt_main_world.js", "targets.json",
          "night_shutdown.js", "night_playback.js", "night_history.js", "youtube_rewards.js", "educational_history.js",
-         "extension_popup.html", "extension_popup.js", "ui.css", "gym_planning.js", "college_planning.js", "strictbot.png", "monitoring.js",
+         "sensitive_page_protection.js", "scheduler_prebooking.js",
+         "extension_popup.html", "extension_popup.js", "popup.html", "popup.js", "ui.css",
+         "gym_planning.js", "college_planning.js", "strictbot.png", "monitoring.js",
          "lock_prompt.html", "lock_prompt.js",
          "uninstall_challenge.html", "uninstall_challenge.js")
 
@@ -195,7 +198,13 @@ class BrowserExtensionSetup:
                 except Exception:
                     continue
                 missing_or_corrupt = False
-                for name in FILES:
+                files_to_check = set(FILES)
+                if self.source.is_dir():
+                    for src_item in self.source.iterdir():
+                        if src_item.is_file() and src_item.suffix.lower() in ('.js', '.html', '.css', '.json', '.png', '.md'):
+                            if src_item.name not in ('setup.json', 'setup-config.js', 'lock_state.json'):
+                                files_to_check.add(src_item.name)
+                for name in sorted(files_to_check):
                     target_file = folder / name
                     source_file = self.source / name
                     if not target_file.is_file() or (source_file.is_file() and name != "manifest.json" and target_file.stat().st_size == 0):
@@ -244,9 +253,7 @@ class BrowserExtensionSetup:
             self.protect_installed_extensions()
             return {"success": True, "locked": True, "policy_result": policy_res}
 
-    def unlock_extension(self, admin_pin: str, duration_minutes: int = 10):
-        if not self.verify_admin_pin(admin_pin):
-            return {"success": False, "error": "Invalid administrator PIN.", "locked": True}
+    def _apply_unlock_window(self, duration_minutes: int = 10) -> dict:
         with self.lock:
             dur = max(1, min(60, int(duration_minutes or 10)))
             until_epoch = time.time() + (dur * 60)
@@ -279,6 +286,17 @@ class BrowserExtensionSetup:
                 "duration_minutes": dur,
                 "message": f"Extension management unlocked for {dur} minutes."
             }
+
+    def authorize_remote_admin_unlock(self, duration_minutes: int = 10, authorized_by: str = "") -> dict:
+        """Applies an unlock window authorized upstream by verified Firebase Admin + Firestore queue."""
+        if not str(authorized_by or "").strip():
+            return {"success": False, "error": "Missing remote admin actor UID.", "locked": True}
+        return self._apply_unlock_window(duration_minutes)
+
+    def unlock_extension(self, admin_pin: str, duration_minutes: int = 10):
+        if not self.verify_admin_pin(admin_pin):
+            return {"success": False, "error": "Invalid administrator PIN.", "locked": True}
+        return self._apply_unlock_window(duration_minutes)
 
     def verify_policy_enforcement(self) -> dict:
         """Check whether the expected browser management policies are actively present in the registry."""
@@ -444,8 +462,17 @@ class BrowserExtensionSetup:
         for extra in ('client_bridge.js','google_identity.js'):
             if (self.source/extra).is_file():
                 shutil.copy2(self.source/extra,folder/extra)
-        for name in FILES:
-            raw=(self.source/name).read_bytes()
+        files_to_copy = set(FILES)
+        if self.source.is_dir():
+            for src_item in self.source.iterdir():
+                if src_item.is_file() and src_item.suffix.lower() in ('.js', '.html', '.css', '.json', '.png', '.md'):
+                    if src_item.name not in ('setup.json', 'setup-config.js', 'lock_state.json'):
+                        files_to_copy.add(src_item.name)
+        for name in sorted(files_to_copy):
+            src_path = self.source / name
+            if not src_path.is_file():
+                continue
+            raw = src_path.read_bytes()
             if name=="manifest.json":
                 manifest=json.loads(raw)
                 manifest["name"]="StrictRoutines — "+browser["name"]

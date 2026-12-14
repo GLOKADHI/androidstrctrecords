@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.Activity
@@ -24,16 +26,16 @@ import java.util.Locale
  */
 object StrictCalendarUi {
 
-    private const val BG = "#0C1420"
-    private const val SURFACE = "#142231"
-    private const val ELEVATED = "#1A2C3D"
-    private const val EDGE = "#244154"
-    private const val CYAN = "#50D7EF"
-    private const val GREEN = "#45E8AE"
-    private const val TEXT = "#EDF5FB"
-    private const val MUTED = "#A8BBCB"
-    private const val WARNING = "#F4C46A"
-    private const val RED = "#FF8C91"
+    private val BG get() = EverydayTropicalTheme.palette().bg
+    private val SURFACE get() = EverydayTropicalTheme.palette().surfaceSolid
+    private val ELEVATED get() = EverydayTropicalTheme.palette().surfaceAlt
+    private val EDGE get() = EverydayTropicalTheme.palette().border
+    private val CYAN get() = EverydayTropicalTheme.palette().teal
+    private val GREEN get() = EverydayTropicalTheme.palette().green
+    private val TEXT get() = EverydayTropicalTheme.palette().textPrimary
+    private val MUTED get() = EverydayTropicalTheme.palette().textSecondary
+    private val WARNING get() = EverydayTropicalTheme.palette().amber
+    private val RED get() = EverydayTropicalTheme.palette().error
 
     private class BoundedScroll(context: Context) : ScrollView(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -96,31 +98,28 @@ object StrictCalendarUi {
 
         titleCol.addView(TextView(activity).apply {
             text = "📅 INTERACTIVE CALENDAR"
-            textSize = 14f
+            textSize = 17f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(color(TEXT))
-            letterSpacing = 0.04f
+            letterSpacing = 0.03f
         })
 
         titleCol.addView(TextView(activity).apply {
             text = "Month view • Gym routine • Daily schedules & verifications"
-            textSize = 11.5f
+            textSize = 13.5f
             setTextColor(color(MUTED))
             setPadding(0, dp(activity, 2), 0, 0)
         })
 
         topRow.addView(titleCol)
 
-        val openBtn = Button(activity).apply {
-            text = "Open Calendar →"
-            textSize = 12f
-            isAllCaps = false
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(color(CYAN))
-            background = bg(activity, BG, CYAN, 12, 1)
-            minimumHeight = dp(activity, 38)
-            setPadding(dp(activity, 12), dp(activity, 6), dp(activity, 12), dp(activity, 6))
-            setOnClickListener { onOpenCalendar() }
+        val openBtn = TropicalDesignComponents.secondaryButton(activity, "Open Calendar →") {
+            onOpenCalendar()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
         topRow.addView(openBtn)
         card.addView(topRow)
@@ -129,8 +128,8 @@ object StrictCalendarUi {
         val summaryPill = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6))
-            background = bg(activity, ELEVATED, EDGE, 10, 1)
+            setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8))
+            background = bg(activity, ELEVATED, EDGE, 12, 1)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -151,7 +150,7 @@ object StrictCalendarUi {
 
         summaryPill.addView(TextView(activity).apply {
             text = gymBadge
-            textSize = 12f
+            textSize = 13.5f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(color(gymBadgeColor))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -165,12 +164,13 @@ object StrictCalendarUi {
 
         summaryPill.addView(TextView(activity).apply {
             text = actCountText
-            textSize = 11.5f
+            textSize = 13f
             setTextColor(color(MUTED))
         })
 
         card.addView(summaryPill)
         card.setOnClickListener { onOpenCalendar() }
+        EverydayTropicalTheme.applyThemeTypographyAndContrast(activity, card)
         return card
     }
 
@@ -250,15 +250,14 @@ object StrictCalendarUi {
 
             titleCol.addView(TextView(activity).apply {
                 text = "CALENDAR & SCHEDULES"
-                textSize = 16f
+                textSize = 20f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(color(TEXT))
-                letterSpacing = 0.05f
             })
 
             titleCol.addView(TextView(activity).apply {
                 text = "Asia/Kolkata • Daily Schedules, Gym Routine & Verifications"
-                textSize = 11.5f
+                textSize = 13.5f
                 setTextColor(color(MUTED))
             })
 
@@ -268,8 +267,11 @@ object StrictCalendarUi {
                 text = "✕"
                 textSize = 18f
                 gravity = Gravity.CENTER
+                minWidth = dp(activity, 48)
+                minHeight = dp(activity, 48)
+                contentDescription = "Close calendar"
                 setTextColor(color(MUTED))
-                setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6))
+                setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8))
                 background = bg(activity, SURFACE, EDGE, 99, 1)
                 isClickable = true
                 isFocusable = true
@@ -281,8 +283,8 @@ object StrictCalendarUi {
             // 2. Month Navigation Bar: [ ‹ ] Month Year [ › ] + Today & Refresh
             val navCard = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10))
-                background = bg(activity, SURFACE, EDGE, 14, 1)
+                setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 12))
+                background = bg(activity, SURFACE, EDGE, 16, 1)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -300,12 +302,14 @@ object StrictCalendarUi {
 
             val prevBtn = Button(activity).apply {
                 text = "‹"
-                textSize = 20f
+                textSize = 22f
+                contentDescription = "Previous month"
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(color(CYAN))
-                background = bg(activity, BG, EDGE, 10, 1)
-                minimumHeight = dp(activity, 44)
-                layoutParams = LinearLayout.LayoutParams(dp(activity, 48), dp(activity, 44))
+                background = bg(activity, BG, EDGE, 12, 1)
+                minimumWidth = dp(activity, 48)
+                minimumHeight = dp(activity, 48)
+                layoutParams = LinearLayout.LayoutParams(dp(activity, 48), dp(activity, 48))
                 setOnClickListener {
                     currentMonth = StrictCalendarDataRepository.addMonths(currentMonth, -1)
                     selectedDate = "$currentMonth-01"
@@ -316,7 +320,7 @@ object StrictCalendarUi {
 
             val monthLabel = TextView(activity).apply {
                 text = StrictCalendarDataRepository.formatMonthDisplay(currentMonth)
-                textSize = 17f
+                textSize = 18f
                 setTypeface(typeface, Typeface.BOLD)
                 gravity = Gravity.CENTER
                 setTextColor(color(TEXT))
@@ -326,12 +330,14 @@ object StrictCalendarUi {
 
             val nextBtn = Button(activity).apply {
                 text = "›"
-                textSize = 20f
+                textSize = 22f
+                contentDescription = "Next month"
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(color(CYAN))
-                background = bg(activity, BG, EDGE, 10, 1)
-                minimumHeight = dp(activity, 44)
-                layoutParams = LinearLayout.LayoutParams(dp(activity, 48), dp(activity, 44))
+                background = bg(activity, BG, EDGE, 12, 1)
+                minimumWidth = dp(activity, 48)
+                minimumHeight = dp(activity, 48)
+                layoutParams = LinearLayout.LayoutParams(dp(activity, 48), dp(activity, 48))
                 setOnClickListener {
                     currentMonth = StrictCalendarDataRepository.addMonths(currentMonth, 1)
                     selectedDate = "$currentMonth-01"
@@ -345,7 +351,7 @@ object StrictCalendarUi {
             val shortcutRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                setPadding(0, dp(activity, 8), 0, 0)
+                setPadding(0, dp(activity, 10), 0, 0)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -354,16 +360,16 @@ object StrictCalendarUi {
 
             val todayBtn = Button(activity).apply {
                 text = "● Today (${StrictCalendarDataRepository.formatShortDateDisplay(todayStr)})"
-                textSize = 12f
+                textSize = 13.5f
                 isAllCaps = false
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(color(GREEN))
-                background = bg(activity, BG, GREEN, 8, 1)
-                minimumHeight = dp(activity, 36)
+                background = bg(activity, BG, GREEN, 10, 1)
+                minimumHeight = dp(activity, 48)
                 setPadding(dp(activity, 14), 0, dp(activity, 14), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(activity, 36)
+                    dp(activity, 48)
                 ).apply { rightMargin = dp(activity, 8) }
                 setOnClickListener {
                     currentMonth = todayStr.take(7)
@@ -375,15 +381,15 @@ object StrictCalendarUi {
 
             val refreshBtn = Button(activity).apply {
                 text = "🔄 Refresh"
-                textSize = 12f
+                textSize = 13.5f
                 isAllCaps = false
                 setTextColor(color(CYAN))
-                background = bg(activity, BG, EDGE, 8, 1)
-                minimumHeight = dp(activity, 36)
+                background = bg(activity, BG, EDGE, 10, 1)
+                minimumHeight = dp(activity, 48)
                 setPadding(dp(activity, 14), 0, dp(activity, 14), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(activity, 36)
+                    dp(activity, 48)
                 )
                 setOnClickListener {
                     redraw()
@@ -393,11 +399,11 @@ object StrictCalendarUi {
             navCard.addView(shortcutRow)
             rootLayout.addView(navCard)
 
-            // 3. Weekday Header Row: SUN MON TUE WED THU FRI SAT
+            // 3. Weekday Header Row: MON–SUN
             val weekdaysRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(dp(activity, 4), dp(activity, 6), dp(activity, 4), dp(activity, 6))
-                background = bg(activity, SURFACE, EDGE, 8, 1)
+                setPadding(dp(activity, 4), dp(activity, 8), dp(activity, 4), dp(activity, 8))
+                background = bg(activity, SURFACE, EDGE, 10, 1)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -408,7 +414,7 @@ object StrictCalendarUi {
             weekdayNames.forEach { name ->
                 weekdaysRow.addView(TextView(activity).apply {
                     text = name
-                    textSize = 11f
+                    textSize = 12f
                     setTypeface(typeface, Typeface.BOLD)
                     gravity = Gravity.CENTER
                     setTextColor(color(MUTED))
@@ -460,10 +466,11 @@ object StrictCalendarUi {
                             isClickable = true
                             isFocusable = true
 
+                            val pal = EverydayTropicalTheme.palette(activity)
                             val cellBg = when {
-                                isSelected && isToday -> "#16393F"
-                                isSelected -> "#1C3B4D"
-                                isToday -> "#0D2B22"
+                                isSelected && isToday -> pal.surfaceAlt
+                                isSelected -> pal.tealSoft
+                                isToday -> pal.greenSoft
                                 else -> SURFACE
                             }
                             val cellBorder = when {
@@ -474,7 +481,7 @@ object StrictCalendarUi {
                             val borderWidth = if (isSelected || isToday) 2 else 1
                             background = bg(activity, cellBg, cellBorder, 8, borderWidth)
 
-                            layoutParams = LinearLayout.LayoutParams(0, dp(activity, 52), 1f).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, dp(activity, 54), 1f).apply {
                                 setMargins(dp(activity, 1), dp(activity, 2), dp(activity, 1), dp(activity, 2))
                             }
 
@@ -492,7 +499,7 @@ object StrictCalendarUi {
 
                         val dayNumText = TextView(activity).apply {
                             text = dayItem.dayOfMonth.toString()
-                            textSize = 12f
+                            textSize = 13f
                             setTypeface(typeface, if (isSelected || isToday) Typeface.BOLD else Typeface.NORMAL)
                             setTextColor(color(if (isSelected) CYAN else if (isToday) GREEN else TEXT))
                             gravity = Gravity.CENTER
@@ -502,7 +509,7 @@ object StrictCalendarUi {
                         if (isToday) {
                             numRow.addView(View(activity).apply {
                                 background = bg(activity, GREEN, GREEN, 99, 0)
-                                layoutParams = LinearLayout.LayoutParams(dp(activity, 4), dp(activity, 4)).apply {
+                                layoutParams = LinearLayout.LayoutParams(dp(activity, 5), dp(activity, 5)).apply {
                                     leftMargin = dp(activity, 2)
                                 }
                             })
@@ -511,9 +518,9 @@ object StrictCalendarUi {
 
                         // Gym / Session Status Badge
                         val gymStatusText = when {
-                            dayItem.gymSessionStatus == "VERIFIED" -> "✓ VERIFIED"
+                            dayItem.gymSessionStatus == "VERIFIED" -> "✓ OK"
                             dayItem.gymSessionStatus == "PENDING" -> "⏳ PEND"
-                            dayItem.gymSessionStatus == "MISSED" -> "✕ MISSED"
+                            dayItem.gymSessionStatus == "MISSED" -> "✕ MISS"
                             dayItem.gymState == "GYM_DAY" -> "GYM"
                             dayItem.gymState == "REST_DAY" -> "REST"
                             dayItem.gymState == "PAUSED" -> "PAUSE"
@@ -530,7 +537,7 @@ object StrictCalendarUi {
 
                         val statusLabel = TextView(activity).apply {
                             text = gymStatusText
-                            textSize = 8.5f
+                            textSize = 11f
                             setTypeface(typeface, Typeface.BOLD)
                             setTextColor(color(gymStatusColor))
                             gravity = Gravity.CENTER
@@ -584,10 +591,10 @@ object StrictCalendarUi {
 
             legendCard.addView(TextView(activity).apply {
                 text = "CALENDAR INDICATORS LEGEND"
-                textSize = 10f
+                textSize = 13f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(color(MUTED))
-                letterSpacing = 0.05f
+                letterSpacing = 0.04f
                 setPadding(0, 0, 0, dp(activity, 6))
             })
 
@@ -596,9 +603,9 @@ object StrictCalendarUi {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
-            legRow1.addView(legendChip(activity, "● GYM", CYAN, "Planned Gym"))
-            legRow1.addView(legendChip(activity, "● REST", MUTED, "Rest Day"))
-            legRow1.addView(legendChip(activity, "● PAUSE", WARNING, "Routine Paused"))
+            legRow1.addView(legendChip(activity, "● GYM", CYAN, "Gym"))
+            legRow1.addView(legendChip(activity, "● REST", MUTED, "Rest"))
+            legRow1.addView(legendChip(activity, "● PAUSE", WARNING, "Paused"))
             legendCard.addView(legRow1)
 
             // Legend Row 2: Verification State
@@ -608,9 +615,9 @@ object StrictCalendarUi {
                     topMargin = dp(activity, 4)
                 }
             }
-            legRow2.addView(legendChip(activity, "✓ VERIFIED", GREEN, "Verified Workout"))
-            legRow2.addView(legendChip(activity, "⏳ PENDING", WARNING, "Pending Review"))
-            legRow2.addView(legendChip(activity, "✕ MISSED", RED, "Missed Session"))
+            legRow2.addView(legendChip(activity, "✓ OK", GREEN, "Verified"))
+            legRow2.addView(legendChip(activity, "⏳ PEND", WARNING, "Pending"))
+            legRow2.addView(legendChip(activity, "✕ MISS", RED, "Missed"))
             legendCard.addView(legRow2)
 
             // Legend Row 3: Calendar Day Indicators
@@ -620,9 +627,9 @@ object StrictCalendarUi {
                     topMargin = dp(activity, 4)
                 }
             }
-            legRow3.addView(legendChip(activity, "● TODAY", GREEN, "Current Date"))
-            legRow3.addView(legendChip(activity, "● SELECTED", CYAN, "Selected Date"))
-            legRow3.addView(legendChip(activity, "••• TASKS", CYAN, "Daily Tasks"))
+            legRow3.addView(legendChip(activity, "● TODAY", GREEN, "Today"))
+            legRow3.addView(legendChip(activity, "● SEL", CYAN, "Selected"))
+            legRow3.addView(legendChip(activity, "•••", CYAN, "Tasks"))
             legendCard.addView(legRow3)
 
             rootLayout.addView(legendCard)
@@ -647,7 +654,8 @@ object StrictCalendarUi {
             // 7. Close Button
             val bottomCloseBtn = Button(activity).apply {
                 text = "Close Calendar"
-                textSize = 14f
+                textSize = 15f
+                isAllCaps = false
                 setTextColor(color(MUTED))
                 background = bg(activity, BG, EDGE, 12, 1)
                 minimumHeight = dp(activity, 48)
@@ -658,6 +666,7 @@ object StrictCalendarUi {
                 setOnClickListener { dialog.dismiss() }
             }
             rootLayout.addView(bottomCloseBtn)
+            EverydayTropicalTheme.applyThemeTypographyAndContrast(activity, rootLayout)
         }
 
         redraw()
@@ -681,21 +690,21 @@ object StrictCalendarUi {
         return LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(activity, 6), dp(activity, 4), dp(activity, 6), dp(activity, 4))
+            setPadding(dp(activity, 6), dp(activity, 5), dp(activity, 6), dp(activity, 5))
             background = bg(activity, BG, EDGE, 8, 1)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(dp(activity, 2), 0, dp(activity, 2), 0)
             }
             addView(TextView(activity).apply {
                 text = symbol
-                textSize = 9.5f
+                textSize = 12f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(color(hexColor))
-                setPadding(0, 0, dp(activity, 3), 0)
+                setPadding(0, 0, dp(activity, 4), 0)
             })
             addView(TextView(activity).apply {
                 text = label
-                textSize = 9f
+                textSize = 12f
                 setTextColor(color(MUTED))
                 maxLines = 1
             })
@@ -768,7 +777,7 @@ object StrictCalendarUi {
         }
         headerRow.addView(TextView(activity).apply {
             text = collegeBadgeText
-            textSize = 10f
+            textSize = 11f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(color(collegeBadgeColor))
             setPadding(dp(activity, 8), dp(activity, 4), dp(activity, 8), dp(activity, 4))
@@ -817,7 +826,7 @@ object StrictCalendarUi {
         }
         wakeHeader.addView(TextView(activity).apply {
             text = wakeStatusText
-            textSize = 10f
+            textSize = 11f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(color(wakeStatusColor))
             setPadding(dp(activity, 8), dp(activity, 3), dp(activity, 8), dp(activity, 3))
@@ -870,7 +879,7 @@ object StrictCalendarUi {
         val bathStatusColor = if (details.isBathPlanConfirmed) GREEN else WARNING
         bathHeader.addView(TextView(activity).apply {
             text = bathStatusText
-            textSize = 10f
+            textSize = 11f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(color(bathStatusColor))
             setPadding(dp(activity, 8), dp(activity, 3), dp(activity, 8), dp(activity, 3))
@@ -895,7 +904,7 @@ object StrictCalendarUi {
         })
         b1Row.addView(TextView(activity).apply {
             text = "• Activity Window: ${details.bath1WindowDisplay}\n• Proof Submission Window: ${details.bath1ProofWindowDisplay}"
-            textSize = 10f
+            textSize = 11f
             setTextColor(color(MUTED))
             setPadding(0, dp(activity, 2), 0, 0)
         })
@@ -919,7 +928,7 @@ object StrictCalendarUi {
             })
             b2Row.addView(TextView(activity).apply {
                 text = "• Activity Window: ${details.bath2WindowDisplay}\n• Proof Submission Window: ${details.bath2ProofWindowDisplay ?: "—"}"
-                textSize = 10f
+                textSize = 11f
                 setTextColor(color(MUTED))
                 setPadding(0, dp(activity, 2), 0, 0)
             })
@@ -970,7 +979,7 @@ object StrictCalendarUi {
 
         gymRow.addView(TextView(activity).apply {
             text = gymTitle
-            textSize = 10f
+            textSize = 11f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(color(gymTitleColor))
             setPadding(dp(activity, 8), dp(activity, 3), dp(activity, 8), dp(activity, 3))
@@ -1048,7 +1057,7 @@ object StrictCalendarUi {
         })
         gymModeBox.addView(TextView(activity).apply {
             text = "• Rule: Activation window opens at 5:00 PM (until 8:30 PM)\n• Hearts/Lives Balance: ${GymModeRules.formatLivesBadge(details.gymLivesBalance)}"
-            textSize = 10f
+            textSize = 11f
             setTextColor(color(MUTED))
             setPadding(0, dp(activity, 2), 0, 0)
         })
@@ -1073,7 +1082,7 @@ object StrictCalendarUi {
             })
             sessRow.addView(TextView(activity).apply {
                 text = details.gymSessionStatus
-                textSize = 10f
+                textSize = 11f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(color(sessionColor))
                 setPadding(dp(activity, 6), dp(activity, 2), dp(activity, 6), dp(activity, 2))
@@ -1086,15 +1095,15 @@ object StrictCalendarUi {
         if (details.gymState == "SETUP_REQUIRED") {
             val pcBtn = Button(activity).apply {
                 text = "📱 Connect to PC (Device Center)"
-                textSize = 11.5f
+                textSize = 14f
                 isAllCaps = false
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(color(CYAN))
-                background = bg(activity, BG, CYAN, 8, 1)
-                minimumHeight = dp(activity, 36)
+                background = bg(activity, BG, CYAN, 10, 1)
+                minimumHeight = dp(activity, 48)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    dp(activity, 36)
+                    dp(activity, 48)
                 ).apply { topMargin = dp(activity, 8) }
                 setOnClickListener { onOpenDeviceCenter() }
             }
@@ -1232,7 +1241,7 @@ object StrictCalendarUi {
 
                         row1.addView(TextView(activity).apply {
                             text = act.status
-                            textSize = 9.5f
+                            textSize = 11f
                             setTypeface(typeface, Typeface.BOLD)
                             setTextColor(color(statusColor))
                             setPadding(dp(activity, 6), dp(activity, 2), dp(activity, 6), dp(activity, 2))
@@ -1261,7 +1270,7 @@ object StrictCalendarUi {
                             if (act.submittedAt != null) {
                                 subRow.addView(TextView(activity).apply {
                                     text = "Submitted: ${StrictCalendarDataRepository.formatTime12h(act.submittedAt)}"
-                                    textSize = 10f
+                                    textSize = 11f
                                     setTextColor(color(GREEN))
                                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                                 })
@@ -1273,7 +1282,7 @@ object StrictCalendarUi {
                             if (act.points != 0) {
                                 subRow.addView(TextView(activity).apply {
                                     text = if (act.points > 0) "+${act.points} pts" else "${act.points} pts"
-                                    textSize = 10f
+                                    textSize = 11f
                                     setTypeface(typeface, Typeface.BOLD)
                                     setTextColor(color(if (act.points > 0) GREEN else RED))
                                 })
@@ -1372,7 +1381,7 @@ object StrictCalendarUi {
                 if (timeClean.isNotBlank()) {
                     descCol.addView(TextView(activity).apply {
                         text = "Time: $timeClean"
-                        textSize = 9.5f
+                        textSize = 11f
                         setTextColor(color(MUTED))
                     })
                 }
@@ -1383,11 +1392,12 @@ object StrictCalendarUi {
             if (details.scoreEvents.size > 3) {
                 val toggleBtn = TextView(activity).apply {
                     text = if (scoreEventsExpanded) "▲ Show fewer events" else "▼ Show all (${details.scoreEvents.size} events)"
-                    textSize = 11f
+                    textSize = 13.5f
                     setTypeface(typeface, Typeface.BOLD)
                     gravity = Gravity.CENTER
+                    minHeight = dp(activity, 48)
                     setTextColor(color(CYAN))
-                    setPadding(0, dp(activity, 6), 0, dp(activity, 4))
+                    setPadding(dp(activity, 8), dp(activity, 8), dp(activity, 8), dp(activity, 8))
                     isClickable = true
                     isFocusable = true
                     setOnClickListener { onToggleScoreEvents() }

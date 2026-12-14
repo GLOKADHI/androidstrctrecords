@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+    <exclude domain="external" path="Download/gemma-4-E2B-it.litertlm" />
     <exclude domain="sharedpref" path="strictrecords_google_auth.xml" />
     <exclude domain="sharedpref" path="demo_access_state.xml" />
     <exclude domain="sharedpref" path="strict_session_participant.xml" />
+    <exclude domain="sharedpref" path="strictrecords_supabase_auth.xml" />
+    <exclude domain="sharedpref" path="strictrecords_secure_config.xml" />
 </full-backup-content>

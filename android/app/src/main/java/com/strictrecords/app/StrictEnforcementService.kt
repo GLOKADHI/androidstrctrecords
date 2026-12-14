@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.KeyguardManager
@@ -42,10 +44,14 @@ class StrictEnforcementService : Service() {
         @Volatile internal var activeInstance: StrictEnforcementService? = null
             private set
 
-        fun start(context: Context) {
-            if (isRunning.get()) return
+        fun start(context: Context, preparationId: String = "") {
+            if (isRunning.get() && preparationId.isBlank()) return
             try {
-                val intent = Intent(context, StrictEnforcementService::class.java)
+                val intent = Intent(context, StrictEnforcementService::class.java).apply {
+                    if (preparationId.isNotBlank()) {
+                        putExtra("preparation_id", preparationId)
+                    }
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     try {
                         context.startService(intent)
@@ -75,14 +81,7 @@ class StrictEnforcementService : Service() {
             super.onChange(selfChange)
             Log.d(TAG, "Accessibility settings change detected via ContentObserver")
             val a11yStatus = AccessibilityGraceManager.checkAccessibilityState(this@StrictEnforcementService)
-            val isA11yDisabled = !HardwareDeviceVerifier.isAccessibilityServiceEnabled(this@StrictEnforcementService, StrictAccessibilityService::class.java)
-            if (isA11yDisabled || a11yStatus.isInterrupted) {
-                if (android.provider.Settings.canDrawOverlays(this@StrictEnforcementService)) {
-                    FloatingAccessibilityCountdownOverlay.showOrUpdate(this@StrictEnforcementService, a11yStatus.remainingGraceMs)
-                }
-            } else {
-                FloatingAccessibilityCountdownOverlay.hide()
-            }
+            syncAccessibilityFloatingOverlay(a11yStatus)
         }
     }
     private var appOpsListener: android.app.AppOpsManager.OnOpChangedListener? = null
@@ -167,7 +166,7 @@ class StrictEnforcementService : Service() {
                     StrictRecordsPowerManager.onScreenOff(this@StrictEnforcementService)
                     stopInteractiveMonitoring()
                     clearTargetOverlay()
-                    // Keep SSE stream connected on network so PREPARE_STRICT_SESSION_CHECK & START_STRICT_SESSION arrive while phone screen is off
+                    FirebaseRealtimeSyncClient.reconcileConnectionState(this@StrictEnforcementService)
                     FloatingAccessibilityCountdownOverlay.setScreenTemporarilyHidden(true)
                     AccessibilityGraceManager.checkAccessibilityState(this@StrictEnforcementService)
                     BackgroundMusicRestrictionManager.onRestrictionStateChanged(this@StrictEnforcementService, "screen_off")
@@ -178,29 +177,22 @@ class StrictEnforcementService : Service() {
                     StrictRecordsPowerManager.onScreenOn(this@StrictEnforcementService)
                     AccessibilityGraceManager.checkAccessibilityState(this@StrictEnforcementService)
                     // Screen turned on but may still be locked with PIN/fingerprint
-                    if (false && !isDeviceUnlockedAndInteractive()) {
+                    if (!isDeviceUnlockedAndInteractive()) {
                         stopInteractiveMonitoring()
                         clearTargetOverlay()
-                        // Keep SSE stream connected on network so PREPARE_STRICT_SESSION_CHECK & START_STRICT_SESSION arrive while phone screen is off
                     } else {
                         startUsageReconciliation()
                         resumeTargetMonitoring()
                         startBackgroundSync()
                         resumeApkUpdateStream()
+                        FirebaseRealtimeSyncClient.reconcileConnectionState(this@StrictEnforcementService)
                     }
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     StrictRecordsPowerManager.onDeviceUnlocked(this@StrictEnforcementService)
                     FloatingAccessibilityCountdownOverlay.setScreenTemporarilyHidden(false)
                     val a11yStatus = AccessibilityGraceManager.checkAccessibilityState(this@StrictEnforcementService)
-                    val isA11yDisabled = !HardwareDeviceVerifier.isAccessibilityServiceEnabled(this@StrictEnforcementService, StrictAccessibilityService::class.java)
-                    if (isA11yDisabled || a11yStatus.isInterrupted) {
-                        if (android.provider.Settings.canDrawOverlays(this@StrictEnforcementService)) {
-                            FloatingAccessibilityCountdownOverlay.showOrUpdate(this@StrictEnforcementService, a11yStatus.remainingGraceMs)
-                        }
-                    } else {
-                        FloatingAccessibilityCountdownOverlay.hide()
-                    }
+                    syncAccessibilityFloatingOverlay(a11yStatus)
                     ScheduleDeadlineManager.handleDeviceUnlock(this@StrictEnforcementService, db)
                     MorningWakeUpManager.handleMorningUnlock(this@StrictEnforcementService, db)
                     startUsageReconciliation()
@@ -261,6 +253,7 @@ class StrictEnforcementService : Service() {
         db = StrictRecordsLocalDb.getInstance(this)
         AiServiceHealthManager.initializeAndSchedulePeriodicCheck(this)
         PersistentUploadQueueManager.triggerQueueProcessingAsync(this)
+        SupabaseRecoverySyncWorker.schedulePeriodicRecovery(this)
         PointsCloudSync.schedule(this)
         PointsCloudSync.request(this)
         ScheduleDeadlineManager.schedule10AmAlarm(this, db)
@@ -345,6 +338,11 @@ class StrictEnforcementService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createNotificationChannel()
         startRoutineForeground()
+        val prepId = intent?.getStringExtra("preparation_id").orEmpty()
+        if (prepId.isNotBlank()) {
+            val payload = JSONObject().put("preparation_id", prepId)
+            Thread({ runCatching { handlePrepareStrictSessionCheck(payload) } }, "StrictSession-ColdStartAck").start()
+        }
         return START_STICKY
     }
 
@@ -414,6 +412,7 @@ class StrictEnforcementService : Service() {
     }
 
     private fun startEnforcementLoop() {
+        if (ExamProtectionManager.isSuspended(this) || FamilyModeManager.isFamilyModeActive(this)) { pauseForExamProtection(); return }
         executor?.shutdownNow()
         executor = Executors.newScheduledThreadPool(4)
         monitoringTask = null
@@ -422,15 +421,9 @@ class StrictEnforcementService : Service() {
         permissionWatchTask?.cancel(false)
         permissionWatchTask = executor?.scheduleWithFixedDelay({
             try {
+                if (!isDeviceUnlockedAndInteractive()) return@scheduleWithFixedDelay
                 val a11yStatus = AccessibilityGraceManager.checkAccessibilityState(this)
-                val isA11yDisabled = !HardwareDeviceVerifier.isAccessibilityServiceEnabled(this, StrictAccessibilityService::class.java)
-                if (isA11yDisabled || a11yStatus.isInterrupted) {
-                    if (android.provider.Settings.canDrawOverlays(this)) {
-                        FloatingAccessibilityCountdownOverlay.showOrUpdate(this, a11yStatus.remainingGraceMs)
-                    }
-                } else {
-                    FloatingAccessibilityCountdownOverlay.hide()
-                }
+                syncAccessibilityFloatingOverlay(a11yStatus)
                 val status = TargetAppMonitoringPolicy.monitoringStatus(this)
                 if (status != lastMonitoringStatus) {
                     updateMonitoringNotification()
@@ -438,21 +431,26 @@ class StrictEnforcementService : Service() {
             } catch (e: Exception) {
                 Log.w(TAG, "Permission watch tick failed: ${e.message}")
             }
-        }, 1, 3, TimeUnit.SECONDS)
+        }, 2, 10, TimeUnit.SECONDS)
         resumeTargetMonitoring()
         startUsageReconciliation()
         startBackgroundSync()
         startCommandPolling()
-        // Independent of screen lock, Wi-Fi and the interactive monitoring loop.
         bluetoothSyncTask?.cancel(false)
+        var btTickCount = 0
         bluetoothSyncTask = executor?.scheduleWithFixedDelay({
             try {
+                if (!StrictRecordsPowerManager.isBackgroundPollingAllowed(this@StrictEnforcementService)) {
+                    return@scheduleWithFixedDelay
+                }
                 bluetoothSyncCoordinator?.tick()
                 YouTubeRewardManager.tick(applicationContext)
-                GymPolicyClient.refresh(db)
+                if (btTickCount++ % 4 == 0 && !SupabaseConfig.shouldSkipLegacyLanScan(this@StrictEnforcementService)) {
+                    GymPolicyClient.refresh(db)
+                }
             }
             catch (_: Exception) { Log.w(TAG, "Automatic Bluetooth sync will retry") }
-        }, 5, 15, TimeUnit.SECONDS)
+        }, 15, 30, TimeUnit.SECONDS)
     }
 
     @Synchronized private fun startBackgroundSync() {
@@ -462,10 +460,17 @@ class StrictEnforcementService : Service() {
         syncTask = scheduler.scheduleWithFixedDelay({
             try {
                 if (!StrictRecordsPowerManager.isBackgroundPollingAllowed(this@StrictEnforcementService)) return@scheduleWithFixedDelay
-                if (isDeviceUnlockedAndInteractive() && db.isDeviceRegistered() && HardwareDeviceVerifier.isNetworkOrWifiAvailable(this)) {
+                if (!isDeviceUnlockedAndInteractive() || !HardwareDeviceVerifier.isNetworkOrWifiAvailable(this)) return@scheduleWithFixedDelay
+                if (SupabaseConfig.isCloudSyncEnabled(this) && SupabaseAuthManager.isSignedIn(this)) {
+                    if (SupabaseOutboxStore.hasPendingChanges(db)) {
+                        SupabaseSyncEngine.syncNowBlocking(this, "foreground_outbox")
+                    }
+                }
+                if (db.isDeviceRegistered() && !SupabaseConfig.shouldSkipLegacyLanScan(this)) {
                     db.flushSyncEventsQueue(this)
+                    runCatching { PrebookingClient.sync(this@StrictEnforcementService) }
                     val now = System.currentTimeMillis()
-                    if (now - lastHeartbeatTime >= TimeUnit.MINUTES.toMillis(5)) {
+                    if (db.isStrictSessionActive() && now - lastHeartbeatTime >= TimeUnit.MINUTES.toMillis(5)) {
                         lastHeartbeatTime = now
                         db.sendHeartbeat(this)
                     }
@@ -473,7 +478,7 @@ class StrictEnforcementService : Service() {
             } catch (e: Exception) {
                 Log.w(TAG, "Background sync tick warning: ${e.message}")
             }
-        }, 15, 60, TimeUnit.SECONDS)
+        }, 15, 90, TimeUnit.SECONDS)
     }
 
     @Synchronized private fun stopInteractiveMonitoring() {
@@ -496,6 +501,48 @@ class StrictEnforcementService : Service() {
         }, 0, UsageAccessMonitor.INTERVAL_MS, TimeUnit.MILLISECONDS)
     }
 
+    @Volatile private var examProtectionPaused = false
+
+    @Synchronized internal fun pauseForExamProtection() {
+        if (examProtectionPaused) return
+        examProtectionPaused = true
+        stopInteractiveMonitoring()
+        permissionWatchTask?.cancel(false)
+        bluetoothSyncTask?.cancel(false)
+        pauseApkUpdateStream()
+        clearTargetOverlay()
+        FloatingAccessibilityCountdownOverlay.hide()
+        FloatingAccessibilityFlashCardOverlay.hide()
+    }
+
+    @Synchronized internal fun resumeAfterExamProtection() {
+        if (!examProtectionPaused || ExamProtectionManager.isSuspended(this) || FamilyModeManager.isFamilyModeActive(this)) return
+        examProtectionPaused = false
+        startEnforcementLoop()
+        resumeApkUpdateStream()
+    }
+
+    @Volatile private var familyModePaused = false
+
+    @Synchronized internal fun pauseForFamilyMode() {
+        if (familyModePaused) return
+        familyModePaused = true
+        stopInteractiveMonitoring()
+        permissionWatchTask?.cancel(false)
+        bluetoothSyncTask?.cancel(false)
+        pauseApkUpdateStream()
+        clearTargetOverlay()
+        FloatingAccessibilityCountdownOverlay.hide()
+        FloatingAccessibilityFlashCardOverlay.hide()
+    }
+
+    @Synchronized internal fun resumeAfterFamilyMode() {
+        if (!familyModePaused || FamilyModeManager.isFamilyModeActive(this) || ExamProtectionManager.isSuspended(this)) return
+        familyModePaused = false
+        startEnforcementLoop()
+        resumeApkUpdateStream()
+    }
+
     @Synchronized internal fun suspendTargetMonitoring() {
         monitoringTask?.cancel(false)
         monitoringTask = null
@@ -504,7 +551,7 @@ class StrictEnforcementService : Service() {
     }
 
     @Synchronized internal fun resumeTargetMonitoring() {
-        if (!isRunning.get() || FinancialSafePause.isPauseActive(this) || !isDeviceUnlockedAndInteractive()) {
+        if (!isRunning.get() || ExamProtectionManager.isSuspended(this) || FinancialSafePause.isPauseActive(this) || !isDeviceUnlockedAndInteractive()) {
             suspendTargetMonitoring()
             return
         }
@@ -546,8 +593,12 @@ class StrictEnforcementService : Service() {
             while (updateStreamRunning.get() && !Thread.currentThread().isInterrupted) {
                 val networkVersion = streamWakeVersion.get()
                 if (lastNetworkVersion != networkVersion) { failures = 0; lastNetworkVersion = networkVersion }
-                if (false && !isDeviceUnlockedAndInteractive()) {
+                if (!isDeviceUnlockedAndInteractive() && !db.isStrictSessionActive()) {
                     try { waitForStreamRetry(Long.MAX_VALUE, networkVersion) } catch (_: InterruptedException) { break }
+                    continue
+                }
+                if (SupabaseConfig.shouldSkipLegacyLanScan(this)) {
+                    try { waitForStreamRetry(60_000L, networkVersion) } catch (_: InterruptedException) { break }
                     continue
                 }
                 if (!isConnectedToNetwork()) {
@@ -588,7 +639,7 @@ class StrictEnforcementService : Service() {
                         var eventType = ""
                         val eventData = StringBuilder()
                         while (updateStreamRunning.get() && !Thread.currentThread().isInterrupted) {
-                            if (false && !isDeviceUnlockedAndInteractive()) break
+                            if (!isDeviceUnlockedAndInteractive() && !db.isStrictSessionActive()) break
                             val line = reader.readLine() ?: break
                             failures = 0 // A live stream (including heartbeats) restores normal reconnect delay.
                             when {
@@ -732,6 +783,7 @@ class StrictEnforcementService : Service() {
     }
 
     private fun postHourlyWindowNotification(eventType: String, rawPayload: String) {
+        if (ExamProtectionManager.isSuspended(this)) return
         try {
             val event = JSONObject(rawPayload)
             event.optJSONObject("daily_routine_gate")?.let { db.applyAuthoritativeRoutineGate(it) }
@@ -860,9 +912,22 @@ class StrictEnforcementService : Service() {
         // not invoke permission-penalty accounting or fabricate a usage event.
     }
 
+    private fun syncAccessibilityFloatingOverlay(a11yStatus: AccessibilityGraceManager.AccessibilityStatus) {
+        if (a11yStatus.isInterrupted) {
+            if (android.provider.Settings.canDrawOverlays(this)) {
+                FloatingAccessibilityCountdownOverlay.showOrUpdate(this, a11yStatus.effectiveCountdownMs)
+            }
+        } else {
+            FloatingAccessibilityCountdownOverlay.hide()
+            FloatingAccessibilityFlashCardOverlay.hide()
+        }
+    }
+
     private fun enforceDisciplineTick() {
+        if (ExamProtectionManager.isSuspended(this)) return
         YouTubeRewardManager.tick(applicationContext)
-        AccessibilityGraceManager.checkAccessibilityState(this)
+        val tickA11yStatus = AccessibilityGraceManager.checkAccessibilityState(this)
+        syncAccessibilityFloatingOverlay(tickA11yStatus)
 
         val monitoringStatus = TargetAppMonitoringPolicy.monitoringStatus(this)
         if (monitoringStatus != lastMonitoringStatus) {
@@ -1013,6 +1078,8 @@ class StrictEnforcementService : Service() {
         if (BackgroundMusicRestrictionManager.isMonitoredPlaybackPackage(fgPkg)) {
             BackgroundMusicRestrictionManager.onTargetAppForegrounded(this, fgPkg)
         }
+        StrictBotOverlayController.pauseMediaAudio(this, fgPkg)
+        StrictBotOverlayController.showStrictBotPopup(this, decision)
         FloatingDisciplineBotOverlay.updateForForegroundApp(this, fgPkg)
     }
 
@@ -1062,6 +1129,7 @@ class StrictEnforcementService : Service() {
         try { unregisterReceiver(prepareSessionReceiver) } catch (_: Exception) {}
         try { commandPollTask?.cancel(false) } catch (_: Exception) {}
         commandPollTask = null
+        SupabaseRealtimeClient.disconnect("service_destroyed")
         getSharedPreferences(TargetAppMonitoringPolicy.PREFERENCES, Context.MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(monitoringPreferencesListener)
         executor?.shutdownNow()
         clearTargetOverlay()
@@ -1145,7 +1213,11 @@ class StrictEnforcementService : Service() {
         if (scheduler.isShutdown || commandPollTask?.let { !it.isCancelled && !it.isDone } == true) return
         commandPollTask = scheduler.scheduleWithFixedDelay({
             try {
-                if (isRunning.get() && HardwareDeviceVerifier.isNetworkOrWifiAvailable(this@StrictEnforcementService)) {
+                if (SupabaseConfig.shouldSkipLegacyLanScan(this@StrictEnforcementService)) return@scheduleWithFixedDelay
+                if (!StrictRecordsPowerManager.isBackgroundPollingAllowed(this@StrictEnforcementService) && !db.isStrictSessionActive()) {
+                    return@scheduleWithFixedDelay
+                }
+                if (isRunning.get() && isDeviceUnlockedAndInteractive() && HardwareDeviceVerifier.isNetworkOrWifiAvailable(this@StrictEnforcementService)) {
                     val reg = db.getDeviceRegistration()
                     val devId = reg?.optString("device_id").orEmpty()
                     val devToken = reg?.optString("device_token").orEmpty()
@@ -1155,7 +1227,7 @@ class StrictEnforcementService : Service() {
                     }
                 }
             } catch (_: Exception) {}
-        }, 1000, 3500, TimeUnit.MILLISECONDS)
+        }, 5_000, 15_000, TimeUnit.MILLISECONDS)
     }
 
     internal fun pollAndExecuteAdminCommands(manager: AppUpdateManager, deviceId: String, deviceToken: String) {

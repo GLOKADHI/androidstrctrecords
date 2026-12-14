@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.accessibilityservice.AccessibilityService
@@ -6,6 +8,7 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -25,6 +28,15 @@ import java.util.concurrent.Executors
 class StrictAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile var activeInstance: StrictAccessibilityService? = null
+        @Volatile var lastConnectedElapsedMs: Long = 0L
+        @Volatile var lastHeartbeatElapsedMs: Long = 0L
+        @Volatile var lastDisconnectedElapsedMs: Long = 0L
+
+        fun isBoundAndOperational(): Boolean = activeInstance != null
+
+        fun recordHeartbeat(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+            lastHeartbeatElapsedMs = nowElapsedMs
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -56,7 +68,10 @@ class StrictAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        val connectedElapsed = SystemClock.elapsedRealtime()
         activeInstance = this
+        lastConnectedElapsedMs = connectedElapsed
+        lastHeartbeatElapsedMs = connectedElapsed
         StrictWidgetUpdates.request(applicationContext, "monitoring")
         preferences.registerOnSharedPreferenceChangeListener(selectionListener)
         if (!TargetAppMonitoringPolicy.hasUsageConsent(this)) {
@@ -68,9 +83,7 @@ class StrictAccessibilityService : AccessibilityService() {
         refreshPackageFilter()
         BankingBreakController.restore(this)
         StrictEnforcementService.start(applicationContext)
-        AccessibilityGraceManager.onAccessibilityReconnected(this)
-        FloatingAccessibilityCountdownOverlay.hide()
-        AccessibilityWarningOverlay.hide()
+        AccessibilityLifecycleCoordinator.onAccessibilityServiceConnected(applicationContext)
         Log.i("StrictRestriction", "platform=Android accessibility=connected")
 
         val now = System.currentTimeMillis()
@@ -108,12 +121,13 @@ class StrictAccessibilityService : AccessibilityService() {
         setServiceInfo(info)
     }
 
+    private fun isSystemIgnored(p: String): Boolean =
+        p.isBlank() || p in setOf(
+            "android", "com.android.systemui", "com.samsung.android.honeyboard",
+            "com.google.android.inputmethod.latin", "com.samsung.android.app.cocktailbarservice"
+        ) || p == packageName
+
     fun detectCurrentForegroundPackage(): String? {
-        fun isSystemIgnored(p: String): Boolean =
-            p.isBlank() || p in setOf(
-                "android", "com.android.systemui", "com.samsung.android.honeyboard",
-                "com.google.android.inputmethod.latin", "com.samsung.android.app.cocktailbarservice"
-            ) || p == packageName
 
         try {
             val root = rootInActiveWindow
@@ -238,6 +252,24 @@ class StrictAccessibilityService : AccessibilityService() {
         return readForegroundWindowPackage()
     }
 
+    fun detectPipPackage(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        try {
+            val winList = windows
+            if (!winList.isNullOrEmpty()) {
+                for (w in winList) {
+                    if (w.isInPictureInPictureMode) {
+                        val p = w.root?.packageName?.toString() ?: w.title?.toString()
+                        if (!p.isNullOrBlank() && !isSystemIgnored(p)) {
+                            return p
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {}
+        return null
+    }
+
     private fun readForegroundWindowPackage(): String? {
         val now = System.currentTimeMillis()
         val usage = UsageAccessMonitor.foreground(now)
@@ -290,6 +322,8 @@ class StrictAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        recordHeartbeat()
+        if (ExamProtectionManager.isSuspended(this) || FamilyModeManager.isFamilyModeActive(this)) return
         if (event == null) return
         val eventType = event.eventType
         if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
@@ -364,6 +398,7 @@ class StrictAccessibilityService : AccessibilityService() {
     }
 
     private fun evaluateCurrentTarget() {
+        if (ExamProtectionManager.isSuspended(this) || FamilyModeManager.isFamilyModeActive(this)) { FloatingDisciplineBotOverlay.hide(); StrictBotOverlayController.hidePopupImmediate(); return }
         handler.removeCallbacks(reevaluate)
         if (activeInstance !== this) return
         if (FinancialSafePause.isPauseActive(this)) {
@@ -378,6 +413,37 @@ class StrictAccessibilityService : AccessibilityService() {
         StrictBotOverlayController.hidePopupImmediate()
             return
         }
+        // Check for Picture-in-Picture (PiP) video playback first
+        val pipPkg = detectPipPackage()
+        if (!pipPkg.isNullOrBlank()) {
+            val isPipMonitored = TargetAppMonitoringPolicy.isTargetPackage(pipPkg) ||
+                pipPkg in MediaRestrictionPolicyEngine.VIDEO_AND_OTT_PACKAGES ||
+                pipPkg in MediaRestrictionPolicyEngine.SOCIAL_VIDEO_PACKAGES
+            if (isPipMonitored) {
+                val isYouTubePip = (pipPkg == "com.google.android.youtube" || pipPkg.contains("youtube"))
+                if (isYouTubePip && YouTubeRewardManager.isYouTubeActive(this)) {
+                    Log.i("StrictRestriction", "Authorized YouTube PiP playback permitted under active YouTube reward lease.")
+                } else {
+                    val db = StrictRecordsLocalDb.getInstance(applicationContext)
+                    val pipDecision = DisciplineScoringRules.evaluateRestrictionDecision(
+                        score = db.getScore(db.nowDate(), false),
+                        packageNameOrApp = pipPkg,
+                        appLocks = db.getRemoteAppLocks(),
+                        isEducationalUnlockActive = db.isEducationalUnlockActive(),
+                        context = this,
+                        db = db
+                    )
+                    if (pipDecision.isRestricted) {
+                        Log.w("StrictRestriction", "Restricted PiP detected for $pipPkg! Enforcing playback pause.")
+                        StrictBotOverlayController.pauseMediaAudio(this, pipPkg)
+                        BackgroundMusicRestrictionManager.checkAndEnforceMusicRestrictions(this, "pip_detected")
+                        StrictBotOverlayController.showStrictBotPopup(this, pipDecision)
+                        return
+                    }
+                }
+            }
+        }
+
         val pkg = confirmedForegroundPackage()
         if (pkg == null) {
             StrictBotOverlayController.onForegroundUncertain(this)
@@ -390,10 +456,10 @@ class StrictAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Strict Session Cross-Device Phone Usage Monitoring
+        // Strict Session Cross-Device Phone Usage Monitoring (fallback only when dedicated monitoring service is absent)
         try {
             val dbEngine = StrictRecordsLocalDb.getInstance(this)
-            if (dbEngine.isStrictSessionActive()) {
+            if (dbEngine.isStrictSessionActive() && !AndroidStrictMonitoringService.isServiceRunning) {
                 val isOwnApp = pkg == packageName
                 val isSystemApp = pkg in setOf(
                     "android", "com.android.systemui", "com.samsung.android.honeyboard",
@@ -496,6 +562,105 @@ class StrictAccessibilityService : AccessibilityService() {
         }
     }
 
+    // ── HEALTH EVIDENCE SAFE NAVIGATION API ──
+
+    fun safeFindNodeByText(text: String, exact: Boolean = false): android.view.accessibility.AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        return findNodeRecursive(root) { node ->
+            val nodeText = node.text?.toString() ?: ""
+            val nodeDesc = node.contentDescription?.toString() ?: ""
+            if (exact) {
+                nodeText.equals(text, ignoreCase = true) || nodeDesc.equals(text, ignoreCase = true)
+            } else {
+                nodeText.contains(text, ignoreCase = true) || nodeDesc.contains(text, ignoreCase = true)
+            }
+        }
+    }
+
+    fun safeFindScrollableNode(): android.view.accessibility.AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        return findNodeRecursive(root) { node ->
+            node.isScrollable
+        }
+    }
+
+    private fun findNodeRecursive(
+        node: android.view.accessibility.AccessibilityNodeInfo,
+        predicate: (android.view.accessibility.AccessibilityNodeInfo) -> Boolean
+    ): android.view.accessibility.AccessibilityNodeInfo? {
+        if (predicate(node)) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findNodeRecursive(child, predicate)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    fun getAllVisibleTexts(): List<String> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val list = mutableListOf<String>()
+        collectTextsRecursive(root, list)
+        return list
+    }
+
+    private fun collectTextsRecursive(
+        node: android.view.accessibility.AccessibilityNodeInfo,
+        out: MutableList<String>
+    ) {
+        val t = node.text?.toString()?.trim()
+        if (!t.isNullOrBlank()) out.add(t)
+        val d = node.contentDescription?.toString()?.trim()
+        if (!d.isNullOrBlank() && d != t) out.add(d)
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectTextsRecursive(child, out)
+        }
+    }
+
+    fun performSafeClick(
+        node: android.view.accessibility.AccessibilityNodeInfo,
+        actionType: HealthNavigationPolicy.ReadOnlyActionType
+    ): Boolean {
+        val fgPkg = detectCurrentForegroundPackage()
+        val validation = HealthNavigationPolicy.validateNodeAction(node, actionType, fgPkg)
+        if (!validation.isPermitted) {
+            Log.w("StrictAccessibilityService", "SafeClick rejected by policy: ${validation.reason}")
+            return false
+        }
+        var target: android.view.accessibility.AccessibilityNodeInfo? = node
+        while (target != null && !target.isClickable) {
+            target = target.parent
+        }
+        val clickTarget = target ?: node
+        return clickTarget.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
+    fun performSafeScrollDown(): Boolean {
+        val scrollable = safeFindScrollableNode()
+        if (scrollable != null) {
+            return scrollable.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val metrics = resources.displayMetrics
+            val width = metrics.widthPixels.toFloat()
+            val height = metrics.heightPixels.toFloat()
+            val path = android.graphics.Path().apply {
+                moveTo(width / 2f, height * 0.75f)
+                lineTo(width / 2f, height * 0.25f)
+            }
+            val gesture = android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 300))
+                .build()
+            return dispatchGesture(gesture, null, null)
+        }
+        return false
+    }
+
+    fun performSafeBack(): Boolean {
+        return performGlobalAction(GLOBAL_ACTION_BACK)
+    }
+
     override fun onInterrupt() {
         packageEvents.clear(System.currentTimeMillis())
         FloatingDisciplineBotOverlay.hide()
@@ -508,12 +673,15 @@ class StrictAccessibilityService : AccessibilityService() {
         handler.removeCallbacks(reevaluate)
         handler.removeCallbacks(bankingResumeCheck)
         bankingCheckPending = false
-        if (activeInstance === this) activeInstance = null
+        if (activeInstance === this) {
+            activeInstance = null
+            lastDisconnectedElapsedMs = SystemClock.elapsedRealtime()
+        }
         StrictWidgetUpdates.request(applicationContext,"monitoring")
         FloatingDisciplineBotOverlay.hide()
         StrictBotOverlayController.hidePopupImmediate()
         StrictEnforcementService.start(applicationContext)
-        AccessibilityGraceManager.checkAccessibilityState(this)
+        AccessibilityLifecycleCoordinator.onAccessibilityServiceDisconnected(applicationContext)
         return super.onUnbind(intent)
     }
 
@@ -525,11 +693,14 @@ class StrictAccessibilityService : AccessibilityService() {
         handler.removeCallbacks(reevaluate)
         handler.removeCallbacks(bankingResumeCheck)
         bankingCheckPending = false
-        if (activeInstance === this) activeInstance = null
+        if (activeInstance === this) {
+            activeInstance = null
+            lastDisconnectedElapsedMs = SystemClock.elapsedRealtime()
+        }
         FloatingDisciplineBotOverlay.hide()
         StrictBotOverlayController.hidePopupImmediate()
         StrictEnforcementService.start(applicationContext)
-        AccessibilityGraceManager.checkAccessibilityState(this)
+        AccessibilityLifecycleCoordinator.onAccessibilityServiceDisconnected(applicationContext)
         super.onDestroy()
     }
 }

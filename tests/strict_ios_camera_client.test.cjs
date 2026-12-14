@@ -16,6 +16,7 @@ function fixture(options={}){
  const window={isSecureContext:options.secure!==false,addEventListener:(name,fn)=>windowEvents[name]=fn};window.self=window;window.top=window;
  const navigator={mediaDevices:{getUserMedia:async constraints=>{mediaCalls.push(constraints);if(options.mediaError)throw Object.assign(Error(options.mediaError),{name:options.mediaError});return stream;}},permissions:{query:async()=>({state:'prompt'})}};
  class WebSocket{
+  static OPEN=1;static CONNECTING=0;static CLOSED=3;
   constructor(url){this.url=url;this.readyState=0;this.sent=[];sockets.push(this);}
   send(value){this.sent.push(JSON.parse(value));}
   close(){this.readyState=3;this.closed=true;}
@@ -36,7 +37,7 @@ function fixture(options={}){
  const session=new Map();
  if(options.timerJoin)session.set('strictrecords.ios.join.token','obsolete-enrollment-token');
  const sandbox={window,document,navigator,crypto:require('node:crypto').webcrypto,location:{protocol:options.secure===false?'http:':'https:',host:'camera.example.test',hash:options.timerJoin?'#timer-enrollment-token':options.noToken?'':'#one-time-secret',search:'?preparation_id=prep-1',pathname:'/ios-camera'},
- history:{replaceState(...args){sandbox.cleanedURL=args.at(-1);const url=new URL(sandbox.cleanedURL,'https://camera.example.test');Object.assign(sandbox.location,{hash:url.hash,search:url.search,pathname:url.pathname});}},localStorage:{getItem:key=>{if(options.blockedStorage)throw Error('Storage blocked');return storage.get(key)||null;},setItem:(key,value)=>{if(options.blockedStorage)throw Error('Storage blocked');storage.set(key,value);},removeItem:key=>{if(options.blockedStorage)throw Error('Storage blocked');storage.delete(key);}},sessionStorage:{getItem:key=>{if(options.blockedStorage)throw Error('Storage blocked');return session.get(key)||null;},setItem:(key,value)=>{if(options.blockedStorage)throw Error('Storage blocked');session.set(key,value);},removeItem:key=>{if(options.blockedStorage)throw Error('Storage blocked');session.delete(key);}},URLSearchParams,AbortController,RTCPeerConnection:Peer,WebSocket,console,
+ Math:Object.assign(Object.create(Math),{random:()=>0.5}),history:{replaceState(...args){sandbox.cleanedURL=args.at(-1);const url=new URL(sandbox.cleanedURL,'https://camera.example.test');Object.assign(sandbox.location,{hash:url.hash,search:url.search,pathname:url.pathname});}},localStorage:{getItem:key=>{if(options.blockedStorage)throw Error('Storage blocked');return storage.get(key)||null;},setItem:(key,value)=>{if(options.blockedStorage)throw Error('Storage blocked');storage.set(key,value);},removeItem:key=>{if(options.blockedStorage)throw Error('Storage blocked');storage.delete(key);}},sessionStorage:{getItem:key=>{if(options.blockedStorage)throw Error('Storage blocked');return session.get(key)||null;},setItem:(key,value)=>{if(options.blockedStorage)throw Error('Storage blocked');session.set(key,value);},removeItem:key=>{if(options.blockedStorage)throw Error('Storage blocked');session.delete(key);}},URLSearchParams,AbortController,RTCPeerConnection:Peer,WebSocket,console,
  setTimeout(fn,delay){const id=++timerID;timers.set(id,{fn,delay});return id;},clearTimeout(id){timers.delete(id);},
  setInterval(fn,delay){const id=++timerID;timers.set(id,{fn,delay});return id;},clearInterval(id){timers.delete(id);},
  fetch:async(url,request)=>{const body=JSON.parse(request.body);apiCalls.push({url,request,body});const denied=(url.endsWith('/grant')&&options.grantDenied)||(url.endsWith('/heartbeat')&&options.timerDisconnected);return{ok:!denied,status:denied?409:200,json:async()=>denied?{success:false,error:'Windows unavailable.'}:url.endsWith('/join')?{...binding,success:true}:({success:true,token:'fresh-camera-token',camera_credential:'camera-secret',preparation_id:'prep-1',session_id:'session-1',credential_expires_at:Date.now()+180000,timer:{remaining_seconds:321,label:'Focus session'},ice_servers:[{urls:'turns:relay.example.test',username:'short-lived',credential:'relay-secret'}]})};}};
@@ -50,6 +51,75 @@ function fixture(options={}){
  }else vm.runInContext(source,sandbox);
  return{...sandbox,camera:window.strictIOSCamera,bootstrapDone,nodes,events,windowEvents,apiCalls,mediaCalls,sockets,peers,track,stream,timers,storage,session};
 }
+
+test('live frame confirmations do not flood signaling stage events',async()=>{
+ const f=fixture();await f.camera.start();const socket=f.sockets[0];socket.open();
+ socket.receive({type:'authenticated'});await tick();
+ for(let sequence=1;sequence<=200;sequence++)socket.receive({type:'receiver_frames',session_id:'session-1',frames_received:sequence});
+ await tick();
+ assert.equal(socket.sent.filter(m=>m.type==='stage_event'&&m.stage==='23_windows_camera_inference_processing').length,1);
+ assert(socket.sent.length<35,'live video must stay below the server signaling rate limit');
+});
+
+test('control reconnect preserves the established camera peer',async()=>{
+ const f=fixture();await f.camera.start();const socket=f.sockets[0];socket.open();
+ socket.receive({type:'authenticated'});await tick();const firstPeer=f.peers[0];
+ f.camera.connect();await tick();
+ assert.equal(f.sockets.length,1);assert.notEqual(firstPeer.closed,true);
+ assert.equal(f.peers.length,1);assert.equal(socket.sent.filter(m=>m.type==='offer').length,1);
+});
+
+test('background resume can reuse the control socket without waiting for an absent reauth acknowledgement',async()=>{
+ const f=fixture();await f.camera.start();const socket=f.sockets[0];socket.open();socket.receive({type:'authenticated'});await tick();
+ f.camera.pause();await f.camera.start();await tick();
+ assert.equal(f.sockets.length,1);assert.equal(f.peers.length,2);
+ assert.equal(socket.sent.filter(m=>m.type==='offer').length,2);
+});
+
+test('stale SDP answers cannot be installed on a replacement camera peer',async()=>{
+ const f=fixture();await f.camera.start();const socket=f.sockets[0];socket.open();socket.receive({type:'authenticated'});await tick();
+ const oldConnection=f.camera.negotiation.connectionId;f.camera.disconnectTransport();f.camera.connect();await tick();
+ socket.receive({type:'answer',connection_id:oldConnection,sdp:'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'});await tick();
+ assert.equal(f.peers[1].remoteDescription,undefined);
+});
+
+test('duplicate recovery signals do not consume multiple retry attempts',async()=>{
+ const f=fixture();await f.camera.start();f.camera.reconnect('first');f.camera.reconnect('duplicate');
+ assert.equal(f.camera.reconnectAttempt,1);
+});
+
+test('WebSocket closure preserves close code for diagnosing the next attempt',async()=>{
+ const f=fixture();await f.camera.start();const socket=f.sockets[0];socket.open();
+ socket.onclose({code:4003,wasClean:true,reason:'not persisted'});
+ assert.equal(f.camera.diagnostics.websocket_close_code,4003);
+ assert.equal(f.camera.diagnostics.websocket_close_clean,true);
+ assert.equal(f.camera.reconnectAttempt,1);
+});
+
+test('bounded backoff continues recovery without releasing capture after five attempts',async()=>{
+ const f=fixture();await f.camera.start();f.camera.reconnectAttempt=5;f.camera.reconnect('failed again');
+ assert.equal(f.camera.state,'IOS_RECONNECTING');assert.equal(f.camera.stream,f.stream);
+ assert.equal(f.camera.reconnectAttempt,6);assert([...f.timers.values()].some(t=>t.delay===30000));
+});
+
+test('diagnostic events use a separate opt-in channel without SDP or close reasons',async()=>{
+ const f=fixture();await f.camera.start();assert(!f.apiCalls.some(c=>c.url==='/preview/events'));
+ f.window.strictIOSDiagnostics={endpoint:'/preview/events',credential:'isolated-test-credential'};
+ const socket=f.sockets[0];socket.open();socket.onclose({code:1006,wasClean:false,reason:'secret-close-reason'});
+ const event=f.apiCalls.find(c=>c.url==='/preview/events'&&c.body.event.event==='signaling_closed');assert(event);
+ assert.equal(event.body.event.close_code,1006);
+ const exported=JSON.stringify(event.body.event);assert(!exported.includes('secret'));assert(!exported.includes('sdp'));
+});
+
+test('timer and media acknowledgements dispatch independently of camera frame messages',async()=>{
+ const f=fixture();await f.camera.start();const socket=f.sockets[0];socket.open();
+ socket.receive({type:'IOS_TIMER_HEARTBEAT_ACK',success:true,session_id:'real-study',authoritative_timer_state:{session_id:'real-study',remaining_seconds:234,running:false}});
+ await f.camera.sendMediaHeartbeat();socket.receive({type:'IOS_MEDIA_HEARTBEAT_ACK',heartbeat_seq:f.camera.mediaHeartbeatSeq});await tick();
+ assert.equal(f.camera.timerSnapshot.session_id,'real-study');assert.equal(f.nodes.get('companionTimer').textContent,'03:54');
+ assert(f.camera.lastMediaHeartbeatAck>0);assert.equal(f.camera.confirmedFrames,false);
+ socket.receive({type:'IOS_TIMER_HEARTBEAT_ACK',success:false,authoritative_timer_state:{}});await tick();
+ assert.equal(f.camera.timerSnapshot.remaining_seconds,234);
+});
 test('opening page records invitation metadata but never captures camera or redeems automatically',async()=>{
  const f=fixture();await tick();assert(!f.cleanedURL?.includes('one-time-secret'));
  assert.equal(f.mediaCalls.length,0);assert.equal(f.apiCalls.filter(call=>call.url==='/ios-camera/opened').length,1);assert.equal(f.apiCalls.filter(call=>call.url==='/ios-camera/redeem').length,0);assert.equal(f.camera.state,'IOS_INVITE_OPENED');
@@ -79,13 +149,13 @@ test('streaming requires Windows frame confirmation, not connected signaling or 
  socket.receive({type:'receiver_frames',session_id:'session-1',frames_received:3,last_frame_at:123});await tick();
  assert.equal(f.camera.state,'IOS_CAMERA_STREAMING');assert.equal(f.camera.confirmedFrames,true);
 });
-test('background interruption releases camera and preserves session for explicit resume',async()=>{
+test('background transition preserves tracks and sharing intent for OS-managed recovery',async()=>{
  const f=fixture();await f.camera.start();const credential=f.camera.credential;
  f.document.hidden=true;f.events.visibilitychange();
- assert.equal(f.track.stopped,true);assert.equal(f.camera.stream,null);assert.equal(f.camera.state,'IOS_CAMERA_INTERRUPTED');
+ assert.notEqual(f.track.stopped,true);assert.equal(f.camera.stream,f.stream);assert.equal(f.camera.wanted,true);
  assert.equal(f.camera.credential,credential);assert.equal(f.camera.sessionID,'session-1');
  f.document.hidden=false;f.events.visibilitychange();await tick();
- assert.equal(f.mediaCalls.length,1);assert.match(f.nodes.get('cameraHelp').textContent,/Resume/);
+ assert.equal(f.mediaCalls.length,1);assert.equal(f.camera.stream,f.stream);
 });
 test('stop action ends capture and transport without clearing the registered timer',async()=>{
  const f=fixture();await f.camera.start();const socket=f.sockets[0];socket.open();f.camera.stop();
@@ -238,4 +308,21 @@ test('combined enrollment and explicit camera request work when browser storage 
  await camera.start();assert.equal(f.mediaCalls.length,1);
  assert.equal(f.mediaCalls[0].audio,false);
  assert(f.apiCalls.some(c=>c.url.endsWith('/grant')));
+});
+
+test('signaling socket replacement retains the same authenticated media peer',async()=>{
+ const f=fixture();await f.camera.start();const first=f.sockets[0];first.open();first.receive({type:'authenticated'});await tick();
+ const peer=f.camera.peer;first.onclose({code:1006,wasClean:false});
+ assert.equal(f.camera.peer,peer);assert.notEqual(peer.closed,true);
+ f.timers.get(f.camera.reconnectTimer).fn();const second=f.sockets[1];second.open();second.receive({type:'authenticated'});await tick();
+ assert.equal(f.camera.peer,peer);assert.equal(f.peers.length,1);assert.equal(f.mediaCalls.length,1);
+});
+
+test('stopping camera does not stop an independent screen peer or its control socket',async()=>{
+ const f=fixture();await f.camera.start();const socket=f.sockets[0];socket.open();socket.receive({type:'authenticated'});await tick();
+ const screen={closed:false,close(){this.closed=true;}};
+ f.camera.screenSharingWanted=true;f.camera.screenPeer=screen;f.camera.screenStream={getVideoTracks:()=>[{}]};
+ f.camera.stop();
+ assert.equal(f.camera.screenPeer,screen);assert.equal(screen.closed,false);assert.notEqual(socket.closed,true);
+ const stop=socket.sent.find(m=>m.type==='IOS_CAMERA_STOPPED');assert.equal(stop.user_initiated,true);
 });

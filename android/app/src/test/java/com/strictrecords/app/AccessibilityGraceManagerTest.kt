@@ -160,6 +160,7 @@ class AccessibilityGraceManagerTest {
         AccessibilityGraceManager.setUsageEventsProviderForTesting(testUsageProvider)
         AccessibilityGraceManager.setAlarmSchedulerForTesting(testAlarmScheduler)
         AccessibilityGraceManager.setNotificationPosterForTesting(testNotificationPoster)
+        AccessibilityGraceManager.setSessionSuspensionCheckerForTesting { false }
         AccessibilityGraceManager.setSelectedPackagesForTesting(setOf(
             "com.instagram.android", "com.google.android.youtube", "com.spotify.music", "com.sec.android.app.music"
         ))
@@ -843,5 +844,103 @@ class AccessibilityGraceManagerTest {
             assertEquals("Elapsed ${c.elapsedSec}s overdueSeconds mismatch", c.expectedOverdueSec, ui.overdueSeconds)
             assertEquals("Elapsed ${c.elapsedSec}s recordedPenaltyPoints mismatch", c.expectedCumulativePenalty, ui.recordedPenaltyPoints)
         }
+    }
+
+    @Test
+    fun test23_rebootAndForceRescheduleAlarm_reRegistersExactAlarmAndRecordsExpiryAndRecovery() {
+        testServiceChecker.isEnabled = false
+        testServiceChecker.isConnected = false
+        val t0 = testClock.currentTimeMillis()
+
+        val initial = AccessibilityGraceManager.checkAccessibilityState(mockContext)
+        assertEquals(1, testAlarmScheduler.scheduledAlarms.size)
+        val epId = initial.episodeId
+
+        // Simulate device reboot while still within grace -> AlarmManager in OS is cleared, so BootReceiver passes forceRescheduleAlarm=true
+        testClock.advance(120_000L)
+        testClock.elapsedMs = 5_000L
+        val afterBoot = AccessibilityGraceManager.checkAccessibilityState(mockContext, forceRescheduleAlarm = true)
+        assertEquals(2, testAlarmScheduler.scheduledAlarms.size)
+        assertEquals(t0 + 300_000L, testAlarmScheduler.scheduledAlarms[1].first)
+        assertEquals(180_000L, afterBoot.remainingGraceMs)
+
+        // Expire countdown -> records expiry enforcement once cleanly & prevents duplicate expiry markers
+        testClock.advance(240_000L) // t0 + 360_000ms
+        AccessibilityGraceManager.reconcileInterruption(mockContext)
+        AccessibilityGraceManager.reconcileInterruption(mockContext)
+        assertTrue(testStore.getBoolean("expiry_enforced_$epId", false))
+        assertEquals(1, testLedgerWriter.recordedPenalties.size)
+
+        // Restore accessibility -> cancels alarm and records recovery timestamp
+        testServiceChecker.isEnabled = true
+        testServiceChecker.isConnected = true
+        val restored = AccessibilityGraceManager.checkAccessibilityState(mockContext)
+        assertFalse(restored.isInterrupted)
+        assertTrue(testAlarmScheduler.cancelled)
+        assertTrue(testStore.getLong("last_recovery_wall_ms", 0L) > 0L)
+        assertEquals(epId, testStore.getString("last_recovery_episode_id", ""))
+    }
+
+    @Test
+    fun test26_recoveryAllowedDuringFinancialSafePause_clearsInterruptionAndAlarm() {
+        testServiceChecker.isEnabled = false
+        testServiceChecker.isConnected = false
+
+        val interrupted = AccessibilityGraceManager.checkAccessibilityState(mockContext)
+        assertTrue(interrupted.isInterrupted)
+        val epId = testStore.getString("episode_id", "")
+        assertFalse(epId.isNullOrBlank())
+
+        // Opening Android Settings to re-enable Accessibility triggers FinancialSafePause
+        testServiceChecker.isFinancialPause = true
+        testServiceChecker.isEnabled = true
+        testServiceChecker.isConnected = true
+        testAlarmScheduler.cancelled = false
+
+        val afterRestore = AccessibilityGraceManager.checkAccessibilityState(mockContext)
+        assertFalse(afterRestore.isInterrupted)
+        assertFalse(testStore.getBoolean("is_interrupted", true))
+        assertTrue(testAlarmScheduler.cancelled)
+        assertEquals(epId, testStore.getString("last_recovery_episode_id", ""))
+        assertTrue(testStore.getLong("last_recovery_wall_ms", 0L) > 0L)
+    }
+
+    @Test
+    fun test27_recoveredEpisodeAndTransientRebind_neverComputeOverdueZero() {
+        // Episode 1 interrupted and recovered
+        testServiceChecker.isEnabled = false
+        testServiceChecker.isConnected = false
+        AccessibilityGraceManager.checkAccessibilityState(mockContext)
+
+        testClock.advance(10_000L)
+        testServiceChecker.isEnabled = true
+        testServiceChecker.isConnected = true
+        val recovered = AccessibilityGraceManager.checkAccessibilityState(mockContext)
+        assertFalse(recovered.isInterrupted)
+
+        // Advance 20 minutes past old interrupted timestamp
+        testClock.advance(20 * 60_000L)
+
+        // Even if getUiStatus is called during !isInterrupted outage before startGracePeriod,
+        // stale previous-episode timestamps must NOT yield 0ms / Overdue 00:00
+        testServiceChecker.isEnabled = false
+        testServiceChecker.isConnected = false
+        val preStartUi = AccessibilityGraceManager.getUiStatus(mockContext)
+        assertEquals(300_000L, preStartUi.effectiveCountdownMs)
+
+        // Fresh episode starts cleanly at 5:00 -> 4:59 -> 4:58 -> 4:57 -> 4:56
+        val ep2Start = AccessibilityGraceManager.checkAccessibilityState(mockContext)
+        assertTrue(ep2Start.isInterrupted)
+        assertEquals(300_000L, ep2Start.effectiveCountdownMs)
+        assertEquals("05:00", FloatingAccessibilityCountdownOverlay.formatCountdown(ep2Start.effectiveCountdownMs))
+
+        testClock.advance(1_000L)
+        assertEquals("04:59", FloatingAccessibilityCountdownOverlay.formatCountdown(AccessibilityGraceManager.getUiStatus(mockContext).effectiveCountdownMs))
+        testClock.advance(1_000L)
+        assertEquals("04:58", FloatingAccessibilityCountdownOverlay.formatCountdown(AccessibilityGraceManager.getUiStatus(mockContext).effectiveCountdownMs))
+        testClock.advance(1_000L)
+        assertEquals("04:57", FloatingAccessibilityCountdownOverlay.formatCountdown(AccessibilityGraceManager.getUiStatus(mockContext).effectiveCountdownMs))
+        testClock.advance(1_000L)
+        assertEquals("04:56", FloatingAccessibilityCountdownOverlay.formatCountdown(AccessibilityGraceManager.getUiStatus(mockContext).effectiveCountdownMs))
     }
 }

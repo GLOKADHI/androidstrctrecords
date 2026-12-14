@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 /** Bounded commands for one identified external session. No global audio/focus or scoring writes. */

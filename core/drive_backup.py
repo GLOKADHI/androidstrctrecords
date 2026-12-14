@@ -37,7 +37,9 @@ class DriveBackupCoordinator:
         if not self.auth_manager.is_authenticated() or not sub:
             raise PermissionError('Google account is not connected')
         with self.db._connect() as conn:
-            links=conn.execute("SELECT key FROM system_config WHERE key LIKE 'google_identity_binding:%' AND value=?",(sub,)).fetchall()
+            from core.database import system_config_columns
+            kcol, vcol = system_config_columns(conn)
+            links=conn.execute(f"SELECT {kcol} FROM system_config WHERE {kcol} LIKE 'google_identity_binding:%' AND {vcol}=?",(sub,)).fetchall()
         if len(links)!=1:
             raise PermissionError('Confirm exactly one existing account for this Google identity')
         return links[0][0].split(':',1)[1],sub

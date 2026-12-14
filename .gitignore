@@ -4,6 +4,7 @@
 **/client_secret*.json
 **/credentials.json
 **/service-account*.json
+**/*firebase-adminsdk*.json
 **/points-cloud-binding*.json
 **/points-provisioning*.json
 **/client.enc
@@ -26,6 +27,8 @@ cloud_points/.env
 !/NATIVE_BROWSER_CONNECTION.md
 !/AUDIT_TEST_PLAN.md
 !/PRE_BETA_AUDIT_REPORT.md
+!/firestore.rules
+!/admin/
 !/core/
 !/windows/
 !/android/
@@ -116,6 +119,7 @@ cloud_points/.env
 **/client_secret*.json
 **/google_client_config.json
 **/service-account*.json
+**/*firebase-adminsdk*.json
 **/points-cloud-binding*.json
 **/points-provisioning*.json
 *.db
@@ -152,6 +156,7 @@ cloud_points/.env
 *.gguf
 *.ckpt
 *.tflite
+*.litertlm
 *.bin
 *.mp4
 *.mov

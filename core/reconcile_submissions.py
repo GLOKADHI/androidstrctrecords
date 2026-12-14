@@ -252,6 +252,65 @@ def reconcile_historical_submissions(
     return final_report
 
 
+def sync_resumable_upload_ledger_states(
+    db: Any,
+    resumable_service: Any = None,
+    is_dev_mode: bool = False,
+) -> Dict[str, Any]:
+    """
+    Reconciles `resumable_proof_uploads` rows waiting in `PENDING_LEDGER_COMMIT`
+    against committed `score_events` / `proof_reviews`, advancing confirmed rows
+    to `points_transaction_status = 'CREDITED'` and `analysis_stage = 'COMPLETED'`.
+    """
+    if resumable_service is None:
+        from core.resumable_upload_service import resumable_upload_service
+        resumable_service = resumable_upload_service
+
+    dev_flag = 1 if is_dev_mode else 0
+    checked = 0
+    credited = 0
+    credited_ids: List[str] = []
+
+    with db._connect() as conn:
+        pending_rows = conn.execute(
+            """
+            SELECT submission_id, evidence_id, activity_id, date
+            FROM resumable_proof_uploads
+            WHERE state = 'APPROVED' AND points_transaction_status = 'PENDING_LEDGER_COMMIT'
+            """
+        ).fetchall()
+
+        for row in pending_rows:
+            checked += 1
+            sub_id = row["submission_id"]
+            ev_id = row["evidence_id"] or f"ev_{sub_id}"
+            se = conn.execute(
+                """
+                SELECT points FROM score_events
+                WHERE is_dev_mode = ?
+                  AND event_type IN ('PROOF_APPROVED', 'TASK_VERIFIED')
+                  AND points > 0
+                  AND (evidence_id = ? OR event_id = ? OR audit_json LIKE ?)
+                ORDER BY rowid DESC LIMIT 1
+                """,
+                (dev_flag, ev_id, f"pts_award_{sub_id}", f"%{sub_id}%"),
+            ).fetchone()
+            if se is not None and int(se["points"] or 0) > 0:
+                resumable_service.confirm_points_ledger_commit(
+                    submission_id=sub_id,
+                    points_awarded=int(se["points"]),
+                    transaction_status="CREDITED",
+                )
+                credited += 1
+                credited_ids.append(sub_id)
+
+    return {
+        "checked": checked,
+        "credited": credited,
+        "credited_submission_ids": credited_ids,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="StrictRecords Historical Submissions Reconciliation")
     parser.add_argument("--date", help="Specific date to reconcile (YYYY-MM-DD)")

@@ -27,8 +27,10 @@ class RestoredWindowStatesTests(unittest.TestCase):
         self.assertEqual(row["eligibility_status"], "ELIGIBLE")
 
     def test_morning_cutoff_is_0930(self):
-        window = self.tw.calculate_wakeup_activity_window(self.date, "09:00")
-        self.assertEqual(window["window_end"], f"{self.date}T09:30:00+05:30")
+        holiday_win = self.tw.calculate_wakeup_activity_window(self.date, "09:00")
+        self.assertEqual(holiday_win["window_end"], f"{self.date}T09:00:00+05:30")
+        college_win = self.tw.calculate_wakeup_activity_window(self.date, "09:00", attends_college=True)
+        self.assertEqual(college_win["window_end"], f"{self.date}T11:00:00+05:30")
 
     def test_submitted_window_keeps_submission_after_deadline(self):
         self.tw.ensure_activities_in_db(self.date, reference_now=datetime(2026, 10, 12, 8, 0, tzinfo=IST))

@@ -65,6 +65,10 @@ function serviceForUrl(value, targets) {
     const url = new URL(value);
     if (!["http:", "https:"].includes(url.protocol)) return null;
     const host = url.hostname.toLowerCase().replace(/\.$/, "");
+    // X (Twitter) explicit exception: Never restricted
+    if (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com") || host === "t.co" || host.endsWith(".t.co") || (value && (value.toLowerCase().includes("x.com/") || value.toLowerCase().includes("twitter.com/")))) {
+      return null;
+    }
     // SUN NXT daily scheduled allowance: 8:25 PM to 9:35 PM IST (Asia/Kolkata)
     if (host === "sunnxt.com" || host.endsWith(".sunnxt.com") || host.includes("sunnxt") || host === "sunnetwork.in" || host.endsWith(".sunnetwork.in") || (value && value.toLowerCase().includes("sunnxt"))) {
       if (isSunNxtScheduledWindowActiveNow()) {
@@ -123,6 +127,18 @@ async function heartbeat() {
   } catch (error) { return {success:false,connected:false,code:error.code || 'DESKTOP_UNAVAILABLE',error:error.message}; }
 }
 async function getRestriction(service, tab, fallbackUrl = "") {
+  if (service === "twitter") {
+    return {
+      service: "twitter",
+      appName: "X (Twitter)",
+      restricted: false,
+      code: "ALLOWED_BY_EXCEPTION",
+      allowed: true,
+      reason: "X (Twitter) is whitelisted from restriction.",
+      statusText: "X (Twitter) permitted",
+      checkedAt: Date.now()
+    };
+  }
   if (service === "sunnxt") {
     const isAllowed = isSunNxtScheduledWindowActiveNow();
     return {
@@ -750,6 +766,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const u = new URL(reqUrl);
         const host = u.hostname.toLowerCase();
         const fullUrl = reqUrl.toLowerCase();
+        if (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com") || host === "t.co" || host.endsWith(".t.co") || fullUrl.includes("x.com") || fullUrl.includes("twitter.com")) {
+          return {
+            success: true,
+            restricted: false,
+            isException: true,
+            allowed: true,
+            appName: "X (Twitter)",
+            reason: "X (Twitter) video playback is permitted."
+          };
+        }
         if (host === "sunnxt.com" || host.endsWith(".sunnxt.com") || host.includes("sunnxt") || host === "sunnetwork.in" || host.endsWith(".sunnetwork.in") || fullUrl.includes("sunnxt") || fullUrl.includes("sunnetwork.in")) {
           return {
             success: true,
@@ -837,6 +863,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const u = new URL(effectiveUrl);
       const host = u.hostname.toLowerCase();
       const fullEffUrl = effectiveUrl.toLowerCase();
+      if (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com") || host === "t.co" || host.endsWith(".t.co") || fullEffUrl.includes("x.com") || fullEffUrl.includes("twitter.com")) {
+        return { success: true, restricted: false, isException: true, allowed: true, appName: "X (Twitter)" };
+      }
       if (host === "sunnxt.com" || host.endsWith(".sunnxt.com") || host.includes("sunnxt") || host === "sunnetwork.in" || host.endsWith(".sunnetwork.in") || fullEffUrl.includes("sunnxt") || fullEffUrl.includes("sunnetwork.in")) {
         return { success: true, restricted: false, isSunNxt: true, allowed: true, appName: "Sun NXT" };
       }

@@ -836,6 +836,12 @@ class StrictSessionManager:
 
 
 
+    def _is_ios_required(self) -> bool:
+
+        return os.environ.get('STRICTRECORDS_IOS_REQUIRED', '0').strip() == '1'
+
+
+
     def _ios_camera_readiness(self, account, preparation_id):
 
         from windows.strict_ios_readiness import camera_readiness
@@ -879,7 +885,7 @@ class StrictSessionManager:
             running = bool(view.get('monitoring_ok') and view.get('monitoring_resumed') and state in {'ACTIVE_FOCUS', 'ADAPTIVE_COMPLETION'})
             label = (
                 'iOS status temporarily unavailable — session continues. Automatically checking connection.' if (view.get('ios_connected') is False and is_active_session) else
-                'Paused · reconnect this iPad timer' if (view.get('ios_connected') is False and not is_active_session) else
+                'Waiting for Windows to start session' if not is_active_session else
                 'Paused · return the interrupted mobile participant' if view.get('mobile_integrity_paused') else
                 'Proof window opens in' if state == 'AWAITING_PROOF_WINDOW' else
                 'Paused · Windows check pending' if state in {'ACTIVE_FOCUS', 'ADAPTIVE_COMPLETION'} and not running else
@@ -903,7 +909,11 @@ class StrictSessionManager:
 
     def get_lifecycle_state(self) -> StrictLifecycleState:
 
-        with self._lock:
+        lock = getattr(self, '_lock', None)
+        if lock is None:
+            return StrictLifecycleState.IDLE
+
+        with lock:
 
             if self.session_id and self.state in (
 
@@ -940,6 +950,8 @@ class StrictSessionManager:
 
     ) -> StrictLifecycleState:
 
+        if not isinstance(state, StrictLifecycleState):
+            raise ValueError("Lifecycle transitions require a canonical StrictLifecycleState")
         with self._lock:
 
             self._lifecycle_state = state
@@ -992,7 +1004,7 @@ class StrictSessionManager:
 
         self.precheck_details=results
 
-        if self._lifecycle_state not in (StrictLifecycleState.SESSION_ACTIVE, StrictLifecycleState.SESSION_PAUSED):
+        if self._lifecycle_state not in (StrictLifecycleState.SESSION_ACTIVE, StrictLifecycleState.SESSION_PAUSED, StrictLifecycleState.SESSION_STARTING):
 
             if results.get("all_passed"):
 
@@ -1221,6 +1233,90 @@ class StrictSessionManager:
 
 
     def start_session(self, policy_updates: Optional[Dict[str, Any]] = None,
+                      android_device_id: Optional[str] = None, monitoring_consent: bool = False,
+                      preparation_id: Optional[str] = None, acknowledge_shutdown: bool = False,
+                      grace_period: float = 3.5, **kwargs) -> Dict[str, Any]:
+        """Serialize startup and unwind failed initialization without bypassing gates."""
+        with self._lock:
+            if getattr(self, "_session_start_in_progress", False):
+                return {"success": False, "error": "Session initialization is already in progress."}
+            if self.state not in (StrictSessionState.NORMAL, StrictSessionState.ERROR):
+                return {"success": False, "error": f"Cannot start session from state: {self.state.value}"}
+            self._session_start_in_progress = True
+            self._session_start_initializing = False
+            try:
+                result = self._start_session_initialized(
+                    policy_updates, android_device_id, monitoring_consent, preparation_id,
+                    acknowledge_shutdown, grace_period, **kwargs)
+                if not result.get("success") and self._session_start_initializing:
+                    self._fail_session_start(result.get("error") or "Session initialization failed.")
+                return result
+            except Exception as error:
+                logger.exception("Strict Session initialization failed")
+                self._fail_session_start(str(error))
+                return {"success": False, "error": f"Session initialization failed: {error}",
+                        "lifecycle_state": StrictLifecycleState.SESSION_FAILED.value}
+            finally:
+                self._session_start_in_progress = False
+                self._session_start_initializing = False
+
+    def _fail_session_start(self, reason: str) -> None:
+        """Keep the original failure visible even if an individual release fails."""
+        def release(label, callback):
+            try:
+                callback()
+            except Exception:
+                logger.exception("Startup cleanup failed: %s", label)
+        if self.study.s and self.study.s.get("state") not in TERMINAL:
+            release("workflow", lambda: self.study.abort(reason, failed=True))
+        if self.session_id:
+            failed_session_id = self.session_id
+            release("session controls", lambda: self._finish_study_controls(reason))
+            # Finish may itself fail halfway; release each remaining resource independently.
+            if self.session_id:
+                self._stop_event.set()
+                release("iOS camera", lambda: self.ios_camera.stop_session(self.session_id))
+                if self._active_preparation:
+                    release("iOS preparation", lambda: self.ios_camera.stop_session(
+                        preparation_id=self._active_preparation))
+                from windows.strict_ipad_camera_monitor import IPadCameraStreamMonitor
+                from windows.strict_ipad_screen_monitor import IPadScreenShareMonitor
+                release("camera monitor", lambda: IPadCameraStreamMonitor.get_instance(
+                    self.db).stop_session_monitoring(reason=reason))
+                release("screen monitor", lambda: IPadScreenShareMonitor.get_instance(
+                    ).stop_active_session_monitoring(reason=reason))
+                release("screen track", lambda: IPadScreenShareMonitor.get_instance().stop_track())
+                if self._study_native:
+                    release("study HUD", lambda: self._study_native.host.StudyStatus(
+                        json.dumps({'visible': False})))
+                for label, callback in (
+                    ("hardware", self.study_hardware.stop),
+                    ("notifications", self.notification_filter.restore),
+                    ("keyboard", self._uninstall_keyboard_hook),
+                    ("registry", self._restore_registry_policies),
+                    ("taskbar", self._show_taskbar),
+                    ("network", self.network_policy_manager.restore_network),
+                    ("browser", self.browser_policy_manager.close_browser),
+                    ("application monitor", self.app_terminator.stop_monitoring),
+                    ("preparation", lambda: self.preparation.finish(self._active_preparation)),
+                ):
+                    release(label, callback)
+                if self.embedded_focus:
+                    release("embedded browser", self.embedded_focus.close)
+                release("state file", self._clear_state_file)
+                self.session_id = None
+            if getattr(self.study, 'mode', 'NORMAL') != 'DEMO':
+                release("session record", lambda: self.db.update_strict_session(
+                    failed_session_id, state=StrictSessionState.ERROR.value,
+                    end_time=datetime.now().isoformat(), exit_reason=reason))
+        else:
+            release("hardware", self.study_hardware.stop)
+        self._setup_monitor["active"] = False
+        self.lock_screen_active = False
+        self.state = StrictSessionState.ERROR
+        self.set_lifecycle_state(StrictLifecycleState.SESSION_FAILED, reason=reason)
+
+    def _start_session_initialized(self, policy_updates: Optional[Dict[str, Any]] = None,
 
                       android_device_id: Optional[str] = None, monitoring_consent: bool = False,
 
@@ -1280,79 +1376,78 @@ class StrictSessionManager:
 
 
 
-            # iOS Camera & Full-Screen Share Mandatory Entry Gate:
-
-            # Both IOS_FRONT_CAMERA and IOS_FULL_SCREEN_SHARE (IOS_SCREEN_SHARE: VERIFIED) are required.
+            # Optional iOS Camera & Full-Screen Share Entry Gate (enforced only when STRICTRECORDS_IOS_REQUIRED=1):
 
             target_pid = self._active_preparation or preparation_id
 
-            ios_readiness = self._ios_camera_readiness(self.user_id, target_pid)
+            if self._is_ios_required():
 
-            ios_front_ok = bool(
+                ios_readiness = self._ios_camera_readiness(self.user_id, target_pid)
 
-                ios_readiness.get('front_camera_verified')
+                ios_front_ok = bool(
 
-                or ios_readiness.get('ready')
+                    ios_readiness.get('front_camera_verified')
 
-                or ios_readiness.get('initial_check_passed')
+                    or ios_readiness.get('ready')
 
-            )
+                    or ios_readiness.get('initial_check_passed')
 
-            ios_screen_ok = bool(
+                )
 
-                ios_readiness.get('screen_share_verified', True)
+                ios_screen_ok = bool(
 
-            )
+                    ios_readiness.get('screen_share_verified', True)
 
-            if not ios_front_ok:
+                )
 
-                self.study_hardware.stop()
+                if not ios_front_ok:
 
-                self.state = StrictSessionState.NORMAL
+                    self.study_hardware.stop()
 
-                return {
+                    self.state = StrictSessionState.NORMAL
 
-                    'success': False,
+                    return {
 
-                    'error': (
+                        'success': False,
 
-                        f"Cannot enter Strict Session: {ios_readiness.get('message', 'iPad front camera initial check pending.')}"
+                        'error': (
 
-                        " Open the iOS timer page and tap Start Camera."
+                            f"Cannot enter Strict Session: {ios_readiness.get('message', 'iPad front camera initial check pending.')}"
 
-                    ),
+                            " Open the iOS timer page and tap Start Camera."
 
-                    'next_view': 'JOIN'
+                        ),
 
-                }
+                        'next_view': 'JOIN'
 
-            if not ios_screen_ok:
+                    }
 
-                self.study_hardware.stop()
+                if not ios_screen_ok:
 
-                self.state = StrictSessionState.NORMAL
+                    self.study_hardware.stop()
 
-                return {
+                    self.state = StrictSessionState.NORMAL
 
-                    'success': False,
+                    return {
 
-                    'error': (
+                        'success': False,
 
-                        f"Cannot enter Strict Session: {ios_readiness.get('message', 'Mandatory iOS Full-Screen Sharing is not verified.')}"
+                        'error': (
 
-                        " Tap Share iPad Screen on the companion page."
+                            f"Cannot enter Strict Session: {ios_readiness.get('message', 'Mandatory iOS Full-Screen Sharing is not verified.')}"
 
-                    ),
+                            " Tap Share iPad Screen on the companion page."
 
-                    'next_view': 'JOIN'
+                        ),
 
-                }
+                        'next_view': 'JOIN'
+
+                    }
 
 
 
             # Automatically close external browsers when entering Strict Session
 
-            self.set_lifecycle_state(StrictLifecycleState.SESSION_STARTING)
 
             browser_cleanup_result = self.app_terminator.run_external_browser_cleanup(
 
@@ -1486,6 +1581,9 @@ class StrictSessionManager:
 
             planned_id = f"strict_sess_{uuid.uuid4().hex[:12]}"
 
+            self._session_start_initializing = True
+            self.state = StrictSessionState.PREPARING
+            self.set_lifecycle_state(StrictLifecycleState.SESSION_STARTING)
             selected_camera=(preparation or {}).get('devices',{}).get('WINDOWS',{}).get('report',{}).get('camera_native_id')
 
             if self._setup_monitor['active'] and self._setup_monitor['camera_id']==selected_camera:
@@ -1578,13 +1676,15 @@ class StrictSessionManager:
 
 
 
-            camera_check=self._ios_camera_readiness(self.user_id,self._active_preparation)
+            if self._is_ios_required():
 
-            if not (camera_check.get('ready') or camera_check.get('initial_check_passed') or camera_check.get('initializing') or camera_check.get('within_grace')):
+                camera_check=self._ios_camera_readiness(self.user_id,self._active_preparation)
 
-                self.study_hardware.stop();self.state=StrictSessionState.NORMAL
+                if not (camera_check.get('ready') or camera_check.get('initial_check_passed') or camera_check.get('initializing') or camera_check.get('within_grace')):
 
-                return dict(success=False,error=camera_check['message'],next_view='PRECHECK')
+                    self.study_hardware.stop();self.state=StrictSessionState.NORMAL
+
+                    return dict(success=False,error=camera_check['message'],next_view='PRECHECK')
 
             if is_demo:
 
@@ -1598,15 +1698,15 @@ class StrictSessionManager:
 
                 self.study.begin(planned_id,self.user_id,android_device_id,activate=False)
 
-                if self._active_preparation:
+                if self._is_ios_required() and self._active_preparation:
 
                     self.study.bind_ipad(self._active_preparation)
 
+                elif isinstance(getattr(self.study, 's', None), dict):
+
+                    self.study.s['ios_required'] = False
+
             except ValueError as error:
-
-                if self.study.s and self.study.s.get('session_id')==planned_id:self.study.abort(str(error))
-
-                self.study_hardware.stop();self.state=StrictSessionState.ERROR
 
                 return dict(success=False,error=str(error),next_view='PRECHECK')
 
@@ -1774,10 +1874,6 @@ class StrictSessionManager:
 
             except Exception as error:
 
-                self.study.abort(str(error),failed=True)
-
-                self._finish_study_controls('Windows session controls failed')
-
                 return {'success':False,'error':str(error)}
 
 
@@ -1798,10 +1894,6 @@ class StrictSessionManager:
 
             if network_ready is False:
 
-                self.study.abort('Study network policy could not be applied',failed=True)
-
-                self._finish_study_controls('Study network policy failed')
-
                 return {'success':False,'error':'Study network policy is unavailable. Windows has been restored.'}
 
             self.browser_policy_manager.configure(
@@ -1819,10 +1911,6 @@ class StrictSessionManager:
                        {'success':False,'error':'Embedded secure browser is unavailable in this EXE.'})
 
             if not browser.get('success'):
-
-                self.study.abort('Dedicated study browser could not start', failed=True)
-
-                self._finish_study_controls('Dedicated browser failed')
 
                 return browser
 
@@ -1843,10 +1931,6 @@ class StrictSessionManager:
                     self.study_hardware.enable_session_integrity(True, session_id=planned_id)
 
             except ValueError as error:
-
-                self.study.abort(str(error),failed=True)
-
-                self._finish_study_controls('Study schedule changed during preparation')
 
                 return {'success':False,'error':str(error)}
 
@@ -3688,7 +3772,6 @@ class StrictSessionManager:
 
         strict_study=bool(self.study.s and self.study.s['state'] not in TERMINAL)
 
-        if strict_study:self._foreground_study_ok=False
 
         user32.GetForegroundWindow.restype=ctypes.wintypes.HWND
 
@@ -3749,6 +3832,7 @@ class StrictSessionManager:
 
 
         if strict_study:
+            self._foreground_study_ok=False
 
             # Keep OS security surfaces usable. Other apps retain their windows
 
@@ -4204,11 +4288,16 @@ class StrictSessionManager:
 
             hardware['ios_camera'] = camera['camera']
 
-            hardware['ios_camera_required'] = True
+            ios_req = self._is_ios_required()
+
+            hardware['ios_camera_required'] = ios_req
 
             hardware['ios_camera_ready'] = camera['ready']
 
-            hardware['monitoring_ok'] = bool(hardware.get('monitoring_ok') and (camera.get('ready') or camera.get('within_grace')))
+            hardware['ios_monitoring_degraded'] = not camera.get('ready', False)
+            # Enforce iOS camera pre-session gate only when explicitly required.
+            if ios_req and self.get_lifecycle_state() != StrictLifecycleState.SESSION_ACTIVE:
+                hardware['monitoring_ok'] = bool(hardware.get('monitoring_ok') and (camera.get('ready') or camera.get('within_grace')))
 
         hardware['notification_filter_active']=self.notification_filter.status()['active']
 
@@ -4479,6 +4568,9 @@ class StrictSessionManager:
                 local_hardware['ios_camera']=incoming['status']
 
                 local_hardware['ios_camera_preview']=incoming['preview']
+                local_hardware['ios_screen_share']=incoming.get('ipad_screen_share', {})
+                from windows.strict_ios_media_health import IOSMediaHealthManager
+                local_hardware['ios_media_health']=IOSMediaHealthManager.get_instance().get_compact_media_status()
 
             self.embedded_focus.update(self.study.view(),local_hardware)
 
@@ -4516,7 +4608,7 @@ class StrictSessionManager:
 
             try:
 
-                if self.study.s and not self.study.s.get('ios_required'):
+                if self._is_ios_required() and self.study.s and not self.study.s.get('ios_required'):
 
                     if self._active_preparation:
 
@@ -4732,9 +4824,10 @@ class StrictSessionManager:
 
             except ValueError as error:return {'success':False,'error':str(error)}
 
-            try:self.study.bind_ipad(preparation['preparation_id'])
+            if self._is_ios_required():
+                try:self.study.bind_ipad(preparation['preparation_id'])
 
-            except ValueError as error:return {'success':False,'error':str(error)}
+                except ValueError as error:return {'success':False,'error':str(error)}
 
             self._active_preparation=preparation.get('preparation_id') if isinstance(preparation, dict) else None
 
@@ -4768,13 +4861,15 @@ class StrictSessionManager:
 
                 return {'success':False, 'error':'Clear camera tracking, verified speaker mute and no prohibited headphones are required to resume.'}
 
-            camera_check=self._ios_camera_readiness(s['account_id'],self._active_preparation)
+            if self._is_ios_required():
 
-            if not (camera_check.get('ready') or camera_check.get('initializing') or camera_check.get('device_connected') or camera_check.get('within_grace')):
+                camera_check=self._ios_camera_readiness(s['account_id'],self._active_preparation)
 
-                self.study_hardware.stop()
+                if not (camera_check.get('ready') or camera_check.get('initializing') or camera_check.get('device_connected') or camera_check.get('within_grace')):
 
-                return dict(success=False,error=camera_check['message'],next_view='PRECHECK')
+                    self.study_hardware.stop()
+
+                    return dict(success=False,error=camera_check['message'],next_view='PRECHECK')
 
             s['monitoring_resumed'] = True
 
@@ -5128,7 +5223,7 @@ class StrictSessionManager:
 
             "ipad_camera_diagnostics": cam_diag,
 
-            "ipad_camera_alert": cam_diag.get("interruption_warning_modal") if (is_active_session and cam_diag.get("is_interrupted")) else None,
+            "ipad_camera_alert": cam_diag.get("interruption_warning_modal") if (is_active_session and cam_diag.get("is_interrupted") and self._is_ios_required()) else None,
 
             "server_time": self.study.clock().isoformat(),
 
@@ -5250,7 +5345,7 @@ class StrictSessionManager:
 
 
 
-        self.android_monitoring_state = "ANDROID_START_PENDING" if android_device_id else "ANDROID_NOT_REGISTERED"
+        self.android_monitoring_state = "ANDROID_CONNECTED" if android_device_id else "ANDROID_NOT_REGISTERED"
 
         self.android_last_heartbeat_at = time.monotonic()
 
@@ -6279,7 +6374,9 @@ class StrictSessionManager:
 
             # 1. Inactive or completed
 
-            if not self.is_active() or self.state == StrictSessionState.NORMAL:
+            android_active = getattr(self, "android_monitoring_state", "") in ("ANDROID_MONITORING_ACTIVE", "ANDROID_UNLOCKED", "ANDROID_SCREEN_LOCKED", "ANDROID_CONNECTED", "ANDROID_APP_USAGE_DETECTED")
+            has_session = bool(getattr(self, "session_id", None))
+            if (not self.is_active() and not has_session and not android_active) or (self.state == StrictSessionState.NORMAL and not has_session and not android_active):
 
                 phase = StrictSessionPhase.SESSION_COMPLETED
 
@@ -6575,12 +6672,23 @@ class StrictSessionManager:
 
 
 
-    def _was_phone_usage_allowed_at(self, event_dt: datetime) -> Tuple[bool, str]:
+    def _was_phone_usage_allowed_at(self, event_dt: datetime, pkg: str = "") -> Tuple[bool, str]:
 
         # 1. Current submission window
-
         if self.is_submission_window_open():
-
+            # During submission window, StrictRecords, camera, and gallery are permitted;
+            # social media, games, and entertainment remain unauthorized.
+            proof_allowed = DEFAULT_PHONE_ALLOWLIST | getattr(self, "dynamic_allowed_packages", set()) | {
+                "com.strictrecords.app",
+                "com.sec.android.app.camera",
+                "com.google.android.GoogleCamera",
+                "com.android.camera",
+                "com.android.camera2",
+                "com.sec.android.gallery3d",
+                "com.google.android.apps.photos"
+            }
+            if pkg and pkg not in proof_allowed:
+                return False, "PROHIBITED_FOCUS_USAGE"
             return True, "ALLOWED_PROOF_WINDOW_USAGE"
 
 
@@ -6677,7 +6785,7 @@ class StrictSessionManager:
 
                 logger.info(f"Duplicate Android violation event {event_id} ignored.")
 
-                return {"success": True, "duplicate": True, "event_id": event_id, "violation": False, "action_taken": "DEBOUNCED_CONTINUOUS_USAGE", "classification": "DEBOUNCED_CONTINUOUS_USAGE"}
+                return {"success": True, "recorded": True, "duplicate": True, "event_id": event_id, "violation": False, "action_taken": "DEBOUNCED_CONTINUOUS_USAGE", "classification": "DEBOUNCED_CONTINUOUS_USAGE"}
 
 
 
@@ -6707,13 +6815,28 @@ class StrictSessionManager:
 
 
 
-            # 3. Check system allowlist
+            # 3. Phone lifecycle events & system allowlist
+            ev_type = payload.get("event_type", "")
+            if pkg in ("PHONE_LOCKED", "PHONE_SCREEN_OFF", "SCREEN_LOCKED") or ev_type in ("PHONE_LOCKED", "PHONE_SCREEN_OFF"):
+                self.android_screen_locked = True
+                self.android_phone_lock_status = "LOCKED"
+                self.android_last_lock_time = timestamp
+                return {"success": True, "recorded": True, "authorized": True, "classified": "PHONE_LOCKED", "violation": False, "event_id": event_id}
+
+            if pkg in ("PHONE_UNLOCKED",) or ev_type in ("PHONE_UNLOCKED",):
+                self.android_screen_locked = False
+                self.android_phone_lock_status = "UNLOCKED"
+                self.android_last_unlock_time = timestamp
+                return {"success": True, "recorded": True, "authorized": True, "classified": "PHONE_UNLOCKED", "violation": False, "event_id": event_id}
+
+            if pkg in ("PHONE_SCREEN_ON",) or ev_type in ("PHONE_SCREEN_ON",):
+                return {"success": True, "recorded": True, "authorized": True, "classified": "PHONE_SCREEN_ON", "violation": False, "event_id": event_id}
 
             all_allowed = DEFAULT_PHONE_ALLOWLIST | getattr(self, "dynamic_allowed_packages", set())
 
-            if pkg in all_allowed or pkg in ("SCREEN_LOCKED", "com.strictrecords.app"):
+            if pkg in all_allowed or pkg in ("com.strictrecords.app",):
 
-                return {"success": True, "authorized": True, "classified": "ALLOWED_SYSTEM_USAGE", "violation": False}
+                return {"success": True, "recorded": True, "authorized": True, "classified": "ALLOWED_SYSTEM_USAGE", "violation": False, "event_id": event_id}
 
 
 
@@ -6737,7 +6860,7 @@ class StrictSessionManager:
 
 
 
-            allowed, classification = self._was_phone_usage_allowed_at(event_dt)
+            allowed, classification = self._was_phone_usage_allowed_at(event_dt, pkg)
 
 
 
@@ -6779,7 +6902,7 @@ class StrictSessionManager:
 
             if pkg == getattr(self, "last_recorded_violation_package", None) and (mono_now - getattr(self, "last_recorded_violation_mono", 0.0)) < 10.0:
 
-                return {"success": True, "duplicate": True, "event_id": event_id, "violation": False, "action_taken": "DEBOUNCED_CONTINUOUS_USAGE", "classification": "DEBOUNCED_CONTINUOUS_USAGE"}
+                return {"success": True, "recorded": True, "duplicate": True, "event_id": event_id, "violation": False, "action_taken": "DEBOUNCED_CONTINUOUS_USAGE", "classification": "DEBOUNCED_CONTINUOUS_USAGE"}
 
 
 
@@ -6839,7 +6962,7 @@ class StrictSessionManager:
 
                 "event_type": "ANDROID_APP_USAGE_DETECTED",
 
-                "title": "ANDROID PHONE USAGE DETECTED",
+                "title": "ANDROID USAGE DETECTED",
 
                 "app_name": app_label,
 
@@ -6910,8 +7033,24 @@ class StrictSessionManager:
 
 
             screen_state = report.get('screen_state', 'UNLOCKED')
+            phone_lock = report.get('phone_lock_status')
+            if phone_lock:
+                self.android_phone_lock_status = phone_lock
+                self.android_screen_locked = (phone_lock == 'LOCKED')
+            elif screen_state in ('LOCKED', 'LOCKED_SLEEPING'):
+                self.android_phone_lock_status = 'LOCKED'
+                self.android_screen_locked = True
+            else:
+                self.android_phone_lock_status = 'UNLOCKED'
+                self.android_screen_locked = False
 
-            self.android_screen_locked = (screen_state in ('LOCKED', 'LOCKED_SLEEPING'))
+            if report.get('last_unlock_time'):
+                self.android_last_unlock_time = report['last_unlock_time']
+            if report.get('last_activity'):
+                self.android_last_activity = report['last_activity']
+            if report.get('last_activity_package'):
+                self.android_last_activity_pkg = report['last_activity_package']
+            self.android_last_report_display = datetime.now().strftime("%I:%M:%S %p")
 
 
 
@@ -7129,6 +7268,10 @@ class StrictSessionManager:
 
             "public_origin": tunnel_mgr.public_origin,
 
+            "public_link": tunnel_mgr.generate_public_link(),
+
+            "ios_camera_required": False,
+
             "tunnel_connected": t_status.get("tunnel_connected", False),
 
             "https_origin_reachable": t_status.get("https_origin_reachable", False),
@@ -7163,6 +7306,8 @@ class StrictSessionManager:
 
         turn_api_token = payload.get("turn_api_token")
 
+        probe_path = payload.get("probe_path")
+
 
 
         if turn_key_id or turn_api_token:
@@ -7171,7 +7316,7 @@ class StrictSessionManager:
 
 
 
-        tunnel_mgr.configure(mode=mode, public_hostname=public_hostname, tunnel_token=tunnel_token)
+        tunnel_mgr.configure(mode=mode, public_hostname=public_hostname, tunnel_token=tunnel_token, probe_path=probe_path)
 
 
 
@@ -7261,6 +7406,15 @@ class StrictSessionManager:
 
             monitor_status = "LOCKED_SLEEPING" if is_locked else ("MONITORING_UNAVAILABLE" if current_state == "ANDROID_PERMISSION_REQUIRED" else "ACTIVE")
 
+            now_mono = time.monotonic()
+            last_hb = getattr(self, "android_last_heartbeat_at", 0.0)
+            is_connected = (now_mono - last_hb < 65.0 and current_state not in ("ANDROID_NOT_JOINED", "ANDROID_NOT_REGISTERED", "ANDROID_CONNECTION_LOST"))
+            device_status = "CONNECTED" if is_connected else ("LOST" if current_state == "ANDROID_CONNECTION_LOST" else "DISCONNECTED")
+            app_status = "LOCKED_SLEEPING" if is_locked else ("PERMISSION_REQUIRED" if current_state == "ANDROID_PERMISSION_REQUIRED" else ("ACTIVE" if current_state in ("ANDROID_MONITORING_ACTIVE", "ANDROID_SCREEN_LOCKED", "ANDROID_CONNECTED") else "INACTIVE"))
+            phone_lock_st = getattr(self, "android_phone_lock_status", "LOCKED" if is_locked else "UNLOCKED")
+            last_act = getattr(self, "android_current_app_label", "") or getattr(self, "android_current_app", "") or getattr(self, "android_last_activity", "None") or "None"
+            last_rep = getattr(self, "android_last_report_display", "") or (datetime.now().strftime("%I:%M:%S %p") if last_hb > 0 else "None")
+
             return {
 
                 "state": current_state,
@@ -7269,7 +7423,7 @@ class StrictSessionManager:
 
                 "screen_locked": is_locked,
 
-                "last_heartbeat_at": getattr(self, "android_last_heartbeat_at", 0.0),
+                "last_heartbeat_at": last_hb,
 
                 "session_id": getattr(self, "session_id", ""),
 
@@ -7297,7 +7451,14 @@ class StrictSessionManager:
 
                 "prohibited_usage_count": len(getattr(self, "_prohibited_usage_events", [])),
 
-                "active_alerts": self.get_active_phone_usage_alerts()
+                "active_alerts": self.get_active_phone_usage_alerts(),
+
+                "android_device_status": device_status,
+                "app_usage_status": app_status,
+                "phone_lock_status": phone_lock_st,
+                "last_activity": last_act,
+                "last_report": last_rep,
+                "last_unlock": getattr(self, "android_last_unlock_time", "")
 
             }
 
@@ -7343,7 +7504,13 @@ class StrictSessionManager:
 
         from windows.strict_predemo_verifier import IOSPreDemoVerifier
 
-        return IOSPreDemoVerifier.get_instance(self.db).get_predemo_report()
+        report = IOSPreDemoVerifier.get_instance(self.db).get_predemo_report()
+        from windows.strict_ios_media_health import IOSMediaHealthManager
+        report['media_health'] = IOSMediaHealthManager.get_instance().get_compact_media_status()
+        recorder = getattr(self.ios_camera_gateway, '_stability_recorder', None)
+        report['stability'] = recorder.report() if recorder else dict(
+            ten_minute_reception='NOT_VERIFIED', thirty_minute_reception='NOT_VERIFIED')
+        return report
 
 
 

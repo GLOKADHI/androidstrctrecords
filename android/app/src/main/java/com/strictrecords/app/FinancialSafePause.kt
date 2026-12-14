@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.content.Context
@@ -148,8 +150,8 @@ object FinancialSafePause {
         "com.beemdevelopment.aegis",
         "com.authy.authy",
 
-        // System Settings, Security & Package Installers
-        "com.android.settings",
+        // Security & Package Installers (Android Settings itself is excluded directly by
+        // overlay visibility checks without granting a 5-minute bypass over target apps)
         "com.google.android.packageinstaller",
         "com.android.packageinstaller",
         "com.samsung.android.packageinstaller",

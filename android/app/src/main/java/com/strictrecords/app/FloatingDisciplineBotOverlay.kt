@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.accessibilityservice.AccessibilityService
@@ -62,8 +64,10 @@ object FloatingDisciplineBotOverlay {
      * Central entry point to evaluate and update the floating bot overlay for the current foreground app.
      */
     fun updateForForegroundApp(context: Context, foregroundPackage: String?) {
+        if (ExamProtectionManager.isSuspended(context) || FamilyModeManager.isFamilyModeActive(context)) { hide(); return }
         val appContext = context.applicationContext
         mainHandler.post {
+            if (ExamProtectionManager.isSuspended(appContext) || FamilyModeManager.isFamilyModeActive(appContext)) { hide(); return@post }
             val db = StrictRecordsLocalDb.getInstance(appContext)
             val today = db.nowDate()
             val score = db.getScore(today, false)

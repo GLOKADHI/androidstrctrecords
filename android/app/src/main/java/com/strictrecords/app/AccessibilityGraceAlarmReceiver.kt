@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.content.BroadcastReceiver
@@ -18,10 +20,26 @@ class AccessibilityGraceAlarmReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         Log.i("StrictRestriction", "AccessibilityGraceAlarmReceiver triggered: action=${intent?.action}")
-        try {
-            AccessibilityGraceManager.reconcileInterruption(context)
-        } catch (e: Exception) {
-            Log.e("StrictRestriction", "Error in AccessibilityGraceAlarmReceiver: ${e.message}")
-        }
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        Thread({
+            try {
+                val status = AccessibilityGraceManager.checkAccessibilityState(appContext)
+                if (status.accessState == AccessibilityGraceManager.AccessState.ACCESS_CHECK_FAILED ||
+                    status.stateCode == AccessibilityGraceManager.STATE_MONITORING_STATUS_UNKNOWN) {
+                    Log.w("StrictRestriction", "Accessibility state unknown/unavailable during alarm; skipping penalty deduction.")
+                    return@Thread
+                }
+                if (!status.isInterrupted) {
+                    Log.i("StrictRestriction", "Accessibility and Usage Access are active; skipping grace reconciliation.")
+                    return@Thread
+                }
+                AccessibilityGraceManager.reconcileInterruption(appContext)
+            } catch (e: Exception) {
+                Log.e("StrictRestriction", "Error in AccessibilityGraceAlarmReceiver: ${e.message}")
+            } finally {
+                runCatching { pendingResult.finish() }
+            }
+        }, "StrictGraceAlarmWorker").start()
     }
 }

@@ -4268,6 +4268,13 @@ class IPadCameraStreamMonitor:
 
 
 
+    def processing_snapshot(self):
+        """Actual inference completions, independently of receiver queue handoffs."""
+        with self._lock:
+            offset = time.time() - self._clock()
+            return dict(count=self.processed_frames_count,
+                        timestamps=[stamp + offset for stamp in self._frame_proc_times])
+
     def record_processed_frame(
 
 

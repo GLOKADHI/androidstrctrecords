@@ -239,6 +239,11 @@ class StrictRecordsWindowsAgent:
         self.offline_queue_path = os.path.join(ROOT_DIR, "data", "windows_offline_queue.json")
         os.makedirs(os.path.dirname(self.offline_queue_path), exist_ok=True)
         self.shutdown_monitor = None
+        try:
+            from windows.bath_pc_usage_monitor import BathPcUsageMonitor
+            self.bath_monitor = BathPcUsageMonitor(self.db)
+        except Exception:
+            self.bath_monitor = None
 
     def start_shutdown_monitor(self, server_url: str = "http://127.0.0.1:8765"):
         try:
@@ -306,6 +311,16 @@ class StrictRecordsWindowsAgent:
         enforce_restrictions: bool = True,
         show_gui_popup: bool = True,
     ) -> Dict[str, Any]:
+        from core.exam_protection import current_protection
+        exam = current_protection(self.db)
+        if exam:
+            self.db.register_or_heartbeat_device(device_id=self.device_id, device_name="Lok PC", platform="WINDOWS", sync_status="AUTHORIZED_EXAM_SUSPENSION")
+            return {"status": "AUTHORIZED_EXAM_SUSPENSION", "exam_ids": exam["exam_ids"], "resume_ms": exam["resume_ms"]}
+        from core.family_mode_policy import current_family_mode
+        family = current_family_mode(self.db)
+        if family:
+            self.db.register_or_heartbeat_device(device_id=self.device_id, device_name="Lok PC", platform="WINDOWS", sync_status="FAMILY_TIME_ACTIVE")
+            return {"status": "FAMILY_TIME_ACTIVE", "session_id": family["session_id"], "end_ms": family["end_ms"]}
         win_info = WindowsWin32Inspector.get_active_window_info()
         idle_sec = WindowsWin32Inspector.get_idle_duration_seconds()
         proc_name = win_info["process_name"]
@@ -316,6 +331,14 @@ class StrictRecordsWindowsAgent:
             win_title = "[REDACTED_BY_PRIVACY_SETTING]"
 
         category = self.categorize_window(proc_name, win_title, idle_sec)
+
+        # Monitor interactive PC usage during active Bath 2 session
+        if getattr(self, "bath_monitor", None):
+            try:
+                self.bath_monitor.check_bath2_pc_usage()
+            except Exception:
+                pass
+
         signal_confidence = (
             "LOW"
             if category == "IDLE"
@@ -349,6 +372,35 @@ class StrictRecordsWindowsAgent:
         )
 
         restriction_action = None
+        # Track genuine foreground Marketplace usage (YouTube / Instagram) or pause when non-foreground/idle
+        try:
+            from core.coins_marketplace_engine import CoinsMarketplaceEngine
+            mkt_engine = CoinsMarketplaceEngine(self.db)
+            combined_fg = f"{proc_name} {win_title}".lower()
+            fg_mkt_app = "YOUTUBE" if "youtube" in combined_fg else ("INSTAGRAM" if "instagram" in combined_fg else None)
+            if fg_mkt_app and idle_sec < 60.0 and not (self.db.get_active_strict_session()):
+                # Do not drain Marketplace package if score >= threshold already unlocks the app freely
+                daily_st = self.engine.recalculate_daily_score(date_str, is_dev_mode=is_dev_mode)
+                cfg = self.db.get_settings()
+                free_by_score = int(daily_st.get("final_score", 0)) >= int(cfg.reward_threshold)
+                if not free_by_score:
+                    tick_res = mkt_engine.tick_foreground_usage(
+                        app_name=fg_mkt_app,
+                        elapsed_seconds=sample_duration_seconds,
+                        account_id="user_lok",
+                        device_id=self.device_id,
+                        is_foreground=True,
+                        idle_seconds=idle_sec,
+                    )
+                    if tick_res.get("app_exhausted"):
+                        manager = getattr(self.db, "restriction_mgr", None)
+                        if manager is not None:
+                            manager._wake_event.set()
+            else:
+                mkt_engine.pause_active_packages(account_id="user_lok", device_id=self.device_id)
+        except Exception:
+            pass
+
         if (
             enforce_restrictions
             and proc_name.lower() not in SAFE_SYSTEM_PROCESSES

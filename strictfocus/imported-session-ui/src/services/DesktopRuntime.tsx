@@ -8,6 +8,8 @@ export interface BrowserRuntime {state: string; url?: string; error?: string; ca
 export interface IOSCameraRuntime {state:string;streaming:boolean;last_frame_at:number|null;source:'iPhone camera';}
 export interface IOSCameraPreview {jpeg:string|null;source:'iPhone camera';strictguard:'ACTIVE'|'UNVERIFIED';face:'VISIBLE'|'UNVERIFIED';observed_at:number|null;}
 export interface DesktopRuntime {
+  ios_screen?: {jpeg:string|null;last_frame_at:number|null;receiving:boolean;width?:number;height?:number};
+  ios_media_health?: {control?:{state?:string;rtt_ms?:number;sequence?:number};expandable_diagnostics?:Record<string,MediaSourceHealth>};
   snapshot?: IStrictSessionState;
   status: Record<string, unknown>;
   hardware: Record<string, unknown>;
@@ -18,6 +20,8 @@ export interface DesktopRuntime {
   ios_camera_preview?: IOSCameraPreview;
   ios_invitation?: {success:boolean;error?:string;invitation?:{url:string;qr:string;expires_at:number}};
 }
+export interface MediaSourceHealth {classification?:string;classification_reason?:string;receiver_stats?:{
+  rx_fps?:number;decoded_fps?:number;processing_fps?:number;last_rx_epoch?:number;resolution?:number[]};}
 const initial: DesktopRuntime = {status:{},hardware:{},offline:true,endEnabled:false,browser:{chatgpt:{state:'loading'},leetcode:{state:'loading'}}};
 const RuntimeContext = createContext(initial);
 export function postDesktop(message: Record<string,unknown>) {

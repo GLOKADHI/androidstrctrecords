@@ -108,7 +108,7 @@ class TaufaAiValidatorTest {
 
     @Test
     fun testExcludesNonHourlyTaskTypesStrictly() {
-        val excludedTypes = listOf("BATH", "GYM", "SLEEP", "WAKE_UP", "WAKEUP", "TRAVEL", "MOVIE")
+        val excludedTypes = listOf("BATH", "SLEEP", "WAKE_UP", "WAKEUP", "TRAVEL", "MOVIE")
         val dummyImage = ByteArray(100) { 1 }
 
         for (taskType in excludedTypes) {

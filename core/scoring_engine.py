@@ -422,10 +422,8 @@ class ScoringEngine:
                 receipt["raw_verified_points"] = int(receipt.get("raw_verified_points", 0)) + points
                 receipt["confirmed_balance"] = min(100, int(receipt.get("confirmed_balance", 0)) + points)
                 receipt["event_count"] = len(receipt["transactions"])
-                conn.execute(
-                    "INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES (?, ?, ?)",
-                    (_key(account_id, target_date, is_dev_mode), json.dumps(receipt), now_iso),
-                )
+                from core.database import write_system_config
+                write_system_config(conn, _key(account_id, target_date, is_dev_mode), json.dumps(receipt), now_iso)
 
             # 8. Outbox event in proof_submission_events
             outbox_evt = conn.execute(
@@ -962,6 +960,144 @@ class ScoringEngine:
             "message": f"User-requested initial points reset complete. Confirmed balance is {persisted_score} points.",
         }
 
+    def execute_admin_points_reset(
+        self,
+        *,
+        date: Optional[str] = None,
+        user_id: str = "user_lok",
+        admin_id: str = "primary_admin",
+        reason: str = "Admin-authorized atomic points & visible history reset",
+        idempotency_key: Optional[str] = None,
+        is_dev_mode: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Atomically resets authoritative points balance to 0, clears/hides user-facing historical points rows
+        & cached daily summaries across clients, increments monotonic ledger_generation so stale offline
+        devices cannot replay pre-reset transactions, and records a restricted immutable admin audit log.
+        """
+        from core.time_window_engine import now_ist
+        from core.database import write_system_config, system_config_columns
+
+        target_date = date or now_ist().strftime("%Y-%m-%d")
+        now_iso = now_ist().strftime("%Y-%m-%d %H:%M:%S")
+        dev_flag = 1 if is_dev_mode else 0
+        idem = str(idempotency_key or f"admin_reset_{user_id}_{int(now_ist().timestamp() * 1000)}_{os.urandom(4).hex()}").strip()
+
+        self.db.ensure_daily_record(target_date, user_id=user_id, is_dev_mode=is_dev_mode)
+        prev_balance = int(self.calculate_verified_score(target_date, is_dev_mode=is_dev_mode) or 0)
+        prev_gen = self.db.get_ledger_generation(user_id, is_dev_mode=is_dev_mode)
+
+        with self.db._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT * FROM admin_points_reset_audit WHERE idempotency_key = ?",
+                (idem,),
+            ).fetchone()
+            if existing:
+                row = dict(existing)
+                conn.rollback()
+                return {
+                    "success": True,
+                    "already_applied": True,
+                    "reset_id": row["reset_id"],
+                    "reset_tx_id": row["reset_tx_id"],
+                    "history_reset_op_id": row["history_reset_op_id"],
+                    "idempotency_key": idem,
+                    "previous_balance": int(row["previous_balance"]),
+                    "resulting_balance": 0,
+                    "confirmed_balance": 0,
+                    "previous_generation": int(row["previous_generation"]),
+                    "ledger_generation": int(row["new_generation"]),
+                    "visible_history_cleared": True,
+                    "reset_at": row["reset_at"],
+                    "message": "Idempotent points reset already applied. Current confirmed balance is 0 points.",
+                }
+
+            new_gen = prev_gen + 1
+            reset_id = f"apr_{int(now_ist().timestamp())}_{os.urandom(4).hex()}"
+            reset_tx_id = f"rtx_{os.urandom(6).hex()}"
+            history_reset_op_id = f"hrop_{os.urandom(6).hex()}"
+
+            ev_cur = conn.execute(
+                "UPDATE score_events SET hidden_by_reset_gen = ? WHERE is_dev_mode = ? AND COALESCE(hidden_by_reset_gen, 0) = 0",
+                (new_gen, dev_flag),
+            )
+            hidden_count = int(ev_cur.rowcount or 0)
+            conn.execute(
+                "UPDATE deduction_proposals SET hidden_by_reset_gen = ? WHERE COALESCE(hidden_by_reset_gen, 0) = 0",
+                (new_gen,),
+            )
+            conn.execute(
+                "UPDATE scheduled_activities SET points_reset_hidden_gen = ? WHERE (? IS NULL OR account_id = ?) AND COALESCE(points_reset_hidden_gen, 0) = 0",
+                (new_gen, user_id, user_id),
+            )
+            conn.execute(
+                "DELETE FROM daily_records WHERE is_dev_mode = ?",
+                (dev_flag,),
+            )
+            try:
+                conn.execute(
+                    "DELETE FROM daily_summary_snapshots WHERE is_dev_mode = ?",
+                    (dev_flag,),
+                )
+            except Exception:
+                pass
+            try:
+                conn.execute(
+                    "DELETE FROM restriction_events WHERE is_dev_mode = ?",
+                    (dev_flag,),
+                )
+            except Exception:
+                pass
+            try:
+                conn.execute("DELETE FROM activity_journal_events")
+            except Exception:
+                pass
+            key_col, _ = system_config_columns(conn)
+            conn.execute(
+                f"DELETE FROM system_config WHERE {key_col} LIKE ?",
+                (f"android_ledger_v1:{user_id}:%:{dev_flag}",),
+            )
+            write_system_config(conn, f"ledger_generation:{user_id}:{dev_flag}", str(new_gen), now_iso)
+            for stat_k in ("server_shared_score", "server_verified_points", "server_streak_days", "server_provisional_points"):
+                write_system_config(conn, stat_k, "0", now_iso)
+
+            conn.execute(
+                """
+                INSERT INTO admin_points_reset_audit (
+                    reset_id, account_id, admin_id, previous_balance, new_balance,
+                    reason, reset_tx_id, history_reset_op_id, previous_generation,
+                    new_generation, reset_at, idempotency_key, is_dev_mode, hidden_events_count
+                ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    reset_id, user_id, admin_id, prev_balance, str(reason or "Admin points reset"),
+                    reset_tx_id, history_reset_op_id, prev_gen, new_gen, now_iso, idem, dev_flag, hidden_count,
+                ),
+            )
+            conn.commit()
+
+        after_state = self.recalculate_daily_score(target_date, user_id=user_id, is_dev_mode=is_dev_mode)
+        persisted_score = int(after_state.get("final_score", 0))
+        return {
+            "success": True,
+            "already_applied": False,
+            "reset_id": reset_id,
+            "reset_tx_id": reset_tx_id,
+            "history_reset_op_id": history_reset_op_id,
+            "idempotency_key": idem,
+            "date": target_date,
+            "previous_balance": prev_balance,
+            "resulting_balance": persisted_score,
+            "confirmed_balance": persisted_score,
+            "previous_generation": prev_gen,
+            "ledger_generation": new_gen,
+            "hidden_events_count": hidden_count,
+            "visible_history_cleared": True,
+            "reset_at": now_iso,
+            "message": f"Points reset to 0 and visible history cleared (generation v{new_gen}).",
+        }
+
     @staticmethod
     def reconcile_verified_gym_attendance(conn, activity, review, current):
         """Project only an accepted Gym interval; compensate exact committed penalties once.
@@ -1115,6 +1251,7 @@ class ScoringEngine:
                 FROM score_events se
                 LEFT JOIN proof_reviews pr ON pr.evidence_id = se.evidence_id
                 WHERE (? IS NULL OR se.date = ?) AND se.is_dev_mode = ?
+                  AND COALESCE(se.hidden_by_reset_gen, 0) = 0
                 ORDER BY se.timestamp DESC LIMIT ?
                 """,
                 (date, date, dev_flag, limit),
@@ -1123,7 +1260,7 @@ class ScoringEngine:
             proposals = conn.execute(
                 """
                 SELECT * FROM deduction_proposals
-                WHERE (? IS NULL OR date = ?)
+                WHERE (? IS NULL OR date = ?) AND COALESCE(hidden_by_reset_gen, 0) = 0
                 ORDER BY timestamp DESC LIMIT ?
                 """,
                 (date, date, limit),
@@ -1371,12 +1508,8 @@ class ScoringEngine:
             manifest = checkpoints.get(period)
             if manifest and not tx.get("is_negative_proposal"):
                 source = next((ev for ev in manifest.get("transactions", []) if ev["event_id"] == tx["transaction_id"]), None)
-                etype_val = tx.get("event_type") or tx.get("details", {}).get("event_type")
                 if source and source.get("eligible"):
                     tx["confirmed"] = True
-                elif etype_val == ScoreEventType.PROOF_APPROVED.value and tx.get("amount", 0) > 0:
-                    tx["confirmed"] = True
-                    tx["status"] = "Confirmed"
                 else:
                     tx["confirmed"] = False
                     tx["status"] = "Not confirmed by APK"
@@ -1423,6 +1556,7 @@ class ScoringEngine:
             "last_sync_error": receipt.get("last_error") if receipt else None,
             "ledger_revision": receipt["revision"] if receipt else None,
             "ledger_checkpoint": receipt["sha256"] if receipt else None,
+            "ledger_generation": self.db.get_ledger_generation(is_dev_mode=is_dev_mode),
         }
 
     def delete_user_evidence(
@@ -1491,6 +1625,40 @@ class ScoringEngine:
             existing_hashes=existing_hashes,
             settings=cfg_settings,
         )
+
+        # Check for associated Strict Session note snapshot (Supplementary Evidence)
+        try:
+            note_snapshots = self.db.list_note_snapshots(evidence_id=evidence_id)
+            if not note_snapshots and proof.get("hour_slot"):
+                note_snapshots = self.db.list_note_snapshots(hourly_slot_id=proof.get("hour_slot"))
+            if note_snapshots:
+                snap = note_snapshots[0]
+                prev_content = None
+                try:
+                    all_snaps = self.db.list_note_snapshots(note_id=snap.get("note_id"))
+                    for s in all_snaps:
+                        if s.get("snapshot_id") != snap.get("snapshot_id") and s.get("hourly_slot_id") != snap.get("hourly_slot_id"):
+                            prev_content = s.get("content_md")
+                            break
+                except Exception:
+                    pass
+                note_eval = AIProofAnalyzer.evaluate_study_notes(
+                    session_id=snap.get("session_id", ""),
+                    hourly_slot_id=snap.get("hourly_slot_id", ""),
+                    note_id=snap.get("note_id", ""),
+                    revision_id=snap.get("revision_id", 1),
+                    title=snap.get("title", ""),
+                    subject=snap.get("subject", ""),
+                    content_md=snap.get("content_md", ""),
+                    previous_slot_content=prev_content,
+                    task_code=proof.get("task_code"),
+                    settings=cfg_settings,
+                )
+                self.db.update_note_snapshot_evaluation(snap["snapshot_id"], note_eval)
+                ai_res["note_evaluation"] = note_eval
+        except Exception as e:
+            logger = logging.getLogger("ScoringEngine")
+            logger.warning(f"Note snapshot evaluation notice: {e}")
 
         # Store AI signals in proof_reviews
         with self.db._connect() as conn:
@@ -1632,6 +1800,8 @@ class ScoringEngine:
                     ScoreEventType.ADMIN_SCORE_ADJUSTMENT.value,
                     ScoreEventType.DAILY_RESET.value,
                     ScoreEventType.EXAM_EXCUSED.value,
+                    ScoreEventType.HOURLY_WATER_INTAKE.value,
+                    ScoreEventType.SWEATCOIN_ACTIVITY_BONUS.value,
                 )
                 if event_type in (ScoreEventType.HOURLY_PRODUCTIVE.value, ScoreEventType.HOURLY_EVIDENCE.value):
                     if not evidence_id:
@@ -2021,7 +2191,7 @@ class ScoringEngine:
                 FROM score_events se
                 LEFT JOIN proof_reviews pr ON pr.evidence_id = se.evidence_id
                 LEFT JOIN evidence_files ef ON ef.evidence_id = se.evidence_id
-                WHERE se.date = ? AND se.is_dev_mode = ?
+                WHERE se.date = ? AND se.is_dev_mode = ? AND COALESCE(se.hidden_by_reset_gen, 0) = 0
                 ORDER BY se.timestamp ASC
                 """,
                 (date, dev_flag),
@@ -2092,6 +2262,8 @@ class ScoringEngine:
                         ScoreEventType.CONSISTENCY_BONUS.value,
                         ScoreEventType.HOURLY_PRODUCTIVE.value,
                         ScoreEventType.HOURLY_EVIDENCE.value,
+                        ScoreEventType.HOURLY_WATER_INTAKE.value,
+                        ScoreEventType.SWEATCOIN_ACTIVITY_BONUS.value,
                         "MI_FITNESS_SLEEP_BONUS",
                         ScoreEventType.EXAM_EXCUSED.value,
                     ):
@@ -2139,7 +2311,7 @@ class ScoringEngine:
                     ScoreEventType.EXAM_EXCUSED.value,
                 ):
                     breakdown["Hourly"] += pts
-                elif etype in (ScoreEventType.GYM_COMPLETED.value, ScoreEventType.GYM_SKIPPED.value):
+                elif etype in (ScoreEventType.GYM_COMPLETED.value, ScoreEventType.GYM_SKIPPED.value, ScoreEventType.GYM_NO_EVIDENCE.value, "GYM_NO_EVIDENCE"):
                     breakdown["Gym"] += pts
                 elif etype in (ScoreEventType.HOURLY_EVIDENCE.value, ScoreEventType.GYM_EVIDENCE.value):
                     breakdown["Evidence"] += pts
@@ -2624,6 +2796,10 @@ class ScoringEngine:
         face_confidence: Optional[float] = None,
         detection_confidence: Optional[float] = None,
         head_movement_ok: Optional[bool] = None,
+        identity_verified: Optional[bool] = None,
+        face_count: Optional[int] = None,
+        template_id: Optional[str] = None,
+        user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Step 1/3: Validates lighting, face/eye presence, 20s liveness, and stores wake-up photo proof."""
         self.db.ensure_daily_record(date, is_dev_mode=is_dev_mode)
@@ -2664,15 +2840,16 @@ class ScoringEngine:
 
         eff_lighting = float(lighting_score) if lighting_score is not None else measured_brightness
 
-        # Enforce authoritative wake-up submission window [07:00, 09:30).
+        # Enforce authoritative wake-up submission window [07:00, 09:00 holiday / 11:00 college).
         from core.time_window_engine import iso_to_dt
-        from core.window_state import WAKEUP_WINDOW_END
+        from core.window_state import resolve_wakeup_window_end, wakeup_window_end_display
+        wakeup_window_end = resolve_wakeup_window_end(self.db, date)
         if not is_dev_mode and timestamp:
             hhmm = iso_to_dt(timestamp).strftime("%H:%M")
-            if hhmm < "07:00" or hhmm >= WAKEUP_WINDOW_END:
-                is_late = hhmm >= WAKEUP_WINDOW_END
+            if hhmm < "07:00" or hhmm >= wakeup_window_end:
+                is_late = hhmm >= wakeup_window_end
                 msg = (
-                    f"Wake-up proof submission window closed at 09:30 AM (submission timestamp {hhmm})."
+                    f"Wake-up proof submission window closed at {wakeup_window_end_display(wakeup_window_end)} (submission timestamp {hhmm})."
                     if is_late
                     else f"Wake-up proof submission window opens at 07:00 AM (submission timestamp {hhmm})."
                 )
@@ -2717,7 +2894,75 @@ class ScoringEngine:
                 "session": self.get_wakeup_session(date, is_dev_mode=is_dev_mode),
             }
 
-        # 2. Face & Eye presence check
+        # 2. Face, Single-Person & Registered-User Identity checks
+        if face_count is not None:
+            try:
+                fc_int = int(face_count)
+                if fc_int != 1:
+                    code = "MULTIPLE_FACES" if fc_int > 1 else "NO_FACE"
+                    msg = (
+                        "Multiple faces detected. Only the registered user must be in view."
+                        if fc_int > 1
+                        else "No face detected. Position your face clearly inside the camera frame."
+                    )
+                    return {
+                        "camera_verified": False,
+                        "photo_liveness_passed": False,
+                        "status": "RETRY_REQUIRED",
+                        "liveness_status": "RETRY_REQUIRED",
+                        "code": code,
+                        "points_awarded": 0,
+                        "message": msg,
+                        "reason": msg,
+                        "session": self.get_wakeup_session(date, is_dev_mode=is_dev_mode),
+                    }
+            except (TypeError, ValueError):
+                pass
+
+        if identity_verified is False:
+            msg = "Face does not match the registered user profile."
+            return {
+                "camera_verified": False,
+                "photo_liveness_passed": False,
+                "status": "REJECTED_IDENTITY_MISMATCH",
+                "liveness_status": "REJECTED_IDENTITY_MISMATCH",
+                "code": "IDENTITY_MISMATCH",
+                "points_awarded": 0,
+                "message": msg,
+                "reason": msg,
+                "session": self.get_wakeup_session(date, is_dev_mode=is_dev_mode),
+            }
+
+        target_uid = (user_id or "user_lok").strip() or "user_lok"
+        enrolled_info = self.db.get_face_registration_status(target_uid) if hasattr(self.db, "get_face_registration_status") else {}
+        if not is_dev_mode and enrolled_info.get("registered"):
+            if identity_verified is not True:
+                msg = "Registered face identity match is required for wake-up verification."
+                return {
+                    "camera_verified": False,
+                    "photo_liveness_passed": False,
+                    "status": "IDENTITY_REQUIRED",
+                    "liveness_status": "IDENTITY_REQUIRED",
+                    "code": "IDENTITY_VERIFICATION_REQUIRED",
+                    "points_awarded": 0,
+                    "message": msg,
+                    "reason": msg,
+                    "session": self.get_wakeup_session(date, is_dev_mode=is_dev_mode),
+                }
+            if template_id and enrolled_info.get("template_id") and template_id != enrolled_info["template_id"]:
+                msg = "Submitted face template ID does not match the registered user template."
+                return {
+                    "camera_verified": False,
+                    "photo_liveness_passed": False,
+                    "status": "TEMPLATE_MISMATCH",
+                    "liveness_status": "TEMPLATE_MISMATCH",
+                    "code": "TEMPLATE_USER_MISMATCH",
+                    "points_awarded": 0,
+                    "message": msg,
+                    "reason": msg,
+                    "session": self.get_wakeup_session(date, is_dev_mode=is_dev_mode),
+                }
+
         if face_detected is False or eyes_detected is False:
             msg = "Face was not clearly visible in frame. Center your face and keep your eyes visible in front of the camera."
             return {
@@ -3284,22 +3529,23 @@ class ScoringEngine:
             ts = explicit_ts or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         from core.time_window_engine import iso_to_dt
         completion_time = iso_to_dt(ts)
-        from core.window_state import WAKEUP_WINDOW_END
+        from core.window_state import resolve_wakeup_window_end
+        wakeup_window_end = resolve_wakeup_window_end(self.db, date)
         evidence_id = session.get("camera_evidence_id")
-        if completion_time.date().isoformat() != date or not "07:00" <= completion_time.strftime("%H:%M") < WAKEUP_WINDOW_END:
+        if completion_time.date().isoformat() != date or not "07:00" <= completion_time.strftime("%H:%M") < wakeup_window_end:
             with self.db._connect() as conn:
                 proof_late = conn.execute(
                     "SELECT status FROM proof_reviews WHERE evidence_id = ?",
                     (evidence_id,),
                 ).fetchone() if evidence_id else None
-                if completion_time.date().isoformat() == date and completion_time.strftime("%H:%M") >= WAKEUP_WINDOW_END:
+                if completion_time.date().isoformat() == date and completion_time.strftime("%H:%M") >= wakeup_window_end:
                     conn.execute(
                         "UPDATE wake_up_sessions SET completed_at = COALESCE(completed_at, ?), device_id = ? WHERE date = ? AND is_dev_mode = 0",
                         (ts, device_id, date),
                     )
             prereq_done = bool(
                 completion_time.date().isoformat() == date
-                and completion_time.strftime("%H:%M") >= WAKEUP_WINDOW_END
+                and completion_time.strftime("%H:%M") >= wakeup_window_end
                 and proof_late
                 and proof_late["status"] == "APPROVED"
             )
@@ -3350,8 +3596,14 @@ class ScoringEngine:
 
         settings = self.db.get_settings()
         from core.time_window_engine import iso_to_dt
+        from core.wakeup_ledger_reconciler import WakeUpLedgerReconciler
         hhmm = iso_to_dt(ts).strftime("%H:%M")
         dev_flag = 1 if is_dev_mode else 0
+        account_id = (
+            str(proof["user_id"]).strip()
+            if proof and "user_id" in proof.keys() and proof["user_id"]
+            else "user_lok"
+        ) or "user_lok"
 
         if hhmm <= settings.wakeup_on_time_limit:
             attendance = WakeUpAttendance.ON_TIME.value
@@ -3362,6 +3614,58 @@ class ScoringEngine:
         else:
             attendance = WakeUpAttendance.VERY_LATE.value
             task_state = TaskState.LATE.value
+
+        # Enforce idempotency key wakeup_award_<account_id>_<date> and verify ledger transaction exists
+        approved_points = int(proof["points_awarded"]) if (proof and proof["points_awarded"]) else settings.wakeup_points
+        reconciler = WakeUpLedgerReconciler(self.db, scoring_engine=self)
+        reconcile_res = reconciler.reconcile_and_credit_wakeup(
+            date=date,
+            account_id=account_id,
+            evidence_id=evidence_id,
+            device_id=device_id,
+            completed_hm=hhmm,
+            completed_ts=ts,
+            validation_status="APPROVED",
+            points_override=approved_points,
+            is_dev_mode=is_dev_mode,
+            include_on_time_bonus=(attendance == WakeUpAttendance.ON_TIME.value),
+            require_retained_proof=True,
+            audit_extra={
+                "camera_verified": True,
+                "earbuds_used_optional": bt_ok,
+                "audio_played_optional": track_ok,
+            },
+        )
+        if not reconcile_res.get("transaction_verified"):
+            return {
+                "wakeup_completed": False,
+                "wakeup_complete": False,
+                "photo_liveness_passed": True,
+                "earbuds_route_passed": bt_ok,
+                "full_track_passed": track_ok,
+                "optional_features": {"earbuds_used": bt_ok, "audio_played": track_ok},
+                "target_time": settings.wakeup_time,
+                "completed_at": hhmm,
+                "attendance": attendance,
+                "status": reconcile_res.get("status", "POINTS_CREDIT_RECONCILIATION_ERROR"),
+                "ui_state": reconcile_res.get("ui_state", "APPROVED_POINTS_CREDIT_ERROR"),
+                "validation_status": "APPROVED",
+                "points_credit_error": True,
+                "recoverable": True,
+                "recovery_action": reconcile_res.get("recovery_action", "Retry Points Credit"),
+                "transaction_verified": False,
+                "transaction_id": None,
+                "idempotency_key": reconcile_res.get("idempotency_key"),
+                "points_awarded": 0,
+                "points_earned": 0,
+                "on_time_bonus": 0,
+                "error": reconcile_res.get("error", "POINTS_LEDGER_VERIFICATION_FAILED"),
+                "message": reconcile_res.get("message", "Wake-up approved, but points ledger reconciliation failed."),
+                "session": self.get_wakeup_session(date, is_dev_mode=is_dev_mode),
+            }
+
+        points_awarded_now = int(reconcile_res.get("points_awarded_now", 0))
+        bonus_awarded = int(reconcile_res.get("on_time_bonus", 0))
 
         with self.db._connect() as conn:
             conn.execute(
@@ -3406,22 +3710,7 @@ class ScoringEngine:
                 (ts, date),
             )
 
-        # One approved proof transaction, only after all hardware checks and the window pass.
-        with self.db._connect() as conn:
-            previously_awarded = conn.execute(
-                "SELECT 1 FROM score_events WHERE evidence_id=? AND event_type='PROOF_APPROVED' AND points>0 AND is_dev_mode=0",
-                (evidence_id,),
-            ).fetchone()
-        approved_points = int(proof["points_awarded"]) if (proof and proof["points_awarded"]) else settings.wakeup_points
-        award = self.record_score_event(
-            date=date, event_type=ScoreEventType.PROOF_APPROVED.value, points=approved_points,
-            device_id=device_id, description="Wake-up camera liveness verification and retained proof approved",
-            evidence_id=evidence_id, related_task_id="WAKE_UP", is_dev_mode=False,
-            audit_details={"camera_verified": True, "earbuds_used_optional": bt_ok, "audio_played_optional": track_ok},
-        )
-        points_awarded_now = 0 if previously_awarded else int(award.get("points", 0)) if award.get("awarded", True) else 0
-
-        # Award Wake-Up Points
+        # Record zero-point completion milestone event (authoritative points remain in transaction_id)
         self.record_score_event(
             date=date,
             event_type=ScoreEventType.WAKEUP_COMPLETED.value,
@@ -3438,6 +3727,8 @@ class ScoringEngine:
                 "Bluetooth_Device": session.get("bluetooth_device_name"),
                 "Motivation_Track_Pct": f"{session.get('completion_pct', 100):.0f}%",
                 "Device": device_id,
+                "idempotency_key": reconcile_res.get("idempotency_key"),
+                "transaction_id": reconcile_res.get("transaction_id"),
                 "Therefore": "0 points; the proof approval transaction is authoritative",
             },
             is_dev_mode=is_dev_mode,
@@ -3445,39 +3736,30 @@ class ScoringEngine:
             deduplicate_task=True,
         )
 
-        bonus_awarded = settings.wakeup_on_time_bonus if hhmm <= settings.wakeup_on_time_limit else 0
-        if attendance == WakeUpAttendance.ON_TIME.value and bonus_awarded > 0:
-            self.record_score_event(
-                date=date,
-                event_type=ScoreEventType.WAKEUP_ON_TIME_BONUS.value,
-                points=bonus_awarded,
-                device_id=device_id,
-                description=f"On-time wake-up bonus (completed {hhmm} <= {settings.wakeup_on_time_limit})",
-                evidence_id=None,
-                related_task_id=f"task_{date}_{dev_flag}_WAKEUP",
-                audit_details={
-                    "Target": settings.wakeup_time,
-                    "On_Time_Threshold": settings.wakeup_on_time_limit,
-                    "Actual_Completion": hhmm,
-                    "Device": device_id,
-                    "Therefore": f"+{bonus_awarded} ON-TIME BONUS",
-                },
-                is_dev_mode=is_dev_mode,
-                timestamp=ts,
-                deduplicate_task=True,
-            )
-
         self.db.log_event(
             date=date,
             event_code="WAKE_UP_COMPLETED",
             device_id=device_id,
-            details={"completed_at": hhmm, "attendance": attendance, "bonus": bonus_awarded},
+            details={
+                "completed_at": hhmm,
+                "attendance": attendance,
+                "bonus": bonus_awarded,
+                "transaction_id": reconcile_res.get("transaction_id"),
+                "idempotency_key": reconcile_res.get("idempotency_key"),
+            },
             is_dev_mode=is_dev_mode,
             timestamp=ts,
         )
         return {
             "wakeup_completed": True,
             "wakeup_complete": True,
+            "status": "APPROVED_POINTS_CREDITED",
+            "ui_state": "APPROVED_POINTS_CREDITED",
+            "validation_status": "APPROVED",
+            "transaction_verified": True,
+            "transaction_id": reconcile_res.get("transaction_id"),
+            "bonus_transaction_id": reconcile_res.get("bonus_transaction_id"),
+            "idempotency_key": reconcile_res.get("idempotency_key"),
             "photo_liveness_passed": True,
             "earbuds_route_passed": bt_ok,
             "full_track_passed": track_ok,
@@ -3486,8 +3768,9 @@ class ScoringEngine:
             "completed_at": hhmm,
             "attendance": attendance,
             "points_awarded": points_awarded_now,
-            "points_earned": approved_points,
+            "points_earned": int(reconcile_res.get("points_awarded", approved_points)),
             "points_pending_review": False,
+            "points_credit_error": False,
             "on_time_bonus": bonus_awarded,
             "motivation_points": settings.motivation_track_points,
             "prompt_next_day_schedule": True,
@@ -3495,6 +3778,44 @@ class ScoringEngine:
             "session": self.get_wakeup_session(date, is_dev_mode=is_dev_mode),
             "daily_routine_gate": self.routine_gate.reconcile(date, is_dev_mode=is_dev_mode),
         }
+
+    def retry_wakeup_points_credit(
+        self,
+        date: str,
+        account_id: str = "user_lok",
+        evidence_id: Optional[str] = None,
+        device_id: str = "android_lok_phone",
+        is_dev_mode: bool = False,
+    ) -> Dict[str, Any]:
+        """Recoverable retry action for POINTS_CREDIT_RECONCILIATION_ERROR."""
+        from core.wakeup_ledger_reconciler import WakeUpLedgerReconciler
+        session = self.get_wakeup_session(date, is_dev_mode=is_dev_mode)
+        ev_id = evidence_id or session.get("camera_evidence_id")
+        if not ev_id:
+            return {
+                "success": False,
+                "status": "POINTS_CREDIT_RECONCILIATION_ERROR",
+                "points_credit_error": True,
+                "recoverable": True,
+                "recovery_action": "Retry Points Credit",
+                "error": "No camera_evidence_id found for wake-up session",
+            }
+        completed_ts = session.get("completed_at") or session.get("camera_completed_at")
+        if completed_ts:
+            return self.finalize_wakeup_session(
+                date=date,
+                completed_at=completed_ts,
+                device_id=device_id,
+                is_dev_mode=is_dev_mode,
+            )
+        reconciler = WakeUpLedgerReconciler(self.db, scoring_engine=self)
+        return reconciler.reconcile_and_credit_wakeup(
+            date=date,
+            account_id=account_id,
+            evidence_id=ev_id,
+            device_id=device_id,
+            is_dev_mode=is_dev_mode,
+        )
 
     def mark_wakeup_missed(
         self,
@@ -4232,6 +4553,26 @@ class ScoringEngine:
             with self.db._connect() as conn:
                 conn.execute("UPDATE scheduled_activities SET status='SUBMITTED',submitted_at=COALESCE(submitted_at,?),validation_status='PENDING_REVIEW' WHERE activity_id=? AND account_id=? AND status NOT IN ('VERIFIED','COMPLETED')",(current.isoformat(),occurrence['activity_id'],account))
                 conn.execute("UPDATE gym_sessions SET evidence_id=?,status='SUBMITTED' WHERE date=? AND is_dev_mode=0",(evidence_id,date))
+            try:
+                from core.health_maintenance_engine import HealthMaintenanceEngine
+                HealthMaintenanceEngine.get_instance(self.db).sync_gym_session_to_health(
+                    date_str=date,
+                    account_id=account,
+                    session_id=occurrence['activity_id'],
+                    exercise_name=notes or "Gym Session",
+                    duration_minutes=duration_minutes,
+                    active_calories_burned=round(duration_minutes * 6.5, 1),
+                    start_time=start_ts,
+                    end_time=ts,
+                    photo_paths=[ev.get("file_path")] if 'ev' in locals() and ev.get("file_path") else [],
+                    notes=notes,
+                    source_record_id=occurrence['activity_id'],
+                    completion_status="SUBMITTED",
+                    ai_validation_status="PENDING",
+                    device_id=device_id,
+                )
+            except Exception as _sync_err:
+                logging.getLogger("StrictRecords.ScoringEngine").warning("Sync gym to health notice: %s", _sync_err)
             return dict(completed=False,submitted=True,status='GYM_PROOF_PENDING',activity_id=occurrence['activity_id'],evidence_id=evidence_id,
                         points_awarded=0,points_earned=0,points_pending_review=True,message='Gym evidence retained for review; no points or attendance exemption yet.')
         evidence_id = None
@@ -4350,6 +4691,27 @@ class ScoringEngine:
             is_dev_mode=is_dev_mode,
             timestamp=ts,
         )
+
+        try:
+            from core.health_maintenance_engine import HealthMaintenanceEngine
+            HealthMaintenanceEngine.get_instance(self.db).sync_gym_session_to_health(
+                date_str=date,
+                account_id="user_lok",
+                session_id=gym_id,
+                exercise_name=notes or "Gym Session",
+                duration_minutes=duration_minutes or 30.0,
+                active_calories_burned=round((duration_minutes or 30.0) * 6.5, 1),
+                calories_source="ESTIMATED",
+                start_time=start_ts,
+                end_time=ts,
+                notes=notes,
+                source_record_id=gym_id,
+                completion_status="COMPLETED",
+                device_id=device_id,
+            )
+        except Exception as _sync_err:
+            logging.getLogger("StrictRecords.ScoringEngine").warning("Sync completed gym to health notice: %s", _sync_err)
+
         return {
             "completed": True,
             "status": "GYM COMPLETE ✅",
@@ -4444,14 +4806,15 @@ class ScoringEngine:
         mode = daily["score_mode"]
         app_lower = target_app.lower()
 
-        if 'sunnxt' in app_lower or 'sun nxt' in app_lower:
+        if any(k in app_lower for k in ('sunnxt', 'sun nxt', 'twitter', 'x.com', 'twitter.com', 'x (twitter)')):
+            target_name = "X (Twitter)" if any(k in app_lower for k in ('twitter', 'x.com', 'twitter.com', 'x (twitter)')) else "Sun NXT"
             return {
                 'allowed': True,
                 'current_score': score,
                 'required_score': 0,
-                'reason': 'Sun NXT is explicitly permitted under user policy.',
+                'reason': f'{target_name} is explicitly permitted under user policy.',
                 'action': 'ALLOWED',
-                'app_name': 'Sun NXT',
+                'app_name': target_name,
                 'rule_version': rule_ver,
             }
 
@@ -4492,17 +4855,48 @@ class ScoringEngine:
         elif mode == ScoreMode.REWARD_UNLOCKED.value:
             allowed = True
             reason = f"REWARD UNLOCKED 🏆 (Score {score}/{settings.max_daily_score})"
-        elif mode == ScoreMode.CONTROLLED_MODE.value:
-            if is_local_music and settings.allow_local_music_in_controlled_mode:
+        else:
+            # Check active/pending Marketplace Coin pass (without premature activation)
+            mkt_access = None
+            if any(x in app_lower for x in ("youtube", "instagram")):
+                try:
+                    from core.coins_marketplace_engine import CoinsMarketplaceEngine
+                    mkt_access = CoinsMarketplaceEngine(self.db).evaluate_app_access(
+                        app_name=target_app,
+                        account_id="user_lok",
+                        device_id=device_id,
+                        activate_on_use=False,
+                    )
+                except Exception:
+                    mkt_access = None
+
+            if mkt_access and mkt_access.get("allowed"):
                 allowed = True
-                reason = f"CONTROLLED MODE ({score}/100): Local music is ALLOWED ✅"
-            elif is_streaming_or_restricted:
+                reason = mkt_access.get("reason") or f"Marketplace {target_app} package active"
+            elif mkt_access and mkt_access.get("blocked_by"):
                 allowed = False
-                reason = f"CONTROLLED MODE ({score}/100): Streaming entertainment ({target_app}) is RESTRICTED ❌ until score reaches {settings.reward_threshold} or daily reset at {settings.restriction_end_time}."
-        else:  # STRICT_MODE (0-59)
-            if is_streaming_or_restricted or is_local_music:
-                allowed = False
-                reason = f"STRICT MODE 🚨 ({score}/100): Entertainment ({target_app}) is LOCKED until daily reset at {settings.restriction_end_time}."
+                reason = mkt_access.get("reason") or f"Blocked by {mkt_access['blocked_by']}"
+            else:
+                temp_perm = None
+                try:
+                    from core.gemini_assistant_engine import check_temporary_permission
+                    temp_perm = check_temporary_permission(self.db, "user_lok", target_app)
+                except Exception:
+                    temp_perm = None
+                if temp_perm:
+                    allowed = True
+                    reason = temp_perm.get("decision_reason") or f"Temporary permission approved for {target_app}"
+                elif mode == ScoreMode.CONTROLLED_MODE.value:
+                    if is_local_music and settings.allow_local_music_in_controlled_mode:
+                        allowed = True
+                        reason = f"CONTROLLED MODE ({score}/100): Local music is ALLOWED ✅"
+                    elif is_streaming_or_restricted:
+                        allowed = False
+                        reason = f"CONTROLLED MODE ({score}/100): Streaming entertainment ({target_app}) is RESTRICTED ❌ until score reaches {settings.reward_threshold} or daily reset at {settings.restriction_end_time}."
+                else:  # STRICT_MODE (0-59)
+                    if is_streaming_or_restricted or is_local_music:
+                        allowed = False
+                        reason = f"STRICT MODE 🚨 ({score}/100): Entertainment ({target_app}) is LOCKED until daily reset at {settings.restriction_end_time}."
 
         strictbot_alert = None
         violation_event = None
@@ -6038,7 +6432,7 @@ class ScoringEngine:
 
             score_events = []
             for r in conn.execute(
-                "SELECT * FROM score_events WHERE date = ? AND is_dev_mode = ? ORDER BY timestamp ASC",
+                "SELECT * FROM score_events WHERE date = ? AND is_dev_mode = ? AND COALESCE(hidden_by_reset_gen, 0) = 0 ORDER BY timestamp ASC",
                 (date, dev_flag),
             ).fetchall():
                 d = dict(r)
@@ -6101,7 +6495,9 @@ class ScoringEngine:
             today_activities=today_activities,
             next_day_schedule=next_day_schedule.get("summary") or next_day_schedule,
         )
-        ai_report = AIDailyAnalyzer.analyze_day(daily, hourly_rows, score_events, settings)
+        ai_report = AIDailyAnalyzer.analyze_day(
+            daily, hourly_rows, score_events, settings, allow_llm=False
+        )
         analytics = self.get_analytics_and_reports(date, is_dev_mode=is_dev_mode)
         night_prep = self.get_night_and_tomorrow_preparation(date, is_dev_mode=is_dev_mode)
 
@@ -6254,10 +6650,21 @@ class ScoringEngine:
                 "entertainment_violation_count": 0,
             }
 
+        from core.time_window_engine import now_ist
+        today_str = now_ist().strftime("%Y-%m-%d")
         scores = [int(r["final_score"]) for r in rows]
         reward_days = sum(1 for s in scores if s >= settings.reward_threshold)
         perfect_days = sum(1 for s in scores if s >= 100)
-        missed_days = sum(1 for s in scores if s < settings.controlled_mode_threshold)
+        missed_days = sum(
+            1
+            for r in rows
+            if int(r["final_score"]) < settings.controlled_mode_threshold
+            and not (
+                str(r["date"]) == today_str
+                and int(r["positive_points"] or 0) == 0
+                and int(r["negative_points"] or 0) == 0
+            )
+        )
         total_snoozes = sum(int(r["snooze_count"]) for r in rows)
         total_violations = sum(int(r["violation_count"]) for r in rows)
 

@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.job.JobInfo
@@ -19,7 +21,7 @@ object PointsCloudSync {
     private val executor = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean(false)
     private val eventFields = setOf("event_id","event_type","points","date","timestamp","eligible","rule_version","evidence_id","related_task_id","idempotency_key")
-    private val auditFields = setOf("action","approval_source","approved_by","activity_id","submission_id","evidence_id","related_task_id")
+    private val auditFields = setOf("action","approval_source","approved_by","activity_id","submission_id","evidence_id","related_task_id","reverses_event_id","retained_event_id")
 
     fun validOrigin(value: String): Boolean = try {
         val url = java.net.URI(value)

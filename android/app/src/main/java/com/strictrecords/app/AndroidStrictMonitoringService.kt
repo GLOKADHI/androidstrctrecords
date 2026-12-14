@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.Notification
@@ -112,10 +114,23 @@ class AndroidStrictMonitoringService : Service() {
     private var reportSequence: Int = 0
     private var lastReportTimeMs: Long = System.currentTimeMillis()
     private val pendingUnauthorizedEvents = Collections.synchronizedList(mutableListOf<JSONObject>())
+    private val recentViolationKeys = Collections.synchronizedSet(LinkedHashSet<String>())
+
+    private fun refreshCurrentLockState() {
+        try {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+            val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            val locked = (km?.isKeyguardLocked == true) || (pm?.isInteractive == false)
+            isScreenLocked.set(locked)
+            StrictSessionUsageMonitor.phoneLockStatus = if (locked) "LOCKED" else "UNLOCKED"
+            StrictSessionUsageMonitor.screenInteractiveState = if (pm?.isInteractive == false) "OFF" else "ON"
+        } catch (_: Exception) {}
+    }
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        refreshCurrentLockState()
         registerScreenStateReceiver()
         isServiceRunning = true
         Log.i(TAG, "AndroidStrictMonitoringService created.")
@@ -203,6 +218,7 @@ class AndroidStrictMonitoringService : Service() {
         }
 
         // Initialize persistent event cursor to now
+        refreshCurrentLockState()
         StrictSessionUsageMonitor.setEventCursorMs(this, System.currentTimeMillis())
         StrictSessionUsageMonitor.clearRecentTransitions()
         currentSessionPhase = "FOCUS_ACTIVE"
@@ -224,6 +240,8 @@ class AndroidStrictMonitoringService : Service() {
         }
 
         startMonitoringLoop()
+        IndependentHeartbeatManager.startSessionHeartbeat(this, sessionId)
+        FirebaseRealtimeSyncClient.setStrictSessionActive(this, true)
         BackgroundMusicRestrictionManager.onRestrictionStateChanged(this, "strict_session_start")
         return START_STICKY
     }
@@ -244,16 +262,18 @@ class AndroidStrictMonitoringService : Service() {
     }
 
     private fun buildOngoingNotification(contentText: String): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
+        val openIntent = Intent(this, StrictSessionActiveActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("session_id", sessionId)
         }
         val pendingIntent = PendingIntent.getActivity(
             this, 0, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val lockLabel = if (isScreenLocked.get()) "Locked" else "Unlocked"
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Strict Session Active")
+            .setContentTitle("Strict Session Active · $lockLabel")
             .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_launcher)
             .setOngoing(true)
@@ -266,11 +286,38 @@ class AndroidStrictMonitoringService : Service() {
     private fun updateOngoingNotification() {
         try {
             val policyText = if (isPhoneUsageAllowed) "Phone Allowed" else "Phone Restricted"
-            val text = "Phase: $currentSessionPhase · $policyText"
+            val lockStatus = if (isScreenLocked.get()) "Phone Locked" else "Phone Unlocked"
+            val text = "Phase: $currentSessionPhase · $lockStatus · $policyText"
             val notification = buildOngoingNotification(text)
             val nm = getSystemService(NotificationManager::class.java)
             nm?.notify(NOTIFICATION_ID, notification)
         } catch (_: Exception) {}
+    }
+
+    fun transmitImmediatePhoneEvent(event: StrictSessionUsageMonitor.PhoneLifecycleEvent) {
+        executor?.execute {
+            val payload = event.toJsonObject()
+            var delivered = false
+            try {
+                val url = URL("$serverEndpoint/api/strict_session/android/usage_event")
+                val resp = postJson(url, payload)
+                if (resp != null && resp.optBoolean("success", false)) {
+                    delivered = true
+                    Log.i(TAG, "Phone lifecycle event delivered: ${event.eventType} (seq=${event.sequenceNumber})")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Direct post of ${event.eventType} failed: ${e.message}")
+            }
+            if (!delivered) {
+                try {
+                    val db = StrictRecordsLocalDb.getInstance(this@AndroidStrictMonitoringService)
+                    db.enqueueSyncEvent(event.eventType, payload, this@AndroidStrictMonitoringService)
+                    Log.i(TAG, "Persisted ${event.eventType} to local SQLite sync queue for offline sync.")
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to persist event to local SQLite: ${e.message}")
+                }
+            }
+        }
     }
 
     private fun registerScreenStateReceiver() {
@@ -282,20 +329,47 @@ class AndroidStrictMonitoringService : Service() {
 
         screenReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
+                val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> {
-                        Log.i(TAG, "Screen OFF detected -> ANDROID_SCREEN_LOCKED (LOCKED_SLEEPING).")
+                        Log.i(TAG, "Screen OFF detected -> PHONE_SCREEN_OFF + PHONE_LOCKED.")
                         isScreenLocked.set(true)
                         currentMonitoringState = STATE_ANDROID_SCREEN_LOCKED
+                        val lockEv = StrictSessionUsageMonitor.recordLockEvent(this@AndroidStrictMonitoringService, sessionId, deviceId)
+                        val screenEv = StrictSessionUsageMonitor.recordScreenEvent(false, true, sessionId, deviceId)
+                        transmitImmediatePhoneEvent(lockEv)
+                        transmitImmediatePhoneEvent(screenEv)
+                        updateOngoingNotification()
                         executor?.execute { send30SecondUsageReport(forceScreenState = "LOCKED_SLEEPING") }
                     }
                     Intent.ACTION_SCREEN_ON -> {
-                        Log.d(TAG, "Screen ON detected (Device may still be locked).")
+                        val isLocked = km?.isKeyguardLocked ?: true
+                        Log.i(TAG, "Screen ON detected (isKeyguardLocked=$isLocked).")
+                        val screenEv = StrictSessionUsageMonitor.recordScreenEvent(true, isLocked, sessionId, deviceId)
+                        transmitImmediatePhoneEvent(screenEv)
+                        if (!isLocked) {
+                            isScreenLocked.set(false)
+                            currentMonitoringState = STATE_ANDROID_UNLOCKED
+                            val (fgPkg, _) = StrictSessionUsageMonitor.getCurrentForegroundPackage(this@AndroidStrictMonitoringService)
+                            val label = StrictSessionUsageMonitor.getAppLabel(this@AndroidStrictMonitoringService, fgPkg)
+                            val unlockEv = StrictSessionUsageMonitor.recordUnlockEvent(
+                                this@AndroidStrictMonitoringService, sessionId, deviceId, fgPkg, label
+                            )
+                            transmitImmediatePhoneEvent(unlockEv)
+                            updateOngoingNotification()
+                        }
                     }
                     Intent.ACTION_USER_PRESENT -> {
-                        Log.i(TAG, "User unlocked device -> ANDROID_UNLOCKED. Reconciling usage events.")
+                        Log.i(TAG, "User unlocked device (KEYGUARD DISMISSED) -> PHONE_UNLOCKED.")
                         isScreenLocked.set(false)
                         currentMonitoringState = STATE_ANDROID_UNLOCKED
+                        val (fgPkg, _) = StrictSessionUsageMonitor.getCurrentForegroundPackage(this@AndroidStrictMonitoringService)
+                        val label = StrictSessionUsageMonitor.getAppLabel(this@AndroidStrictMonitoringService, fgPkg)
+                        val unlockEv = StrictSessionUsageMonitor.recordUnlockEvent(
+                            this@AndroidStrictMonitoringService, sessionId, deviceId, fgPkg, label
+                        )
+                        transmitImmediatePhoneEvent(unlockEv)
+                        updateOngoingNotification()
                         executor?.execute {
                             reconcileUsageEvents()
                             currentMonitoringState = STATE_ANDROID_MONITORING_ACTIVE
@@ -312,7 +386,7 @@ class AndroidStrictMonitoringService : Service() {
         executor?.shutdownNow()
         executor = Executors.newScheduledThreadPool(2)
 
-        // 1. Lightweight 1.5-second watcher for immediate unauthorized app foreground transitions
+        // 1. 3-second watcher for unauthorized app foreground transitions (Accessibility handles real-time events)
         executor?.scheduleWithFixedDelay({
             try {
                 if (!isScreenLocked.get()) {
@@ -321,16 +395,18 @@ class AndroidStrictMonitoringService : Service() {
             } catch (e: Exception) {
                 Log.e(TAG, "Immediate transition watcher error: ${e.message}")
             }
-        }, 1, 1500, TimeUnit.MILLISECONDS)
+        }, 1, 3000, TimeUnit.MILLISECONDS)
 
-        // 2. Authoritative 30-second usage reporting cadence
+        // 2. Consolidated 30-second active-session usage report (LAN when enabled + Supabase outbox batch)
         executor?.scheduleWithFixedDelay({
             try {
-                send30SecondUsageReport()
+                if (!isScreenLocked.get()) {
+                    send30SecondUsageReport()
+                }
             } catch (e: Exception) {
-                Log.e(TAG, "30-second usage report error: ${e.message}")
+                Log.e(TAG, "Session usage report error: ${e.message}")
             }
-        }, 5, 30, TimeUnit.SECONDS)
+        }, 10, 30, TimeUnit.SECONDS)
     }
 
     private fun send30SecondUsageReport(forceScreenState: String? = null) {
@@ -389,31 +465,45 @@ class AndroidStrictMonitoringService : Service() {
                 put("phase_expires_at_ms", phaseExpiresAtMs)
                 put("recent_transitions", StrictSessionUsageMonitor.getRecentTransitionsJson())
                 put("submission_window_status", if (submissionWindowOpen || currentSessionPhase == "PROOF_SUBMISSION_OPEN") "OPEN" else "CLOSED")
+                put("phone_lock_status", StrictSessionUsageMonitor.phoneLockStatus)
+                put("screen_interactive_state", StrictSessionUsageMonitor.screenInteractiveState)
+                put("lock_duration_seconds", StrictSessionUsageMonitor.lastLockDurationSeconds)
+                put("last_unlock_time", StrictSessionUsageMonitor.lastUnlockTimeDisplay)
+                put("last_activity", StrictSessionUsageMonitor.lastActivityLabel.ifBlank { appLabel })
+                put("last_activity_package", StrictSessionUsageMonitor.lastActivityPackage.ifBlank { fgPkg })
+            }
+            StrictSessionUsageMonitor.lastSyncTimestampIso = intervalEndIso
+
+            if (FirebaseConfig.isCloudSyncEnabled(this) && FirebaseAuthManager.isSignedIn(this)) {
+                val batchKey = "strict_usage_${sessionId.ifBlank { "default" }}_${reportSequence}"
+                FirebaseFirestoreSyncEngine.enqueueActivityLog(this, batchKey, payload)
             }
 
-            val url = URL("$serverEndpoint/api/strict_session/android/usage_report")
-            val resp = postJson(url, payload)
-            if (resp != null) {
-                val active = resp.optBoolean("session_active", true)
-                val windowStatus = resp.optString("submission_window_status", "CLOSED")
-                submissionWindowOpen = (windowStatus.uppercase() == "OPEN")
+            if (!FirebaseConfig.shouldSkipLegacyLanScan(this)) {
+                val url = URL("$serverEndpoint/api/strict_session/android/usage_report")
+                val resp = postJson(url, payload)
+                if (resp != null) {
+                    val active = resp.optBoolean("session_active", true)
+                    val windowStatus = resp.optString("submission_window_status", "CLOSED")
+                    submissionWindowOpen = (windowStatus.uppercase() == "OPEN")
 
-                val serverPhase = resp.optString("session_phase", "")
-                val serverPhoneUsage = resp.optString("phone_usage", "")
-                val serverExpiresAtMs = resp.optLong("phase_expires_at_ms", 0L)
+                    val serverPhase = resp.optString("session_phase", "")
+                    val serverPhoneUsage = resp.optString("phone_usage", "")
+                    val serverExpiresAtMs = resp.optLong("phase_expires_at_ms", 0L)
 
-                if (serverPhase.isNotBlank()) {
-                    currentSessionPhase = serverPhase
-                    isPhoneUsageAllowed = (serverPhoneUsage == "PHONE_USAGE_ALLOWED") || (serverPhase in setOf("FOCUS_BUFFER", "PROOF_SUBMISSION_OPEN"))
-                    if (serverExpiresAtMs > 0L) {
-                        phaseExpiresAtMs = serverExpiresAtMs
+                    if (serverPhase.isNotBlank()) {
+                        currentSessionPhase = serverPhase
+                        isPhoneUsageAllowed = (serverPhoneUsage == "PHONE_USAGE_ALLOWED") || (serverPhase in setOf("FOCUS_BUFFER", "PROOF_SUBMISSION_OPEN"))
+                        if (serverExpiresAtMs > 0L) {
+                            phaseExpiresAtMs = serverExpiresAtMs
+                        }
+                        updateOngoingNotification()
                     }
-                    updateOngoingNotification()
-                }
 
-                if (!active) {
-                    Log.i(TAG, "Windows reported Strict Session is inactive. Stopping monitoring service.")
-                    Handler(Looper.getMainLooper()).post { stopMonitoring() }
+                    if (!active) {
+                        Log.i(TAG, "Windows reported Strict Session is inactive. Stopping monitoring service.")
+                        Handler(Looper.getMainLooper()).post { stopMonitoring() }
+                    }
                 }
             }
             lastReportTimeMs = nowMs
@@ -510,17 +600,38 @@ class AndroidStrictMonitoringService : Service() {
 
     private fun transmitUsageViolation(violation: StrictSessionUsageMonitor.UsageViolation) {
         val payload = violation.toJsonObject()
+        val dedupeKey = payload.optString("event_id").ifBlank {
+            "${violation.packageName}_${System.currentTimeMillis() / 15_000L}"
+        }
+        synchronized(recentViolationKeys) {
+            if (!recentViolationKeys.add(dedupeKey)) {
+                return
+            }
+            if (recentViolationKeys.size > 200) {
+                val it = recentViolationKeys.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+        }
         pendingUnauthorizedEvents.add(payload)
 
-        // 1. Immediately post to Windows server
-        try {
-            val url = URL("$serverEndpoint/api/strict_session/android/usage_event")
-            val resp = postJson(url, payload)
-            if (resp != null && resp.optBoolean("success", false)) {
-                Log.i(TAG, "Violation successfully received by Windows controller: ${violation.packageName}")
+        if (FirebaseConfig.isCloudSyncEnabled(this) && FirebaseAuthManager.isSignedIn(this)) {
+            FirebaseFirestoreSyncEngine.enqueueActivityLog(this, dedupeKey, payload)
+        }
+
+        // 1. Immediately post to Windows server when LAN is reachable
+        if (!FirebaseConfig.shouldSkipLegacyLanScan(this)) {
+            try {
+                val url = URL("$serverEndpoint/api/strict_session/android/usage_event")
+                val resp = postJson(url, payload)
+                if (resp != null && resp.optBoolean("success", false)) {
+                    Log.i(TAG, "Violation successfully received by Windows controller: ${violation.packageName}")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Direct violation post failed, saving to sync queue: ${e.message}")
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Direct violation post failed, saving to sync queue: ${e.message}")
         }
 
         // 2. Persist to local SQLite sync_events_queue for offline resilience
@@ -565,6 +676,8 @@ class AndroidStrictMonitoringService : Service() {
     private fun stopMonitoring() {
         currentMonitoringState = STATE_ANDROID_NOT_JOINED
         isServiceRunning = false
+        IndependentHeartbeatManager.stopSessionHeartbeat(this)
+        FirebaseRealtimeSyncClient.setStrictSessionActive(this, false)
         executor?.shutdownNow()
         executor = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -578,6 +691,8 @@ class AndroidStrictMonitoringService : Service() {
     }
 
     override fun onDestroy() {
+        IndependentHeartbeatManager.stopSessionHeartbeat(this)
+        FirebaseRealtimeSyncClient.setStrictSessionActive(this, false)
         screenReceiver?.let {
             try { unregisterReceiver(it) } catch (_: Exception) {}
             screenReceiver = null

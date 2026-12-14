@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.content.Context
@@ -54,16 +56,19 @@ object TaufaPcBridge {
             if (norm.isNotBlank() && !endpoints.contains(norm)) endpoints.add(norm)
         }
 
-        // 3. Direct Wi-Fi LAN endpoint of paired PC (primary physical phone path)
-        if (!endpoints.contains("http://192.168.29.9:8765")) endpoints.add("http://192.168.29.9:8765")
-
-        // 4. USB ADB reverse proxy candidate
-        if (!endpoints.contains("http://127.0.0.1:8765")) endpoints.add("http://127.0.0.1:8765")
-
-        // 5. Tailscale mesh VPN candidate
+        // 3. Tailscale mesh VPN candidate (high-priority for cellular/remote/gym connection)
         if (!endpoints.contains("http://100.93.80.125:8765")) endpoints.add("http://100.93.80.125:8765")
 
-        // 6. Android Emulator host candidate
+        // 4. Direct Wi-Fi LAN endpoint of paired PC (primary physical phone LAN path)
+        if (!endpoints.contains("http://192.168.29.9:8765")) endpoints.add("http://192.168.29.9:8765")
+
+        // 5. Windows Mobile Hotspot gateway endpoint (when phone connects to PC hotspot)
+        if (!endpoints.contains("http://192.168.137.1:8765")) endpoints.add("http://192.168.137.1:8765")
+
+        // 6. USB ADB reverse proxy candidate
+        if (!endpoints.contains("http://127.0.0.1:8765")) endpoints.add("http://127.0.0.1:8765")
+
+        // 7. Android Emulator host candidate
         if (!endpoints.contains("http://10.0.2.2:8765")) endpoints.add("http://10.0.2.2:8765")
 
         return endpoints
@@ -92,7 +97,8 @@ object TaufaPcBridge {
      */
     fun statusFromHealthRecord(record: AiServiceHealthManager.HealthRecord): TaufaBridgeStatus {
         val active = record.activeProvider
-        val isReady = active == "TAUFA_AI" || active == "OPENAI_FALLBACK"
+        val isReady = record.isAvailable
+        val remoteReady = isReady && active != LocalAiFallbackPolicy.PROVIDER
         val ui = record.effectiveUiStatus()
         val msg = when (active) {
             "TAUFA_AI" -> AiServiceHealthManager.UI_STATUS_CONNECTED_TAUFA
@@ -101,8 +107,8 @@ object TaufaPcBridge {
         }
         return TaufaBridgeStatus(
             ready = isReady,
-            authenticated = isReady,
-            reachable = isReady || record.taufaStatus != "UNAVAILABLE" || record.responseLatencyMs > 0,
+            authenticated = remoteReady,
+            reachable = remoteReady,
             conversationId = TaufaAiValidator.DESIGNATED_CONVERSATION_ID,
             message = msg,
             activeProvider = active,
@@ -120,7 +126,7 @@ object TaufaPcBridge {
         val now = System.currentTimeMillis()
         if (context != null && !forceRefresh) {
             val persisted = AiServiceHealthManager.getCachedHealthRecord(context)
-            if (!persisted.isStale(now)) {
+            if (!persisted.isStale(now) || persisted.activeProvider == LocalAiFallbackPolicy.PROVIDER && persisted.isAvailable) {
                 val bridgeStatus = statusFromHealthRecord(persisted)
                 cachedStatus = bridgeStatus
                 lastStatusCheckMs = persisted.lastHealthCheckMs
@@ -250,7 +256,8 @@ object TaufaPcBridge {
                 connection = (URL("$endpoint/api/taufa/validate").openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 4000
-                    readTimeout = 120000
+                    // Local vision models may need ~90s; proof work is already off the UI thread.
+                    readTimeout = 180000
                     instanceFollowRedirects = false
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")

@@ -1,0 +1,20 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/admin/session",
+      "destination": "/api/admin/session"
+    },
+    {
+      "source": "/api/admin/:section*",
+      "destination": "/api/admin-section?section=:section*"
+    },
+    {
+      "source": "/__/auth/:path*",
+      "destination": "https://strict-records-6d0ab.firebaseapp.com/__/auth/:path*"
+    },
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

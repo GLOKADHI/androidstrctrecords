@@ -40,6 +40,12 @@ SERVICE_RULES: Dict[str, Tuple[str, ...]] = {
         "comet://settings/extensions*",
         "comet://settings/reset*",
         "comet://flags*",
+        "vivaldi://extensions*",
+        "vivaldi://settings/extensions*",
+        "vivaldi://flags*",
+        "arc://extensions*",
+        "ccleaner://extensions*",
+        "ccleaner://settings/extensions*",
     ),
 }
 
@@ -96,6 +102,43 @@ DEFAULT_BROWSERS: Tuple[Dict[str, Any], ...] = (
         "executables": ("comet.exe",),
         "candidates": (
             os.path.join(os.environ.get("LOCALAPPDATA", ""), "Perplexity", "Comet", "Application", "comet.exe"),
+        ),
+    },
+    {
+        "name": "Vivaldi",
+        "policy_path": r"Software\Policies\Vivaldi\URLBlocklist",
+        "additional_policy_paths": (
+            r"Software\Policies\Chromium\URLBlocklist",
+        ),
+        "executables": ("vivaldi.exe",),
+        "candidates": (
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Vivaldi", "Application", "vivaldi.exe"),
+            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Vivaldi", "Application", "vivaldi.exe"),
+        ),
+    },
+    {
+        "name": "Arc",
+        "policy_path": r"Software\Policies\Arc\URLBlocklist",
+        "additional_policy_paths": (
+            r"Software\Policies\Chromium\URLBlocklist",
+        ),
+        "executables": ("arc.exe",),
+        "candidates": (
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Packages", "TheBrowserCompany.Arc_ttt1ap7aakyb4", "LocalCache", "Local", "Arc", "Application", "arc.exe"),
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Arc", "Application", "arc.exe"),
+        ),
+    },
+    {
+        "name": "CCleaner Browser",
+        "policy_path": r"Software\Policies\CCleaner\CCleanerBrowser\URLBlocklist",
+        "additional_policy_paths": (
+            r"Software\Policies\Chromium\URLBlocklist",
+        ),
+        "executables": ("ccleaner.exe", "CCleanerBrowser.exe"),
+        "candidates": (
+            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "CCleaner Browser", "Application", "CCleanerBrowser.exe"),
+            os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "CCleaner Browser", "Application", "CCleanerBrowser.exe"),
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "CCleaner Browser", "Application", "CCleanerBrowser.exe"),
         ),
     },
 )

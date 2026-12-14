@@ -1,0 +1,634 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
+package com.strictrecords.app
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+
+/**
+ * Unified Diet & Health Evidence History Modal.
+ *
+ * Provides one cohesive dark-green evidence browser with category filters:
+ * All, Hydration, Mi Fitness, Sweatcoin, Breakfast, Lunch, Dinner, Gym.
+ * Displays original evidence thumbnails, validation outcomes, points awarded,
+ * full-size image inspection, and quick sync for pending captures.
+ */
+class UnifiedHealthEvidenceHistoryDialog(
+    private val activity: Activity,
+    private val db: StrictRecordsLocalDb,
+    private val journalData: JSONObject?,
+    private val gymData: JSONObject?,
+    private val initialFilter: DietHealthDashboardState.EvidenceCategoryFilter = DietHealthDashboardState.EvidenceCategoryFilter.ALL,
+    private val onDataChanged: (() -> Unit)? = null
+) {
+
+    private var dialog: AlertDialog? = null
+    private var activeFilter = initialFilter
+    private var allItems: List<DietHealthDashboardState.UnifiedEvidenceItem> = emptyList()
+    private var capturesByFileName: Map<String, HealthCaptureUploadManager.CaptureItem> = emptyMap()
+
+    private val density: Float get() = activity.resources.displayMetrics.density
+    private fun dp(v: Int): Int = (v * density).toInt()
+
+    fun show() {
+        allItems = DietHealthDashboardState.collectUnifiedEvidenceItems(activity, db, journalData, gymData)
+        capturesByFileName = HealthCaptureUploadManager.getAllCaptures(activity).associateBy { it.file.name }
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor(DietHealthDashboardState.BG))
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+        }
+
+        // Top Header
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        val titleCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(styledText("UNIFIED EVIDENCE HISTORY", 10.5f, DietHealthDashboardState.ACCENT_GREEN, bold = true).apply {
+            letterSpacing = 0.08f
+        })
+        val subtitleTv = styledText(
+            "${allItems.size} original evidence records",
+            15f,
+            DietHealthDashboardState.TEXT_PRIMARY,
+            bold = true
+        )
+        titleCol.addView(subtitleTv)
+        header.addView(titleCol)
+
+        val btnCloseTop = styledText("✕", 16f, DietHealthDashboardState.TEXT_SECONDARY, bold = true).apply {
+            gravity = Gravity.CENTER
+            minWidth = dp(48)
+            minHeight = dp(48)
+            contentDescription = "Close evidence history"
+            setOnClickListener { dialog?.dismiss() }
+        }
+        header.addView(btnCloseTop)
+        root.addView(header)
+
+        // Filter Chips Row
+        val chipRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val chipScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+            addView(chipRow)
+        }
+        root.addView(chipScroll)
+
+        // Local Storage Disclosure + Step-by-Step Guide + Prominent Upload Evidence Button + Byte Progress
+        val storageDir = HealthCaptureUploadManager.getEvidenceStorageDirectory(activity)
+        val pendingCount = HealthCaptureUploadManager.getPendingCount(activity)
+        val uploadSnap = HealthCaptureUploadManager.currentProgressSnapshot
+        val syncBanner = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = DietHealthDashboardState.cardDrawable(
+                density,
+                DietHealthDashboardState.CARD_SECONDARY,
+                if (pendingCount > 0) DietHealthDashboardState.WARNING else DietHealthDashboardState.BORDER,
+                12
+            )
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        syncBanner.addView(styledText(
+            "Local Storage: ${storageDir.absolutePath}",
+            10.5f,
+            DietHealthDashboardState.WATER_BLUE,
+            bold = true
+        ))
+        syncBanner.addView(styledText(
+            "Submission flow: Capture saves locally with SHA-256 (CAPTURED) -> auto/manual upload awaits server receipt (UPLOADED) -> AI extracts metrics (ANALYZED) -> daily report confirms sync (SYNCHRONIZED).",
+            10f,
+            DietHealthDashboardState.TEXT_SECONDARY
+        ).apply { setPadding(0, dp(3), 0, dp(6)) })
+
+        val progressTv = styledText(
+            when {
+                uploadSnap.isUploading && uploadSnap.totalBytes > 0L ->
+                    "Uploading ${uploadSnap.currentFileIndex}/${uploadSnap.totalFiles} · ${uploadSnap.bytesUploaded / 1024L} KB / ${uploadSnap.totalBytes / 1024L} KB"
+                uploadSnap.lastReceiptId.isNotBlank() ->
+                    "Receipt Acknowledged: ${uploadSnap.lastReceiptId}"
+                pendingCount > 0 ->
+                    "$pendingCount local health screenshot(s) awaiting backend upload"
+                else ->
+                    "All captured health screenshots processed"
+            },
+            11f,
+            if (pendingCount > 0) DietHealthDashboardState.WARNING else DietHealthDashboardState.ACCENT_GREEN,
+            bold = true
+        ).apply { setPadding(0, 0, 0, dp(6)) }
+        syncBanner.addView(progressTv)
+
+        val uploadProgressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = if (uploadSnap.totalBytes > 0L) {
+                ((uploadSnap.bytesUploaded * 100L) / uploadSnap.totalBytes).toInt().coerceIn(0, 100)
+            } else if (pendingCount == 0 && capturesByFileName.isNotEmpty()) 100 else 0
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(4)
+            ).apply { bottomMargin = dp(8) }
+        }
+        syncBanner.addView(uploadProgressBar)
+
+        val btnSyncNow = styledText(
+            if (pendingCount > 0) "Upload Evidence ($pendingCount Pending)" else "Upload Evidence",
+            12f,
+            "#030907",
+            bold = true
+        ).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(42)
+            background = DietHealthDashboardState.cardDrawable(
+                density,
+                if (pendingCount > 0) DietHealthDashboardState.ACCENT_GREEN else DietHealthDashboardState.WATER_BLUE,
+                if (pendingCount > 0) DietHealthDashboardState.ACCENT_GREEN else DietHealthDashboardState.WATER_BLUE,
+                8,
+                0
+            )
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener {
+                if (pendingCount == 0) {
+                    Toast.makeText(activity, "All local captures in ${storageDir.name} are already uploaded.", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                isEnabled = false
+                text = "Uploading Evidence..."
+                val listener: (HealthCaptureUploadManager.UploadProgressSnapshot) -> Unit = { snap ->
+                    activity.runOnUiThread {
+                        val pct = if (snap.totalBytes > 0L) ((snap.bytesUploaded * 100L) / snap.totalBytes).toInt().coerceIn(0, 100) else 0
+                        uploadProgressBar.progress = pct
+                        progressTv.text = if (snap.isUploading) {
+                            "Uploading ${snap.currentFileIndex}/${snap.totalFiles} (${snap.currentFileName}) · ${snap.bytesUploaded / 1024L} KB / ${snap.totalBytes / 1024L} KB ($pct%)"
+                        } else if (snap.lastReceiptId.isNotBlank()) {
+                            "Receipt Acknowledged: ${snap.lastReceiptId}"
+                        } else {
+                            progressTv.text
+                        }
+                    }
+                }
+                HealthCaptureUploadManager.addProgressListener(listener)
+                HealthCaptureUploadManager.uploadAllPendingCaptures(
+                    activity = activity,
+                    db = db,
+                    onProgress = { cur, tot, _ ->
+                        activity.runOnUiThread { text = "Uploading $cur/$tot..." }
+                    },
+                    onComplete = { _, _, summary ->
+                        HealthCaptureUploadManager.removeProgressListener(listener)
+                        activity.runOnUiThread {
+                            Toast.makeText(activity, summary, Toast.LENGTH_LONG).show()
+                            onDataChanged?.invoke()
+                            dialog?.dismiss()
+                        }
+                    }
+                )
+            }
+        }
+        syncBanner.addView(btnSyncNow)
+        root.addView(syncBanner)
+
+        // Scrollable list container
+        val listContainer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val listScroll = ScrollView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(420)
+            )
+            addView(listContainer)
+        }
+        root.addView(listScroll)
+
+        fun renderFilteredList() {
+            chipRow.removeAllViews()
+            DietHealthDashboardState.EvidenceCategoryFilter.values().forEach { filter ->
+                val count = if (filter == DietHealthDashboardState.EvidenceCategoryFilter.ALL) {
+                    allItems.size
+                } else {
+                    allItems.count { it.category == filter }
+                }
+                val isSelected = filter == activeFilter
+                val chip = styledText(
+                    "${filter.label} ($count)",
+                    11.5f,
+                    if (isSelected) "#030907" else DietHealthDashboardState.TEXT_PRIMARY,
+                    bold = true
+                ).apply {
+                    background = DietHealthDashboardState.cardDrawable(
+                        density,
+                        if (isSelected) DietHealthDashboardState.ACCENT_GREEN else DietHealthDashboardState.CARD_SECONDARY,
+                        if (isSelected) DietHealthDashboardState.ACCENT_GREEN else DietHealthDashboardState.BORDER,
+                        20
+                    )
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    minHeight = dp(38)
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(8) }
+                    setOnClickListener {
+                        activeFilter = filter
+                        NavigationTransitions.animateContainerChange(root, 200L)
+                        renderFilteredList()
+                    }
+                }
+                chipRow.addView(chip)
+            }
+
+            listContainer.removeAllViews()
+            val filtered = DietHealthDashboardState.filterEvidenceItems(allItems, activeFilter)
+            subtitleTv.text = "${filtered.size} ${if (activeFilter == DietHealthDashboardState.EvidenceCategoryFilter.ALL) "total" else activeFilter.label.lowercase()} record(s)"
+
+            if (filtered.isEmpty()) {
+                val emptyCard = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    background = DietHealthDashboardState.cardDrawable(
+                        density,
+                        DietHealthDashboardState.CARD_PRIMARY,
+                        DietHealthDashboardState.BORDER,
+                        14
+                    )
+                    setPadding(dp(20), dp(28), dp(20), dp(28))
+                }
+                emptyCard.addView(styledText(
+                    "No ${activeFilter.label} evidence recorded yet",
+                    13.5f,
+                    DietHealthDashboardState.TEXT_PRIMARY,
+                    bold = true
+                ).apply { gravity = Gravity.CENTER })
+                emptyCard.addView(styledText(
+                    "Captured photos, health screenshots, meal views, and workout logs appear here automatically.",
+                    11.5f,
+                    DietHealthDashboardState.TEXT_SECONDARY
+                ).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(6), 0, 0)
+                })
+                NavigationTransitions.animateDetailReveal(emptyCard, baseDurationMs = 200L)
+                listContainer.addView(emptyCard)
+                return
+            }
+
+            filtered.forEachIndexed { idx, item ->
+                val card = buildEvidenceCard(item)
+                NavigationTransitions.animateDetailReveal(card, staggerIndex = idx, baseDurationMs = 200L)
+                listContainer.addView(card)
+            }
+        }
+
+        renderFilteredList()
+
+        // Footer actions
+        val footer = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        val btnAllSystemHistory = styledText("System Proofs Log", 12f, DietHealthDashboardState.WATER_BLUE, bold = true).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            background = DietHealthDashboardState.cardDrawable(
+                density,
+                DietHealthDashboardState.CARD_SECONDARY,
+                DietHealthDashboardState.WATER_BLUE,
+                10
+            )
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            }
+            setOnClickListener {
+                dialog?.dismiss()
+                EvidenceHistoryDialog(activity).show()
+            }
+        }
+        val btnDone = styledText("Close", 12.5f, "#030907", bold = true).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            background = DietHealthDashboardState.cardDrawable(
+                density,
+                DietHealthDashboardState.ACCENT_GREEN,
+                DietHealthDashboardState.ACCENT_GREEN,
+                10,
+                0
+            )
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { dialog?.dismiss() }
+        }
+        footer.addView(btnAllSystemHistory)
+        footer.addView(btnDone)
+        root.addView(footer)
+
+        dialog = AlertDialog.Builder(activity)
+            .setView(root)
+            .create()
+        dialog?.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        NavigationTransitions.applyDialogReveal(dialog, root)
+        dialog?.show()
+    }
+
+    private fun buildEvidenceCard(item: DietHealthDashboardState.UnifiedEvidenceItem): View {
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = DietHealthDashboardState.cardDrawable(
+                density,
+                DietHealthDashboardState.CARD_PRIMARY,
+                DietHealthDashboardState.BORDER,
+                14
+            )
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+
+        val topRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val catBadge = styledText(item.category.label.uppercase(), 9.5f, DietHealthDashboardState.WATER_BLUE, bold = true).apply {
+            background = DietHealthDashboardState.cardDrawable(
+                density,
+                DietHealthDashboardState.WATER_BLUE_SOFT,
+                DietHealthDashboardState.WATER_BLUE,
+                6
+            )
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(8) }
+        }
+        topRow.addView(catBadge)
+
+        topRow.addView(styledText(item.timestampDisplay, 10.5f, DietHealthDashboardState.TEXT_SECONDARY).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+
+        val linkedCapture = item.captureFileName?.let { capturesByFileName[it] }
+        val resolvedStatusText = linkedCapture?.lifecycleState?.name ?: item.statusLabel
+        val resolvedStatusColor = if (linkedCapture != null) {
+            when (linkedCapture.lifecycleState) {
+                HealthCaptureUploadManager.EvidenceLifecycleState.SYNCHRONIZED -> DietHealthDashboardState.ACCENT_GREEN
+                HealthCaptureUploadManager.EvidenceLifecycleState.ANALYZED -> DietHealthDashboardState.ACCENT_GREEN
+                HealthCaptureUploadManager.EvidenceLifecycleState.UPLOADED -> DietHealthDashboardState.WATER_BLUE
+                HealthCaptureUploadManager.EvidenceLifecycleState.CAPTURED -> DietHealthDashboardState.WARNING
+            }
+        } else item.statusColorHex
+
+        val statusBadge = styledText(resolvedStatusText, 10f, resolvedStatusColor, bold = true).apply {
+            background = DietHealthDashboardState.cardDrawable(
+                density,
+                DietHealthDashboardState.CARD_SECONDARY,
+                resolvedStatusColor,
+                6
+            )
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+        }
+        topRow.addView(statusBadge)
+        card.addView(topRow)
+
+        val bodyRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+
+        // Thumbnails (up to 2 side-by-side for Before/After or Meal multi-view)
+        val thumbPaths = listOfNotNull(item.primaryPhotoPath, item.secondaryPhotoPath)
+        if (thumbPaths.isNotEmpty()) {
+            val thumbWrap = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(10) }
+            }
+            thumbPaths.forEach { path ->
+                val bmp = decodeThumb(File(path), 140)
+                if (bmp != null) {
+                    val iv = ImageView(activity).apply {
+                        setImageBitmap(bmp)
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        contentDescription = "Evidence thumbnail for ${item.title}"
+                        background = DietHealthDashboardState.cardDrawable(
+                            density,
+                            DietHealthDashboardState.CARD_SECONDARY,
+                            DietHealthDashboardState.BORDER,
+                            8
+                        )
+                        clipToOutline = true
+                        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                            rightMargin = dp(4)
+                        }
+                        setOnClickListener { showPhotoPreviewDialog(item.title, path) }
+                    }
+                    thumbWrap.addView(iv)
+                }
+            }
+            if (thumbWrap.childCount > 0) bodyRow.addView(thumbWrap)
+        }
+
+        val infoCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        infoCol.addView(styledText(item.title, 13f, DietHealthDashboardState.TEXT_PRIMARY, bold = true))
+        infoCol.addView(styledText(item.subtitle, 11f, DietHealthDashboardState.TEXT_SECONDARY).apply {
+            maxLines = 2
+            setPadding(0, dp(2), 0, 0)
+        })
+        if (!item.pointsText.isNullOrBlank()) {
+            infoCol.addView(styledText(item.pointsText, 11f, DietHealthDashboardState.ACCENT_GREEN, bold = true).apply {
+                setPadding(0, dp(3), 0, 0)
+            })
+        }
+        bodyRow.addView(infoCol)
+        card.addView(bodyRow)
+
+        if (linkedCapture != null) {
+            val pathText = buildString {
+                append("Path: ${linkedCapture.file.absolutePath}")
+                if (linkedCapture.sha256.isNotBlank()) append("\nSHA-256: ${linkedCapture.sha256.take(16)}…")
+                if (linkedCapture.backendReceiptId.isNotBlank()) append(" · Receipt: ${linkedCapture.backendReceiptId}")
+            }
+            card.addView(styledText(pathText, 9.5f, DietHealthDashboardState.TEXT_SECONDARY).apply {
+                setPadding(0, dp(6), 0, dp(4))
+            })
+
+            val lifecycleRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(4) }
+            }
+            val currentIdx = linkedCapture.lifecycleState.ordinal
+            HealthCaptureUploadManager.EvidenceLifecycleState.values().forEachIndexed { idx, st ->
+                val reached = idx <= currentIdx
+                val badgeColor = if (reached) {
+                    if (st == HealthCaptureUploadManager.EvidenceLifecycleState.CAPTURED) DietHealthDashboardState.WATER_BLUE
+                    else DietHealthDashboardState.ACCENT_GREEN
+                } else DietHealthDashboardState.TEXT_SECONDARY
+                lifecycleRow.addView(
+                    styledText(st.name, 8.5f, badgeColor, bold = reached).apply {
+                        gravity = Gravity.CENTER
+                        background = DietHealthDashboardState.cardDrawable(
+                            density,
+                            DietHealthDashboardState.CARD_SECONDARY,
+                            if (reached) badgeColor else DietHealthDashboardState.BORDER_SUBTLE,
+                            5
+                        )
+                        setPadding(dp(4), dp(2), dp(4), dp(2))
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (idx < 3) rightMargin = dp(4)
+                        }
+                    }
+                )
+            }
+            card.addView(lifecycleRow)
+        }
+
+        card.addView(styledText("✦ Ask Gemini about this proof", 11.5f, "#8FA8FF", bold = true).apply {
+            tag = "unified_evidence_ask_gemini_${item.id}"
+            contentDescription = "Ask Gemini about ${item.title}"
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = dp(44)
+            setPadding(0, dp(6), dp(8), 0)
+            setOnClickListener {
+                GeminiHelpChatSheet.open(
+                    context = activity,
+                    screen = if (item.evidenceSubmissionId != null) {
+                        GeminiHelpChatModels.ScreenContext.EVIDENCE_HISTORY
+                    } else {
+                        GeminiHelpChatModels.ScreenContext.DIET_HEALTH
+                    },
+                    selectedSubmissionId = item.evidenceSubmissionId
+                )
+            }
+        })
+
+        card.setOnClickListener {
+            when {
+                !item.captureFileName.isNullOrBlank() -> {
+                    FloatingHealthAssistantController.reviewSavedCapture(activity, db, item.captureFileName)
+                }
+                !item.evidenceSubmissionId.isNullOrBlank() -> {
+                    EvidenceProcessingTrackerDialog(activity, item.evidenceSubmissionId).show()
+                }
+                !item.primaryPhotoPath.isNullOrBlank() -> {
+                    showPhotoPreviewDialog(item.title, item.primaryPhotoPath)
+                }
+            }
+        }
+        return card
+    }
+
+    private fun showPhotoPreviewDialog(title: String, path: String) {
+        val file = File(path)
+        val bmp = decodeThumb(file, 900)
+        if (bmp == null) {
+            Toast.makeText(activity, "Original image file is not available locally.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val wrap = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor(DietHealthDashboardState.BG))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        wrap.addView(styledText(title, 13.5f, DietHealthDashboardState.TEXT_PRIMARY, bold = true).apply {
+            setPadding(0, 0, 0, dp(10))
+        })
+        wrap.addView(ImageView(activity).apply {
+            setImageBitmap(bmp)
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = title
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(360)
+            )
+        })
+        val previewDlg = AlertDialog.Builder(activity)
+            .setView(wrap)
+            .setPositiveButton("Close", null)
+            .create()
+        NavigationTransitions.applyDialogReveal(previewDlg, wrap)
+        previewDlg.show()
+    }
+
+    private fun decodeThumb(file: File, targetSize: Int): Bitmap? {
+        if (!file.exists() || file.length() == 0L) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= targetSize && bounds.outHeight / (sample * 2) >= targetSize) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun styledText(text: String, sizeSp: Float, colorHex: String, bold: Boolean = false): TextView {
+        return TextView(activity).apply {
+            this.text = text
+            textSize = sizeSp
+            setTextColor(Color.parseColor(colorHex))
+            tag = DietHealthDashboardState.PRESERVE_COLOR_TAG
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+        }
+    }
+}

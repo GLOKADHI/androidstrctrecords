@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.content.Context
@@ -203,7 +205,7 @@ class StrictBotClient(private val context: Context, private val db: StrictRecord
                     if (lastSummary.isNotBlank()) {
                         prefix + "Latest analyzed image proof:\n" + lastSummary
                     } else {
-                        prefix + "No recent image analysis recorded. Open 'Test Image & Text Analysis' in Diagnostics or submit a task proof to analyze an image."
+                        prefix + "No recent image analysis recorded. Open 'AI Validation Demo' in Settings or submit a task proof to analyze an image."
                     }
                 }
                 "next" in text || "schedule" in text || "task" in text || "window" in text -> {

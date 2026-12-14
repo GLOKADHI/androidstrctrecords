@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import org.json.JSONObject
@@ -6,8 +8,10 @@ import org.json.JSONObject
 object WakeUpCameraPolicy {
     const val VERSION = 2
     const val REQUIRED_VALID_MS = 20_000L
+    const val SCAN_10S_REQUIRED_MS = 10_000L
     const val MIN_VALID_RATIO = 0.70 // Existing persisted and server production requirement.
     const val MIN_VALID_SAMPLES = 40
+    const val MIN_VALID_SAMPLES_10S = 20
     const val SAMPLE_INTERVAL_MS = 200L
     const val MAX_FRAME_AGE_MS = 750L
     const val MAX_CREDIT_INTERVAL_MS = 400L
@@ -23,7 +27,8 @@ object WakeUpCameraPolicy {
         val validMs: Long, val validSamples: Int, val eligibleSamples: Int,
         val firstFrameMs: Long, val lastFrameMs: Long, val acceptedAtMs: Long,
         val finalFrameValid: Boolean, val stable: Boolean, val uniqueFrames: Int,
-        val requiredMs: Long = REQUIRED_VALID_MS
+        val requiredMs: Long = REQUIRED_VALID_MS,
+        val minSamples: Int = MIN_VALID_SAMPLES
     )
 
     data class Validation(val passed: Boolean, val reasons: List<String>, val ratio: Double)
@@ -32,7 +37,7 @@ object WakeUpCameraPolicy {
         val ratio = if (e.eligibleSamples > 0) e.validSamples.toDouble() / e.eligibleSamples else 0.0
         val errors = mutableListOf<String>()
         if (e.validMs < e.requiredMs) errors.add("${e.requiredMs / 1000}s of valid observation required")
-        if (e.validSamples < MIN_VALID_SAMPLES || e.validSamples > e.eligibleSamples) errors.add("Insufficient valid samples")
+        if (e.validSamples < e.minSamples || e.validSamples > e.eligibleSamples) errors.add("Insufficient valid samples")
         if (e.uniqueFrames != e.eligibleSamples || e.eligibleSamples <= 0) errors.add("Invalid or duplicated frame counts")
         if (ratio < MIN_VALID_RATIO) errors.add("70% valid samples required")
         if (e.firstFrameMs <= 0 || e.lastFrameMs <= e.firstFrameMs ||
@@ -42,13 +47,20 @@ object WakeUpCameraPolicy {
         return Validation(errors.isEmpty(), errors, ratio)
     }
 
-    fun fromMetadata(j: JSONObject): Evidence = Evidence(
-        j.optLong("valid_duration_ms", -1), j.optInt("valid_samples", -1), j.optInt("total_samples", -1),
-        j.optLong("first_frame_elapsed_ms", -1), j.optLong("last_frame_elapsed_ms", -1),
-        j.optLong("accepted_elapsed_ms", -1), j.optBoolean("final_frame_valid", false) &&
-            j.optBoolean("eyes_detected", false) && j.optBoolean("lighting_ok", false) && j.optBoolean("head_pose_ok", false),
-        j.optBoolean("stable_face", false), j.optInt("unique_frames", -1)
-    )
+    fun fromMetadata(j: JSONObject): Evidence {
+        val scanMode = j.optString("scan_mode")
+        val is10sScan = scanMode == "HEAD_POSE_10S_4DIR" || scanMode == "EYE_SCAN_10S_4DIR"
+        val faceOk = j.optBoolean("face_detected", false) || j.optBoolean("eyes_detected", false)
+        return Evidence(
+            j.optLong("valid_duration_ms", -1), j.optInt("valid_samples", -1), j.optInt("total_samples", -1),
+            j.optLong("first_frame_elapsed_ms", -1), j.optLong("last_frame_elapsed_ms", -1),
+            j.optLong("accepted_elapsed_ms", -1), j.optBoolean("final_frame_valid", false) &&
+                faceOk && j.optBoolean("lighting_ok", false) && j.optBoolean("head_pose_ok", false),
+            j.optBoolean("stable_face", false), j.optInt("unique_frames", -1),
+            requiredMs = if (is10sScan) SCAN_10S_REQUIRED_MS else REQUIRED_VALID_MS,
+            minSamples = if (is10sScan) MIN_VALID_SAMPLES_10S else MIN_VALID_SAMPLES
+        )
+    }
 
     fun validateMetadata(j: JSONObject): Validation {
         val result = validate(fromMetadata(j))

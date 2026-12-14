@@ -15,6 +15,8 @@
     <!-- Phase 3 & 8: Camera Verification & Hourly/Bath/Gym Photo Evidence & Audio -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <!-- Phase 4: Bluetooth Earphone Verification -->
@@ -36,6 +38,7 @@
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -60,6 +63,9 @@
         <package android:name="com.spotify.lite" />
         <package android:name="com.gaana" />
         <package android:name="com.jio.media.jiobeats" />
+        <!-- Mi Fitness & Sweatcoin companion packages for Health & Maintenance screen capture -->
+        <package android:name="com.xiaomi.wearable" />
+        <package android:name="in.sweatco.app" />
         <!-- Optional platform speech engines; text chat does not require them. -->
         <intent>
             <action android:name="android.speech.RecognitionService" />
@@ -79,8 +85,51 @@
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
 
         <service android:name=".PointsCloudJobService" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
+        <service android:name=".StrictRecordsMessagingService" android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <activity android:name=".HealthScreenCaptureActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".DietDishCameraActivity" android:exported="false"
+            android:screenOrientation="unspecified" />
+        <activity android:name=".DietDishDetailCaptureActivity" android:exported="false"
+            android:screenOrientation="unspecified" />
+        <activity android:name=".DietLiveFoodScannerActivity" android:exported="false"
+            android:screenOrientation="unspecified"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".HydrationCameraActivity" android:exported="false"
+            android:screenOrientation="unspecified" />
+        <activity android:name=".LiveDrinkingCameraActivity" android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <activity android:name=".VerifiedPlacesActivity" android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".LocationEvidenceCaptureActivity" android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".WakeUpVerificationActivity" android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <activity android:name=".FaceRegistrationActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:screenOrientation="unspecified"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <receiver android:name=".HydrationReminderReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="com.strictrecords.app.ACTION_HYDRATION_REMINDER" />
+            </intent-filter>
+        </receiver>
+        <service android:name=".HealthScreenCaptureService" android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
         <service android:name=".AiHealthCheckJobService" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
         <service android:name=".ProofUploadJobService" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
         <service android:name=".ProofWindowPreflightJobService" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
@@ -94,6 +143,7 @@
             android:screenOrientation="unspecified"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -110,6 +160,27 @@
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
         <activity
+            android:name=".FamilyModeActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <receiver
+            android:name=".FamilyModeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.strictrecords.app.FAMILY_MODE_BOUNDARY" />
+                <action android:name="com.strictrecords.app.ACTION_END_FAMILY_MODE" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <activity
             android:name=".StrictBotReminderActivity"
             android:exported="false"
             android:excludeFromRecents="true"
@@ -117,6 +188,23 @@
             android:taskAffinity="com.strictrecords.app.reminders"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <activity
+            android:name=".AccessibilityLockScreenAlarmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.strictrecords.app.accessibility_alarm"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <activity
+            android:name=".AdminOwnerRegistrationActivity"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
         <receiver
@@ -187,6 +275,25 @@
                 android:resource="@xml/strict_widget_m1_info" />
         </receiver>
 
+        <!-- StrictRoutines Dedicated Hourly Discipline Check Widget -->
+        <receiver
+            android:name=".StrictHourlyWidgetProvider"
+            android:label="@string/widget_hourly_name"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="com.strictrecords.app.ACTION_HOURLY_WIDGET_REFRESH" />
+                <action android:name="com.strictrecords.app.ACTION_HOURLY_WIDGET_BOUNDARY" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/strict_widget_hourly_info" />
+        </receiver>
+
         <!-- In-App APK Updater Notification Action Receiver -->
         <receiver
             android:name=".UpdateActionReceiver"
@@ -214,6 +321,22 @@
             </intent-filter>
         </receiver>
 
+        <!-- Lock-Screen Accessibility, Fitness & Sweatcoin Collection Prompt & Snooze Receiver -->
+        <activity
+            android:name=".CollectionPromptActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <receiver
+            android:name=".CollectionReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.strictrecords.app.ACTION_COLLECTION_REMIND_LATER" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Schedule-Aware Battery Optimization & Night Quiet Mode Alarm Receiver -->
         <receiver
             android:name=".StrictRecordsPowerReceiver"
@@ -226,6 +349,13 @@
         </receiver>
 
         <!-- Discipline Enforcement & StrictBot Productivity Popup Activity Fallback -->
+        <activity
+            android:name=".StrictSessionActiveActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="unspecified"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
         <activity
             android:name=".RestrictionLockActivity"
             android:exported="false"
@@ -320,5 +450,72 @@
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/strict_widget_l3_info"/>
         </receiver>
+
+        <!-- Mandatory Daily Mi Fitness 8:30 PM Reminder Receiver -->
+        <receiver
+            android:name=".DailyMiFitnessReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.strictrecords.app.ACTION_DAILY_MIFITNESS_REMINDER" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".ExamProtectionReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+        <activity android:name=".PrebookingImportActivity" android:exported="true" android:label="StrictRecords Prebooking">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="image/jpeg" />
+                <data android:mimeType="image/png" />
+                <data android:mimeType="image/webp" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <data android:mimeType="application/msword" />
+                <data android:mimeType="text/csv" />
+                <data android:mimeType="text/calendar" />
+                <data android:mimeType="application/ics" />
+                <data android:mimeType="message/rfc822" />
+                <data android:mimeType="application/vnd.ms-outlook" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="image/jpeg" />
+                <data android:mimeType="image/png" />
+                <data android:mimeType="image/webp" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <data android:mimeType="application/msword" />
+                <data android:mimeType="text/csv" />
+                <data android:mimeType="text/calendar" />
+                <data android:mimeType="application/ics" />
+                <data android:mimeType="message/rfc822" />
+                <data android:mimeType="application/vnd.ms-outlook" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="image/jpeg" />
+                <data android:mimeType="image/png" />
+                <data android:mimeType="image/webp" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <data android:mimeType="application/msword" />
+                <data android:mimeType="text/csv" />
+                <data android:mimeType="text/calendar" />
+                <data android:mimeType="application/ics" />
+                <data android:mimeType="message/rfc822" />
+                <data android:mimeType="application/vnd.ms-outlook" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

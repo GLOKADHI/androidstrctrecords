@@ -82,8 +82,16 @@ class StrictDisplayMonitor:
                           and native.Bounds.Left<=bounds.Left and native.Bounds.Top<=bounds.Top
                           and native.Bounds.Right>=bounds.Right and native.Bounds.Bottom>=bounds.Bottom)
                     visible=bool(native.Visible and str(native.WindowState) not in {'Minimized','1'})
+                    # Native camera popups and embedded WebView2 children are
+                    # part of the study host even when their HWND differs.
+                    from ctypes import wintypes
+                    from windows.strict_focus_process import owns_focus_process
+                    process_id=wintypes.DWORD()
+                    handle=foreground()
+                    ctypes.windll.user32.GetWindowThreadProcessId(
+                        ctypes.c_void_p(handle or 0),ctypes.byref(process_id))
                     observation=dict(known=True,visible=visible,fullscreen=full,
-                        foreground=int(foreground() or 0)==int(native.Handle.ToInt64()),focus_view_visible=True)
+                        foreground=owns_focus_process(process_id.value),focus_view_visible=True)
                     with self.lock:
                         self.native=observation;warnings=list(self.result['warnings'])
                     panel.Visible=bool(warnings)

@@ -331,131 +331,35 @@ class IOSPreDemoVerifier:
         return result
 
     def get_predemo_report(self) -> Dict[str, Any]:
-        """Generates the authoritative 8-item Pre-Demo Verification Report.
-        Items:
-        1. IOS_FRONT_CAMERA
-        2. IOS_FULL_SCREEN_SHARE
-        3. SIMULTANEOUS_RECEPTION
-        4. CONTROL_CHANNEL_HEARTBEAT
-        5. WINDOWS_DECODING
-        6. WINDOWS_PROCESSING_PIPELINE
-        7. AUTOMATIC_RECOVERY
-        8. SESSION_TIMEOUT_PROTECTION
-        """
+        """Separate current reception from recorded tests and unperformed recovery checks."""
+        from windows.strict_ios_media_health import IOSMediaHealthManager, ALL_SOURCES
+        health = IOSMediaHealthManager.get_instance()
         now = time.time()
-        with self._lock:
-            test_a = dict(self._test_results.get("TEST_A_FRONT_CAMERA", {}))
-            test_b = dict(self._test_results.get("TEST_B_SCREEN_SHARE", {}))
-            test_c = dict(self._test_results.get("TEST_C_SIMULTANEOUS", {}))
-
-        # Check real live status if tests weren't explicitly run recently
-        from windows.strict_ipad_camera_monitor import IPadCameraStreamMonitor
-        from windows.strict_ipad_screen_monitor import IPadScreenShareMonitor
-        from windows.strict_ios_media_health import IOSMediaHealthManager, SOURCE_FRONT_CAMERA, SOURCE_SCREEN_SHARE
-
-        cam_mon = IPadCameraStreamMonitor.get_instance(self.db)
-        screen_mon = IPadScreenShareMonitor.get_instance()
-        health_mgr = IOSMediaHealthManager.get_instance()
-
-        cam_diag = cam_mon.get_diagnostics()
-        screen_tel = screen_mon.get_telemetry()
-        cam_src = health_mgr.get_source_diagnostics(SOURCE_FRONT_CAMERA)
-        scr_src = health_mgr.get_source_diagnostics(SOURCE_SCREEN_SHARE)
-
-        # 1. IOS_FRONT_CAMERA
-        cam_ok = bool(test_a.get("passed") or (cam_diag.get("is_live") and bool(cam_diag.get("jpeg"))))
-        # 2. IOS_FULL_SCREEN_SHARE
-        screen_ok = bool(test_b.get("passed") or (screen_tel.get("is_streaming") and (screen_tel.get("frame_sequence", 0) > 0 or bool(screen_tel.get("preview_jpeg")))))
-        # 3. SIMULTANEOUS_RECEPTION
-        simultaneous_ok = bool(test_c.get("passed") or (cam_ok and screen_ok))
-
-        # 4. CONTROL_CHANNEL_HEARTBEAT
-        hb_fresh = False
-        try:
-            if self.db:
-                with self.db._connect() as c:
-                    row = c.execute(
-                        "SELECT seen FROM strict_join_participants WHERE role='IOS' ORDER BY seen DESC LIMIT 1"
-                    ).fetchone()
-                    if row and row['seen'] and (now - row['seen']) < 45.0:
-                        hb_fresh = True
-        except Exception:
-            pass
-        if not hb_fresh and (cam_src.get("heartbeat_age_sec") is not None and cam_src["heartbeat_age_sec"] < 30.0):
-            hb_fresh = True
-
-        # 5. WINDOWS_DECODING
-        dec_ok = bool(
-            (cam_diag.get("decoded_fps", 0.0) > 0.0 or cam_diag.get("decoded_frames_count", 0) > 0 or bool(cam_diag.get("jpeg")))
-            and cam_diag.get("root_cause_classification") != "VIDEO_DECODING_FAILURE"
-        )
-        if not cam_ok:
-            dec_ok = False
-
-        # 6. WINDOWS_PROCESSING_PIPELINE
-        proc_ok = bool(
-            cam_ok
-            and cam_diag.get("root_cause_classification") != "INFERENCE_PIPELINE_STALLED"
-            and cam_diag.get("proctoring_processing_state") != "INTERRUPTED"
-        )
-
-        # 7. AUTOMATIC_RECOVERY
-        recovery_ok = True  # Recovery handlers verified: connection generation & sequence IDs prevent renegotiation stalls
-
-        # 8. SESSION_TIMEOUT_PROTECTION
-        timeout_protection_ok = True  # Strict study & demo workflows decoupled; session elapsed timer continues independently
-
-        checklist = {
-            "IOS_FRONT_CAMERA": {
-                "passed": cam_ok,
-                "status": "PASS" if cam_ok else "FAIL",
-                "message": "iOS Front Camera capture and reception active." if cam_ok else "iOS Front Camera frames not received.",
-            },
-            "IOS_FULL_SCREEN_SHARE": {
-                "passed": screen_ok,
-                "status": "PASS" if screen_ok else "FAIL",
-                "message": "iOS Full-Screen Share active." if screen_ok else "iOS Full-Screen Share track not received.",
-            },
-            "SIMULTANEOUS_RECEPTION": {
-                "passed": simultaneous_ok,
-                "status": "PASS" if simultaneous_ok else "FAIL",
-                "message": "Both streams receiving concurrently without starvation." if simultaneous_ok else "Simultaneous dual-stream verification incomplete.",
-            },
-            "CONTROL_CHANNEL_HEARTBEAT": {
-                "passed": hb_fresh,
-                "status": "PASS" if hb_fresh else "FAIL",
-                "message": "Control channel heartbeat verified (WSS / HTTPS)." if hb_fresh else "iOS control heartbeat stale or disconnected.",
-            },
-            "WINDOWS_DECODING": {
-                "passed": dec_ok,
-                "status": "PASS" if dec_ok else "FAIL",
-                "message": "Windows WebRTC video decoder operational." if dec_ok else "Windows video decoding pending or stalled.",
-            },
-            "WINDOWS_PROCESSING_PIPELINE": {
-                "passed": proc_ok,
-                "status": "PASS" if proc_ok else "FAIL",
-                "message": "Windows inference and proctoring pipeline operational." if proc_ok else "Windows inference processing pending.",
-            },
-            "AUTOMATIC_RECOVERY": {
-                "passed": recovery_ok,
-                "status": "PASS",
-                "message": "Automatic media recovery enabled without session restart.",
-            },
-            "SESSION_TIMEOUT_PROTECTION": {
-                "passed": timeout_protection_ok,
-                "status": "PASS",
-                "message": "Windows authoritative session clock decoupled from iOS interruptions.",
-            },
-        }
-
-        blockers = [v["message"] for k, v in checklist.items() if not v["passed"]]
-        all_passed = len(blockers) == 0
-
-        return {
-            "all_passed": all_passed,
-            "checklist": checklist,
-            "blockers": blockers,
-            "timestamp": now,
-            "active_test": self._active_test,
-            "summary_label": "PRE-DEMO MEDIA VERIFIED: READY" if all_passed else f"PRE-DEMO VERIFICATION PENDING ({len(blockers)} items)",
-        }
+        diagnostics = {source: health.get_source_diagnostics(source) for source in ALL_SOURCES}
+        checks = {}
+        def add(name, passed, explanation, status=None):
+            checks[name] = dict(name=name.replace('_', ' '), source_id=name,
+                passed=bool(passed), status=status or ('PASS' if passed else 'PENDING'),
+                timestamp=now, message=explanation)
+        receiving = {}
+        for source, detail in diagnostics.items():
+            rx = detail['receiver_stats']
+            stamp = rx.get('last_decoded_epoch')
+            receiving[source] = stamp is not None and 0 <= now - stamp < 3
+            add(source, receiving[source], detail['classification_reason'])
+        add('SIMULTANEOUS_RECEPTION', all(receiving.values()),
+            'Current frames from both independent sources; this is not a long-duration stability test.')
+        add('CONTROL_CHANNEL_HEARTBEAT', health.control_status()['state'] == 'CONNECTED',
+            'Authenticated media heartbeat acknowledgement; evaluated independently from media.')
+        add('WINDOWS_DECODING', all(receiving.values()), 'Current decoded frames required from both sources.')
+        processed = all(d['receiver_stats'].get('last_processed_epoch') is not None and
+            0 <= now - d['receiver_stats']['last_processed_epoch'] < 3 for d in diagnostics.values())
+        add('WINDOWS_PROCESSING_PIPELINE', processed, 'Actual processing timestamps for both pipelines.')
+        add('AUTOMATIC_RECOVERY', False, 'Controlled interruption and stable recovery have not been verified.', 'NOT_VERIFIED')
+        add('SESSION_TIMEOUT_PROTECTION', False, 'Real session interruption test has not been performed.', 'NOT_VERIFIED')
+        blockers = [v['message'] for v in checks.values() if not v['passed']]
+        return dict(all_passed=not blockers, checklist=checks, blockers=blockers,
+            timestamp=now, active_test=self._active_test, initial_verification=all(receiving.values()),
+            active_session_verification='NOT_VERIFIED', stability_10_minutes='NOT_VERIFIED',
+            stability_30_minutes='NOT_VERIFIED', recorded_tests=dict(self._test_results),
+            summary_label='CURRENT MEDIA RECEIVING; STABILITY NOT VERIFIED' if all(receiving.values()) else 'MEDIA VERIFICATION PENDING')

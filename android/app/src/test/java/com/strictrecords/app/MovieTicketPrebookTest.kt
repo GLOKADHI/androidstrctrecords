@@ -533,20 +533,19 @@ class MovieTicketPrebookTest {
         assertTrue(qrResult.isQrDetected)
         assertEquals(MovieQrPresenceDetector.QrPresenceStatus.DETECTED, qrResult.status)
 
-        // When QR is detected, can_confirm must be false and status must be REJECTED
+        // When QR is detected, it is recorded in metadata (qr_detected = true), but NEVER blocks confirmation or ticket analysis
         val simulatedEngineResponse = JSONObject().apply {
-            put("success", false)
+            put("success", true)
             put("qr_detected", true)
-            put("qr_rejected", true)
-            put("status", MovieBookingRules.STATE_BOOKING_REJECTED)
-            put("can_confirm", false)
-            put("error", qrResult.message)
+            put("qr_rejected", false)
+            put("status", MovieBookingRules.STATE_MOVIE_BOOKING_CONFIRMED)
+            put("can_confirm", true)
         }
 
-        assertFalse(simulatedEngineResponse.getBoolean("success"))
-        assertFalse(simulatedEngineResponse.getBoolean("can_confirm"))
-        assertEquals(MovieBookingRules.STATE_BOOKING_REJECTED, simulatedEngineResponse.getString("status"))
-        assertEquals("Ticket screenshot rejected: QR code detected. Please upload a screenshot without a QR code.", simulatedEngineResponse.getString("error"))
+        assertTrue(simulatedEngineResponse.getBoolean("success"))
+        assertTrue(simulatedEngineResponse.getBoolean("can_confirm"))
+        assertFalse(simulatedEngineResponse.getBoolean("qr_rejected"))
+        assertEquals(MovieBookingRules.STATE_MOVIE_BOOKING_CONFIRMED, simulatedEngineResponse.getString("status"))
     }
 
     // 18. Demo mode is completely isolated and modifies no production state

@@ -32,7 +32,8 @@ class DemoStudyWorkflow:
         return ipad_connection(self.db,self.s.get('ios_preparation_id'),self.s['account_id'],self.s['ios_binding_hash'],self.clock().timestamp())
 
     def activate(self):
-        if not self._ipad_status()['connected']:raise ValueError('Reconnect the iPad timer before starting the demo.')
+        if self.s and self.s.get('ios_required') and not self._ipad_status()['connected']:
+            raise ValueError('Reconnect the iPad timer before starting the demo.')
         self.s.update(state='ACTIVE_FOCUS',started_at=self.clock().isoformat());self._last_mono=self.monotonic()
 
     def tick(self,*,monitoring_ok=True,refresh=False):

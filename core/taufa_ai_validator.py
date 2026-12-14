@@ -1374,69 +1374,141 @@ class TaufaAiValidator:
         session_id: Optional[str] = None,
         categories: Optional[List[str]] = None,
     ) -> Optional[TaufaValidationResult]:
+        # Prefer the installed local Google vision model before cloud fallback.
+        # A valid rejection/review is final; only technical failures continue.
         try:
-            from core.openai_fallback_validator import OpenAiFallbackValidator, OpenAiMultiProfileManager
-            fb_val = OpenAiFallbackValidator()
-            fb_res = None
-            if fb_val.is_configured():
-                fb_res = fb_val.validate_evidence(
-                    submission_id=submission_id,
-                    category=category,
-                    description=description,
-                    images=images,
-                    image_filenames=image_filenames,
-                    ocr_text=ocr_text,
-                    window_start=window_start,
-                    window_end=window_end,
-                    submission_timestamp=submission_timestamp,
-                    activity_id=activity_id,
-                    session_id=session_id,
-                    categories=categories,
-                    integrity_warnings=[dup_res.reason] if (dup_res and dup_res.review_required) else [],
-                    timeout=timeout,
-                )
-            if (fb_res is None or fb_res.is_technical_failure) and OpenAiMultiProfileManager.get_instance().get_enabled_configured_profiles():
-                fb_res = OpenAiMultiProfileManager.get_instance().validate_with_sequential_fallback(
-                    submission_id=submission_id,
-                    category=category,
-                    description=description,
-                    images=images,
-                    image_filenames=image_filenames,
-                    ocr_text=ocr_text,
-                    window_start=window_start,
-                    window_end=window_end,
-                    submission_timestamp=submission_timestamp,
-                    activity_id=activity_id,
-                    session_id=session_id,
-                    categories=categories,
-                )
-            if fb_res is not None and not fb_res.is_technical_failure:
-                val_stat = "SUCCESS" if fb_res.approved else ("REVIEW_REQUIRED" if fb_res.validation_status == "REVIEW_REQUIRED" else "REJECTED")
-                rev_stat = "APPROVED" if fb_res.approved else ("REVIEW_REQUIRED" if fb_res.validation_status == "REVIEW_REQUIRED" else "REJECTED")
-                return TaufaValidationResult(
-                    submission_id=submission_id,
-                    score=fb_res.awarded_points,
-                    max_score=8,
-                    category_match=fb_res.activity_relevance in ("HIGH", "MEDIUM"),
-                    description_match=fb_res.activity_relevance in ("HIGH", "MEDIUM"),
-                    evidence_match=fb_res.evidence_quality in ("EXEMPLARY", "STRONG", "CREDIBLE", "PARTIAL"),
-                    evidence_quality=fb_res.evidence_quality,
-                    reason=fb_res.explanation,
-                    warnings=fb_res.warnings,
-                    validator_status=val_stat,
-                    review_status=rev_stat,
-                    duplicate_result=dup_res,
-                    confidence=fb_res.confidence,
-                    validated_at=fb_res.validation_timestamp,
-                    category=category,
-                    description=description,
-                    validator_id=fb_res.validator_id or "OPENAI_FALLBACK",
-                    validation_provider="OPENAI_FALLBACK",
-                    rubric_version=fb_res.rubric_version,
-                    activity_categories=fb_res.activity_categories,
-                    image_transfer_state="IMAGE_VERIFIED",
-                    taufa_validation_state="TAUFA_APPROVED" if fb_res.approved else ("TAUFA_REVIEW_REQUIRED" if fb_res.validation_status == "REVIEW_REQUIRED" else "TAUFA_REJECTED"),
-                )
+            from core.lmstudio_validator import LMStudioValidator, is_offline_only
+            local = LMStudioValidator().validate_evidence(
+                submission_id=submission_id, category=category, description=description,
+                images=images, timeout=max(90, timeout), window_start=window_start, window_end=window_end,
+            )
+            if local.score is not None and local.is_valid:
+                local.duplicate_result = dup_res
+                return local
+        except Exception as error:
+            is_offline_only = lambda: os.environ.get("STRICTRECORDS_OFFLINE_AI", "1").strip() == "1"
+            logger.warning('LM Studio fallback unavailable: %s', type(error).__name__)
+        if is_offline_only():
+            logger.info("STRICTRECORDS_OFFLINE_AI enabled: skipping external OpenAI fallback; checking local Ollama.")
+            fb_exc_skip_openai = True
+        else:
+            fb_exc_skip_openai = False
+        try:
+            if not fb_exc_skip_openai:
+                from core.openai_fallback_validator import OpenAiFallbackValidator, OpenAiMultiProfileManager
+                fb_val = OpenAiFallbackValidator()
+                fb_res = None
+                if fb_val.is_configured():
+                    fb_res = fb_val.validate_evidence(
+                        submission_id=submission_id,
+                        category=category,
+                        description=description,
+                        images=images,
+                        image_filenames=image_filenames,
+                        ocr_text=ocr_text,
+                        window_start=window_start,
+                        window_end=window_end,
+                        submission_timestamp=submission_timestamp,
+                        activity_id=activity_id,
+                        session_id=session_id,
+                        categories=categories,
+                        integrity_warnings=[dup_res.reason] if (dup_res and dup_res.review_required) else [],
+                        timeout=timeout,
+                    )
+                if (fb_res is None or fb_res.is_technical_failure) and OpenAiMultiProfileManager.get_instance().get_enabled_configured_profiles():
+                    fb_res = OpenAiMultiProfileManager.get_instance().validate_with_sequential_fallback(
+                        submission_id=submission_id,
+                        category=category,
+                        description=description,
+                        images=images,
+                        image_filenames=image_filenames,
+                        ocr_text=ocr_text,
+                        window_start=window_start,
+                        window_end=window_end,
+                        submission_timestamp=submission_timestamp,
+                        activity_id=activity_id,
+                        session_id=session_id,
+                        categories=categories,
+                    )
+                if fb_res is not None and not fb_res.is_technical_failure:
+                    val_stat = "SUCCESS" if fb_res.approved else ("REVIEW_REQUIRED" if fb_res.validation_status == "REVIEW_REQUIRED" else "REJECTED")
+                    rev_stat = "APPROVED" if fb_res.approved else ("REVIEW_REQUIRED" if fb_res.validation_status == "REVIEW_REQUIRED" else "REJECTED")
+                    return TaufaValidationResult(
+                        submission_id=submission_id,
+                        score=fb_res.awarded_points,
+                        max_score=8,
+                        category_match=fb_res.activity_relevance in ("HIGH", "MEDIUM"),
+                        description_match=fb_res.activity_relevance in ("HIGH", "MEDIUM"),
+                        evidence_match=fb_res.evidence_quality in ("EXEMPLARY", "STRONG", "CREDIBLE", "PARTIAL"),
+                        evidence_quality=fb_res.evidence_quality,
+                        reason=fb_res.explanation,
+                        warnings=fb_res.warnings,
+                        validator_status=val_stat,
+                        review_status=rev_stat,
+                        duplicate_result=dup_res,
+                        confidence=fb_res.confidence,
+                        validated_at=fb_res.validation_timestamp,
+                        category=category,
+                        description=description,
+                        validator_id=fb_res.validator_id or "OPENAI_FALLBACK",
+                        validation_provider="OPENAI_FALLBACK",
+                        rubric_version=fb_res.rubric_version,
+                        activity_categories=fb_res.activity_categories,
+                        image_transfer_state="IMAGE_VERIFIED",
+                        taufa_validation_state="TAUFA_APPROVED" if fb_res.approved else ("TAUFA_REVIEW_REQUIRED" if fb_res.validation_status == "REVIEW_REQUIRED" else "TAUFA_REJECTED"),
+                    )
+
+            # If OpenAI failed technically or was unconfigured, try Ollama Fallback!
+            try:
+                from core.ollama_validator import OllamaManager, OllamaValidator
+                ol_mgr = OllamaManager.get_instance()
+                ol_cfg = ol_mgr.get_config()
+                if ol_cfg.enabled and ol_cfg.is_configured():
+                    ol_val = OllamaValidator(config=ol_cfg)
+                    ol_res = ol_val.validate_evidence(
+                        submission_id=submission_id,
+                        category=category,
+                        description=description,
+                        images=images,
+                        image_filenames=image_filenames,
+                        ocr_text=ocr_text,
+                        window_start=window_start,
+                        window_end=window_end,
+                        submission_timestamp=submission_timestamp,
+                        activity_id=activity_id,
+                        session_id=session_id,
+                        categories=categories,
+                        timeout=timeout,
+                    )
+                    if ol_res and not ol_res.is_technical_failure:
+                        val_stat = "SUCCESS" if ol_res.approved else ("REVIEW_REQUIRED" if ol_res.verdict == "NEEDS_REVIEW" else "REJECTED")
+                        rev_stat = "APPROVED" if ol_res.approved else ("REVIEW_REQUIRED" if ol_res.verdict == "NEEDS_REVIEW" else "REJECTED")
+                        return TaufaValidationResult(
+                            submission_id=submission_id,
+                            score=ol_res.awarded_points,
+                            max_score=8,
+                            category_match=len(ol_res.matched_items) > 0,
+                            description_match=len(ol_res.matched_items) > 0,
+                            evidence_match=ol_res.approved or len(ol_res.matched_items) > 0,
+                            evidence_quality="STRONG" if ol_res.approved else ("PARTIAL" if ol_res.verdict == "NEEDS_REVIEW" else "INSUFFICIENT"),
+                            reason=ol_res.reasoning_summary,
+                            warnings=[f"UNCERTAIN_OCR: {u}" for u in ol_res.uncertain_regions] + ol_res.inconsistencies,
+                            validator_status=val_stat,
+                            review_status=rev_stat,
+                            duplicate_result=dup_res,
+                            confidence=ol_res.confidence,
+                            validated_at=ol_res.validation_timestamp,
+                            category=category,
+                            description=description,
+                            validator_id=f"OLLAMA_{ol_res.model_name.upper()}",
+                            validation_provider="OLLAMA_FALLBACK",
+                            rubric_version=ol_res.rubric_version,
+                            activity_categories=[category],
+                            image_transfer_state="IMAGE_VERIFIED",
+                            taufa_validation_state="TAUFA_APPROVED" if ol_res.approved else ("TAUFA_REVIEW_REQUIRED" if ol_res.verdict == "NEEDS_REVIEW" else "TAUFA_REJECTED"),
+                        )
+            except Exception as ol_exc:
+                logger.warning("Ollama fallback invocation error: %s", ol_exc)
         except Exception as fb_exc:
             logger.warning("OpenAI fallback invocation error: %s", fb_exc)
         return None
@@ -1532,7 +1604,7 @@ class TaufaAiValidator:
 
         if not (self.is_configured() or (taufa_client is not None and taufa_client.has_active_session())):
             if not is_demo_submission:
-                logger.info("Taufa AI is unconfigured. Attempting official OpenAI API fallback.")
+                logger.info("Taufa AI is unconfigured. Attempting local LM Studio / offline fallback.")
                 fb_res = self._try_openai_fallback(
                     clean_sub_id, category, description, images, image_filenames, dup_res, timeout,
                     ocr_text=metadata.get("ocr_text") if metadata else None,
@@ -1552,8 +1624,43 @@ class TaufaAiValidator:
                 max_score=8,
                 validator_status="UNCONFIGURED",
                 review_status="UNREVIEWED",
-                reason="Official Taufa API and OpenAI fallback access are unconfigured. Retaining as VALIDATION_PENDING.",
+                reason="Official Taufa API and local/fallback validation access are unconfigured. Retaining as VALIDATION_PENDING.",
                 warnings=["TAUFA_AI_UNCONFIGURED", "VALIDATION_PENDING"],
+                duplicate_result=dup_res,
+                is_technical_failure=True,
+            )
+
+        endpoint_cfg = str(self.get_endpoint() or "")
+        is_loopback_taufa = endpoint_cfg.startswith(
+            ("http://127.0.0.1", "https://127.0.0.1", "http://localhost", "https://localhost")
+        )
+        try:
+            from core.lmstudio_validator import is_offline_only as _is_offline_ai
+        except Exception:
+            _is_offline_ai = lambda: os.environ.get("STRICTRECORDS_OFFLINE_AI", "1").strip() == "1"
+
+        if taufa_client is None and not is_demo_submission and _is_offline_ai() and not is_loopback_taufa:
+            logger.info("STRICTRECORDS_OFFLINE_AI enabled: routing validation to local LM Studio instead of external Taufa endpoint.")
+            fb_res = self._try_openai_fallback(
+                clean_sub_id, category, description, images, image_filenames, dup_res, timeout,
+                ocr_text=metadata.get("ocr_text") if metadata else None,
+                window_start=metadata.get("window_start") if metadata else None,
+                window_end=metadata.get("window_end") if metadata else None,
+                submission_timestamp=metadata.get("submission_timestamp") if metadata else None,
+                activity_id=metadata.get("activity_id") if metadata else None,
+                session_id=metadata.get("session_id") if metadata else None,
+                categories=metadata.get("categories") if metadata else None,
+            )
+            if fb_res:
+                return fb_res
+            return TaufaValidationResult(
+                submission_id=clean_sub_id,
+                score=None,
+                max_score=8,
+                validator_status="FAILED_RETRYABLE",
+                review_status="UNREVIEWED",
+                reason="Offline local AI mode enabled and no local LM Studio / Ollama model is loaded.",
+                warnings=["OFFLINE_LOCAL_MODEL_UNAVAILABLE", "VALIDATION_PENDING"],
                 duplicate_result=dup_res,
                 is_technical_failure=True,
             )
@@ -2306,8 +2413,13 @@ class TaufaAiValidator:
         has_taufa = self.is_configured() or (taufa_client is not None and taufa_client.has_active_session())
         from core.openai_fallback_validator import OpenAiFallbackValidator
         has_openai = not is_demo and OpenAiFallbackValidator().is_configured()
+        from core.lmstudio_validator import LMStudioValidator
+        has_local = not is_demo and LMStudioValidator().probe().get('ok', False)
+        from core.ollama_validator import OllamaManager
+        ollama_config = OllamaManager.get_instance().get_config()
+        has_ollama = not is_demo and ollama_config.enabled and ollama_config.is_configured()
 
-        if (is_demo and not has_taufa) or (not has_taufa and not has_openai):
+        if (is_demo and not has_taufa) or (not has_taufa and not has_openai and not has_local and not has_ollama):
             unconf_msg = f"Official Taufa API access and OpenAI fallback are not configured. Evidence is retained for retry; no admin ticket is required for this connection failure. Designated conversation: {DESIGNATED_CONVERSATION_URL}"
             res_unconf = TaufaValidationResult(
                 submission_id=sub_id,
@@ -2510,7 +2622,7 @@ class TaufaAiValidator:
                 },
             }
 
-        if clean_task == "gym":
+        if clean_task == "gym" and not img_list:
             res_gym = TaufaValidationResult(
                 submission_id=sub_id,
                 score=None,
@@ -2521,7 +2633,7 @@ class TaufaAiValidator:
                 evidence_quality="UNKNOWN",
                 validator_status="NEEDS_REVIEW",
                 review_status="REVIEW_REQUIRED",
-                reason="Gym completion requires authorized human verification; planning or activating Gym Mode is not a verified workout.",
+                reason="Gym completion requires visual evidence (gym photos or wearable report); planning or activating Gym Mode alone is not a verified workout.",
                 warnings=[],
                 evidence_analysis=analysis,
                 category="GYM",

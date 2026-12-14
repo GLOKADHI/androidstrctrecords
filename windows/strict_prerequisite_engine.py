@@ -131,8 +131,13 @@ class PrerequisiteCheck:
 class StrictPrerequisiteEngine:
     """Centralized verification engine for all Strict Session prerequisites."""
 
-    def __init__(self, db=None):
+    def __init__(self, db=None, ios_required: Optional[bool] = None):
         self.db = db
+        self.ios_required = (
+            (os.environ.get("STRICTRECORDS_IOS_REQUIRED") == "1")
+            if ios_required is None
+            else bool(ios_required)
+        )
         self._lock = threading.RLock()
         self.checks: Dict[str, PrerequisiteCheck] = {}
         self._init_catalog()
@@ -170,15 +175,16 @@ class StrictPrerequisiteEngine:
         for cid, name, desc, tout in mand_android:
             self.checks[cid] = PrerequisiteCheck(cid, name, PrerequisiteCategory.MANDATORY, DeviceRole.ANDROID, desc, tout)
 
-        # Mandatory Mobile Checks (iOS)
-        mand_ios = [
-            ("ios_invitation", "iOS Session Invitation", "Valid temporary invitation QR code & link active", DEFAULT_TIMEOUTS["ios_handshake"]),
-            ("ios_session_sync", "iOS Timer Companion", "iPhone/iPad timer joined & session-state synchronized", DEFAULT_TIMEOUTS["ios_handshake"]),
-            ("ios_camera", "iOS Front Camera (IOS_FRONT_CAMERA)", "Front camera WebRTC stream delivering verified frames", DEFAULT_TIMEOUTS["ios_handshake"]),
-            ("ios_screen_share", "iOS Full-Screen Share (IOS_FULL_SCREEN_SHARE)", "Full-device screen sharing verified (IOS_SCREEN_SHARE: VERIFIED, 60s negotiation window)", 60.0),
+        # Companion Mobile Checks (iOS — optional unless STRICTRECORDS_IOS_REQUIRED=1)
+        ios_cat = PrerequisiteCategory.MANDATORY if self.ios_required else PrerequisiteCategory.OPTIONAL
+        opt_ios = [
+            ("ios_invitation", "iOS Session Invitation (Optional)", "Valid temporary Cloudflare invitation QR code & link", DEFAULT_TIMEOUTS["ios_handshake"]),
+            ("ios_session_sync", "iOS Timer Companion (Optional)", "Optional iPhone/iPad timer synchronized over Cloudflare", DEFAULT_TIMEOUTS["ios_handshake"]),
+            ("ios_camera", "iOS Front Camera (Optional)", "Optional front camera WebRTC stream delivering verified frames", DEFAULT_TIMEOUTS["ios_handshake"]),
+            ("ios_screen_share", "iOS Full-Screen Share (Optional)", "Optional full-device screen sharing (IOS_SCREEN_SHARE: VERIFIED)", 60.0),
         ]
-        for cid, name, desc, tout in mand_ios:
-            self.checks[cid] = PrerequisiteCheck(cid, name, PrerequisiteCategory.MANDATORY, DeviceRole.IOS, desc, tout)
+        for cid, name, desc, tout in opt_ios:
+            self.checks[cid] = PrerequisiteCheck(cid, name, ios_cat, DeviceRole.IOS, desc, tout)
 
         # Optional / Conditional Checks
         optional_checks = [
@@ -597,6 +603,7 @@ class StrictPrerequisiteEngine:
         c_scr.start_checking()
 
         now = time.time()
+        idle_state = PrerequisiteState.WARNING if self.ios_required else PrerequisiteState.NOT_REQUIRED
         invitations = [v for (p, r), v in preparation.links.items() if p == pid and r == "IOS" and v["expires_at"] > now]
         if invitations:
             c_inv.set_result(
@@ -605,7 +612,12 @@ class StrictPrerequisiteEngine:
                 details=invitations[0],
             )
         else:
-            c_inv.set_result(PrerequisiteState.WARNING, "No active iOS invitation generated yet. Tap 'Create QR / temporary link'.")
+            c_inv.set_result(
+                idle_state,
+                "No active iOS invitation generated yet. Tap 'Create QR / temporary link'."
+                if self.ios_required
+                else "Optional — generate a Cloudflare link/QR anytime to pair iOS.",
+            )
 
         with self.db._connect() as conn:
             participant = conn.execute(
@@ -631,15 +643,17 @@ class StrictPrerequisiteEngine:
                 )
             else:
                 c_sync.set_result(
-                    PrerequisiteState.WARNING,
+                    idle_state,
                     "iOS timer joined previously; waiting for fresh heartbeat.",
                     details={"seen": seen},
                 )
         else:
             c_sync.set_result(
-                PrerequisiteState.WARNING,
-                "iOS companion waiting to join. Scan the QR code on iPhone/iPad.",
-                error="IOS_WAITING_TO_JOIN",
+                idle_state,
+                "iOS companion waiting to join. Scan the QR code on iPhone/iPad."
+                if self.ios_required
+                else "Optional — iPhone/iPad companion not connected (Windows focus permitted).",
+                error="IOS_WAITING_TO_JOIN" if self.ios_required else "",
             )
 
         # Evaluate IOS_FRONT_CAMERA and IOS_FULL_SCREEN_SHARE
@@ -655,9 +669,11 @@ class StrictPrerequisiteEngine:
                 c_cam.set_result(PrerequisiteState.PASSED, "iOS Front Camera verified (IOS_FRONT_CAMERA).", details=cam_info)
             else:
                 c_cam.set_result(
-                    PrerequisiteState.WARNING,
-                    cam_info.get("front_camera_message") or "Tap Start Camera on the iOS companion page.",
-                    error="IOS_FRONT_CAMERA_PENDING",
+                    idle_state,
+                    (cam_info.get("front_camera_message") or "Tap Start Camera on the iOS companion page.")
+                    if self.ios_required
+                    else "Optional — iOS front camera not active.",
+                    error="IOS_FRONT_CAMERA_PENDING" if self.ios_required else "",
                 )
 
             scr_info = cam_info.get("screen_share") or {}
@@ -666,6 +682,12 @@ class StrictPrerequisiteEngine:
                 scr_info = IPadScreenShareMonitor.get_instance().get_telemetry()
             if scr_info.get("initial_verified") and scr_info.get("is_streaming"):
                 c_scr.set_result(PrerequisiteState.PASSED, "IOS_SCREEN_SHARE: VERIFIED", details=scr_info)
+            elif not self.ios_required:
+                c_scr.set_result(
+                    PrerequisiteState.NOT_REQUIRED,
+                    "Optional — iOS full-screen share not active.",
+                    details=scr_info,
+                )
             elif scr_info.get("failed"):
                 c_scr.set_result(
                     PrerequisiteState.FAILED,
@@ -687,8 +709,8 @@ class StrictPrerequisiteEngine:
                     details=scr_info,
                 )
         except Exception as e:
-            c_cam.set_result(PrerequisiteState.WARNING, f"iOS camera check pending: {e}")
-            c_scr.set_result(PrerequisiteState.WARNING, f"iOS screen share check pending: {e}")
+            c_cam.set_result(idle_state, f"iOS camera check pending: {e}")
+            c_scr.set_result(idle_state, f"iOS screen share check pending: {e}")
 
         return c_inv, c_sync
 
@@ -756,12 +778,20 @@ class StrictPrerequisiteEngine:
 
             # Status labels
             win_status = "READY" if win_ready else "BLOCKED" if any(c.state == PrerequisiteState.BLOCKED for c in win_mand) else "CHECKS PENDING"
-            ios_status = "READY" if ios_ready else "BLOCKED" if any(c.state == PrerequisiteState.BLOCKED for c in ios_mand) else "WAITING TO JOIN"
+            if self.ios_required:
+                ios_status = "READY" if ios_ready else "BLOCKED" if any(c.state == PrerequisiteState.BLOCKED for c in ios_mand) else "WAITING TO JOIN"
+            else:
+                ios_sync_chk = self.checks.get("ios_session_sync")
+                ios_status = "OPTIONAL · CONNECTED" if (ios_sync_chk and ios_sync_chk.state == PrerequisiteState.PASSED) else "OPTIONAL"
             android_status = "ANDROID_READY_ACKNOWLEDGED" if android_ready else "BLOCKED" if any(c.state == PrerequisiteState.BLOCKED for c in android_mand) else "CHECKING APK"
 
             if is_ready:
                 overall_status = "ALL MANDATORY PREREQUISITES VERIFIED"
-                summary_message = "Windows host, iOS camera + full-screen share, Android APK, and External Browser Cleanup are verified."
+                summary_message = (
+                    "Windows host, iOS camera + full-screen share, Android APK, and External Browser Cleanup are verified."
+                    if self.ios_required
+                    else "Windows host, Android APK, and External Browser Cleanup are verified. iOS companion is optional."
+                )
             elif has_blocked:
                 overall_status = f"BLOCKED: {blocked_checks[0].message}"
                 summary_message = blocked_checks[0].message

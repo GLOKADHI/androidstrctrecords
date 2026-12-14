@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.AlarmManager
@@ -17,6 +19,7 @@ import java.util.Locale
 class WakeUpAlarmReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (ExamProtectionManager.isSuspended(context) || FamilyModeManager.isFamilyModeActive(context)) return
         val action = intent.action ?: return
         val db = StrictRecordsLocalDb.getInstance(context)
         val today = db.nowDate()
@@ -261,6 +264,7 @@ class WakeUpAlarmReceiver : BroadcastReceiver() {
         const val ACTION_ACTIVITY_CLOSED = "com.strictrecords.app.ACTION_ACTIVITY_CLOSED"
 
         fun scheduleDefaultDailyRoutine(context: Context, source: String = "MANUAL") {
+            DailyMiFitnessReportManager.scheduleDaily830PmReminder(context)
             val db = StrictRecordsLocalDb.getInstance(context)
             ScheduleDeadlineManager.schedule10AmAlarm(context, db)
             val deadlineStatus = ScheduleDeadlineManager.evaluateScheduleStatus(context, db)
@@ -472,6 +476,7 @@ class WakeUpAlarmReceiver : BroadcastReceiver() {
             activityId: String? = null,
             hourSlot: String? = null
         ) {
+            if (ExamProtectionManager.isSuspended(context) || FamilyModeManager.isFamilyModeActive(context)) return
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val chan = NotificationChannel(
@@ -562,7 +567,8 @@ class WakeUpAlarmReceiver : BroadcastReceiver() {
             val notif = builder.build()
             nm.notify(notifId, notif)
             StrictBotReminderPopup.show(context, title, message,
-                "reminder:${activityId.orEmpty()}:$modeExtra:$notifId", contentPi)
+                "reminder:${activityId.orEmpty()}:$modeExtra:$notifId", contentPi,
+                activityId = activityId, mode = modeExtra)
         }
     }
 }

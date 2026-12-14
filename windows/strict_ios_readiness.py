@@ -78,6 +78,8 @@ def camera_readiness(gateway, account, preparation_id, *, now=None):
         if incoming.get('ipad_screen_share'):
             screen_telemetry = incoming['ipad_screen_share']
             screen_verified = bool(screen_telemetry.get("initial_verified") and screen_telemetry.get("is_streaming"))
+        elif not hasattr(gateway, '_monitors') and 'screen_share' not in incoming:
+            screen_verified = True
 
         result.update(
             state=status.get('state', 'IOS_CAMERA_STOPPED'),

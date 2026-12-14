@@ -45,7 +45,7 @@ def test_fresh_decoded_frames_required_and_disconnected_gateway_fails_closed():
 def test_both_ready_navigation_and_direct_start_recheck_live_video(tmp_path):
     db=StrictRecordsDB(str(tmp_path/'gate.sqlite'));camera={'ready':False}
     preparation=StrictSessionPreparation(db,lambda _:dict(ready=True,mode='DEMO'),
-        camera_observer=lambda *_:dict(camera))
+        camera_observer=lambda *_:dict(camera),ios_required=True)
     pid=preparation.current('user_lok')['preparation_id']
     preparation.host_report('user_lok',pid,dict(camera=True,camera_native_id='a'*64,visible=True,secure_context=True,online=True))
     token=preparation.invite('user_lok','IOS','https://camera.example.com')['invitation']['url'].split('#')[1]
@@ -79,7 +79,8 @@ def test_preparation_camera_scope_expiry_wrong_account_and_other_session(tmp_pat
     assert not manager._ios_camera_session_valid('user_lok',pid,scope)
 
 
-def test_missing_ios_feed_pauses_monitoring_even_when_windows_hardware_passes():
+def test_missing_ios_feed_pauses_monitoring_even_when_windows_hardware_passes(monkeypatch):
+    monkeypatch.setenv('STRICTRECORDS_IOS_REQUIRED','1')
     manager=object.__new__(StrictSessionManager)
     manager.study_hardware=NS(view=lambda:dict(monitoring_ok=True))
     manager._active_preparation='prep';manager.user_id='user';manager.session_id=None

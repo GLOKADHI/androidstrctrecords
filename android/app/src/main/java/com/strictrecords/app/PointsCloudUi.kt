@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.Activity
@@ -11,13 +13,22 @@ import android.widget.TextView
 
 object PointsCloudUi {
     fun card(activity:Activity,db:StrictRecordsLocalDb,refresh:()->Unit):View {
-        val column=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(24,20,24,20)}
-        column.addView(TextView(activity).apply{text="Cloud points";textSize=17f;setTextColor(Color.CYAN)})
+        val p = EverydayTropicalTheme.palette(activity)
+        val column=LinearLayout(activity).apply{
+            orientation=LinearLayout.VERTICAL
+            setPadding(24,20,24,20)
+            setBackgroundColor(Color.parseColor(p.surface))
+        }
+        column.addView(TextView(activity).apply{
+            text="Cloud points"
+            textSize=17f
+            setTextColor(Color.parseColor(p.green))
+        })
         val endpoint=db.getConfigValue("points_cloud_origin","")
         column.addView(TextView(activity).apply{
             text=if(endpoint.isBlank()) "Not configured · Cloud backend required\nLocal records remain available. Taufa reconciliation unavailable."
                 else "${db.getConfigValue("points_cloud_status","PENDING")} · Points ${db.getScore(db.nowDate(),false)}\nRevision ${db.getConfigValue("points_cloud_revision","—")} · Last sync ${db.getConfigValue("points_cloud_last_sync","Never")}\nPending changes ${db.getConfigValue("points_cloud_pending","0")}\nReconciliation: ${db.getConfigValue("points_cloud_reconciliation","Pending")}\nTaufa: ${db.getConfigValue("points_cloud_taufa","Awaiting session configuration")}" 
-            setTextColor(Color.LTGRAY);textSize=12f;setPadding(0,12,0,12)
+            setTextColor(Color.parseColor(p.textSecondary));textSize=12f;setPadding(0,12,0,12)
         })
         column.addView(Button(activity).apply{text=if(endpoint.isBlank())"Configure cloud endpoint" else "Cloud connection settings";setOnClickListener{
             val input=EditText(activity).apply{setText(endpoint);hint="https://your-points-service.example";inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI}

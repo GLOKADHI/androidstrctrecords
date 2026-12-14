@@ -27,8 +27,36 @@
     return false;
   };
 
-  // Explicit Sun NXT exception: Never block or restrict video playback on sunnxt.com
-  if (isSunNxtHost()) {
+  const isXTwitterHost = () => {
+    try {
+      const h = (window.location.hostname || '').toLowerCase();
+      if (h === 'x.com' || h.endsWith('.x.com') || h === 'twitter.com' || h.endsWith('.twitter.com') || h === 't.co' || h.endsWith('.t.co')) return true;
+      const href = (window.location.href || '').toLowerCase();
+      if (href.includes('x.com/') || href.includes('twitter.com/') || href.includes('t.co/')) return true;
+      if (window.location.ancestorOrigins) {
+        for (let i = 0; i < window.location.ancestorOrigins.length; i++) {
+          const origin = (window.location.ancestorOrigins[i] || '').toLowerCase();
+          if (origin.includes('x.com') || origin.includes('twitter.com') || origin.includes('t.co')) return true;
+        }
+      }
+      if (document.referrer) {
+        const ref = document.referrer.toLowerCase();
+        if (ref.includes('x.com') || ref.includes('twitter.com') || ref.includes('t.co')) return true;
+      }
+      try {
+        if (window.top !== window && window.top.location) {
+          const topH = (window.top.location.hostname || '').toLowerCase();
+          if (topH === 'x.com' || topH.endsWith('.x.com') || topH === 'twitter.com' || topH.endsWith('.twitter.com') || topH === 't.co' || topH.endsWith('.t.co')) return true;
+          const topHref = (window.top.location.href || '').toLowerCase();
+          if (topHref.includes('x.com/') || topHref.includes('twitter.com/')) return true;
+        }
+      } catch (_) {}
+    } catch (_) {}
+    return false;
+  };
+
+  // Explicit Sun NXT & X (Twitter) exceptions: Never block or restrict video playback or browsing
+  if (isSunNxtHost() || isXTwitterHost()) {
     try {
       document.documentElement.classList.remove('strictrecords-playback-restricted', 'strictrecords-restricted', 'strictrecords-yt-restricted');
       if (document.body) {
@@ -206,7 +234,23 @@
       };
     }
 
-    // 3. THIRD: Check existing authorized temporary reward entitlements
+    // 3. THIRD: Check Marketplace Coins package entitlement (independent of alternate-day schedule)
+    if (
+      effStatus?.marketplace_package_active === true &&
+      effStatus?.restricted === false &&
+      Number.isFinite(effStatus?.marketplace_remaining_ms) &&
+      effStatus.marketplace_remaining_ms > 0
+    ) {
+      return {
+        allow: true,
+        decision: 'ALLOW',
+        reason: 'MARKETPLACE_COINS_PACKAGE',
+        remainingMs: effStatus.marketplace_remaining_ms,
+        productName: effStatus.marketplace_product_name || 'Marketplace Time Pass'
+      };
+    }
+
+    // 3b. Check existing authorized temporary reward entitlements
     if (effStatus?.reward_active && effStatus?.restricted === false && Number.isFinite(effStatus?.reward_remaining_ms) && effStatus.reward_remaining_ms > 0) {
       return {
         allow: true,
@@ -467,71 +511,48 @@
         opacity: 0 !important;
         visibility: hidden !important;
       }
-      #${YT_BLUR_OVERLAY_ID} {
-        position: absolute !important;
-        inset: 0 !important;
-        width: 100% !important;
-        height: 100% !important;
-        z-index: 2147483640 !important;
-        display: flex !important;
-        flex-direction: column !important;
-        align-items: center !important;
-        justify-content: center !important;
-        background: rgba(10, 16, 28, 0.88) !important;
-        backdrop-filter: blur(14px) !important;
-        -webkit-backdrop-filter: blur(14px) !important;
-        color: #f8fafc !important;
-        font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif !important;
-        padding: 20px !important;
-        box-sizing: border-box !important;
-        pointer-events: auto !important;
-        user-select: none !important;
-        text-align: center !important;
-        border-radius: inherit !important;
-        overflow: hidden !important;
-      }
-      #${YT_BLUR_OVERLAY_ID} button {
-        transition: transform 0.1s ease, background 0.15s ease !important;
-      }
-      #${YT_BLUR_OVERLAY_ID} button:hover {
-        transform: translateY(-1px) !important;
-      }
-      #${YT_BLUR_OVERLAY_ID} button:active {
-        transform: translateY(1px) !important;
-      }
     `;
     (document.head || document.documentElement).appendChild(style);
   }
 
   function findYouTubePlayerContainers() {
-    const list = [];
-    const moviePlayer = document.getElementById('movie_player') || document.querySelector('ytd-player#ytd-player') || document.querySelector('ytd-player') || document.querySelector('.html5-video-player');
-    if (moviePlayer && moviePlayer.isConnected) list.push(moviePlayer);
-
-    const shortsReel = document.querySelector('ytd-reel-video-renderer[is-active] #player-container') ||
-                       document.querySelector('ytd-reel-video-renderer[is-active]') ||
-                       document.getElementById('shorts-player') ||
-                       document.querySelector('ytd-shorts');
-    if (shortsReel && shortsReel.isConnected && !list.includes(shortsReel)) list.push(shortsReel);
-
-    const miniPlayer = document.querySelector('ytd-miniplayer #player-container') || document.querySelector('ytd-miniplayer');
-    if (miniPlayer && miniPlayer.isConnected && !list.includes(miniPlayer)) list.push(miniPlayer);
-
-    const previewPlayer = document.querySelector('ytd-inline-preview-renderer #inline-preview-player') || document.querySelector('ytd-inline-preview-renderer');
-    if (previewPlayer && previewPlayer.isConnected && !list.includes(previewPlayer)) list.push(previewPlayer);
-
-    const watchPlayer = document.getElementById('player-container') || document.querySelector('#player.ytd-watch-flexy') || document.querySelector('#player-container-outer') || document.getElementById('full-bleed-container');
-    if (watchPlayer && watchPlayer.isConnected && !list.includes(watchPlayer) && list.length === 0) list.push(watchPlayer);
-
-    document.querySelectorAll('video').forEach(v => {
-      const parent = (typeof v.closest === 'function' ? v.closest('#movie_player, ytd-player, .html5-video-player, ytd-reel-video-renderer, ytd-miniplayer, ytd-inline-preview-renderer, #player-container') : null) || v.parentElement;
-      if (parent && parent.isConnected && !list.includes(parent)) list.push(parent);
-    });
-
-    if (list.length === 0 && window.top !== window && document.body) {
-      list.push(document.body);
+    // Return an array with at most ONE primary active container to guarantee zero duplicate overlays.
+    let primary = null;
+    const isShorts = window.location.pathname.includes('/shorts/');
+    if (isShorts) {
+      primary = document.querySelector('ytd-reel-video-renderer[is-active] #player-container') ||
+                document.querySelector('ytd-reel-video-renderer[is-active]') ||
+                document.getElementById('shorts-player') ||
+                document.querySelector('ytd-shorts');
     }
-    return list;
+    if (!primary || !primary.isConnected) {
+      primary = document.getElementById('movie_player') ||
+                document.querySelector('ytd-player#ytd-player') ||
+                document.querySelector('ytd-player') ||
+                document.querySelector('.html5-video-player');
+    }
+    if (!primary || !primary.isConnected) {
+      primary = document.querySelector('ytd-miniplayer #player-container') ||
+                document.querySelector('ytd-miniplayer') ||
+                document.querySelector('ytd-inline-preview-renderer #inline-preview-player') ||
+                document.querySelector('ytd-inline-preview-renderer') ||
+                document.getElementById('player-container') ||
+                document.querySelector('#player.ytd-watch-flexy') ||
+                document.querySelector('#player-container-outer') ||
+                document.getElementById('full-bleed-container');
+    }
+    if (!primary || !primary.isConnected) {
+      const v = document.querySelector('video');
+      if (v) {
+        primary = (typeof v.closest === 'function' ? v.closest('#movie_player, ytd-player, .html5-video-player, ytd-reel-video-renderer, ytd-miniplayer, ytd-inline-preview-renderer, #player-container') : null) || v.parentElement;
+      }
+    }
+    if (!primary || !primary.isConnected) {
+      if (window.top !== window && document.body) {
+        primary = document.body;
+      }
+    }
+    return primary && primary.isConnected ? [primary] : [];
   }
 
   function applyYouTubeVideoRestriction(status) {
@@ -615,72 +636,42 @@
       unlockAndPlayYouTubeVideo();
       return;
     }
+    // Viewport-fixed dialog (Shadow DOM, mounted on <html>). The player container is only blurred,
+    // never used as the dialog's parent, so site layout can no longer stretch or clip the card.
     const containers = findYouTubePlayerContainers();
-    const score = Number.isFinite(status?.currentScore) ? status.currentScore : (status?.score ?? null);
-    const req = Number.isFinite(status?.requiredScore) ? status.requiredScore : 80;
-    const diff = (score !== null && score < req) ? req - score : 0;
-    const scoreText = (score !== null) ?
-      `Confirmed score ${score} · ${req} points required${diff > 0 ? ` (${diff} more needed)` : ''}` :
-      'Confirmed points unavailable · Access restricted';
+    const primaryContainer = containers[0] || null;
+    if (primaryContainer) primaryContainer.classList.add('strictrecords-player-blurred');
 
-    containers.forEach(container => {
-      container.classList.add('strictrecords-player-blurred');
-      let overlay = container.querySelector('#' + YT_BLUR_OVERLAY_ID);
-      if (overlay) {
-        // Fast-path: update existing overlay without DOM reconstruction
-        const scoreEl = overlay.querySelector('.strictrecords-yt-score-text');
-        if (scoreEl && scoreEl.textContent !== scoreText) {
-          scoreEl.textContent = scoreText;
-        }
-        const eduBtn = overlay.querySelector('.strictrecords-yt-req-edu-btn');
-        if (eduBtn) {
-          eduBtn.style.display = 'inline-flex';
-        }
-        return;
-      }
+    // Real points values only: no fallback score or threshold is invented here.
+    const score = Number.isFinite(status?.currentScore) ? status.currentScore : (Number.isFinite(status?.score) ? status.score : null);
+    const requiredScore = Number.isFinite(status?.requiredScore) ? status.requiredScore : null;
 
-      overlay = document.createElement('div');
-      overlay.id = YT_BLUR_OVERLAY_ID;
-      try {
-        if (getComputedStyle(container).position === 'static') {
-          container.style.position = 'relative';
-        }
-      } catch (_) {}
-
-      overlay.innerHTML = `
-        <div style="background:#131c2e;border:1.5px solid #304056;border-radius:20px;padding:26px 30px;max-width:500px;width:92%;box-shadow:0 24px 60px rgba(0,0,0,0.65);text-align:center;pointer-events:auto;box-sizing:border-box;">
-          <div style="font-size:36px;margin-bottom:8px;line-height:1;">🤖</div>
-          <div style="font-size:18px;font-weight:700;color:#ffffff;letter-spacing:-0.02em;margin-bottom:4px;">STRICTRECORDS · VIDEO RESTRICTED</div>
-          <div style="font-size:13px;font-weight:600;color:#38bdf8;margin-bottom:10px;">🔒 YouTube Restricted</div>
-          <p style="font-size:13px;color:#cbd5e1;margin:0 0 10px;line-height:1.5;">Playback has been paused by StrictRecords.<br>Your current points are insufficient to access YouTube.<br>Complete your pending activities to unlock access.</p>
-          <div class="strictrecords-yt-score-text" style="display:inline-flex;align-items:center;padding:5px 14px;background:#1e293b;border:1px solid #334155;border-radius:99px;font-size:12px;font-weight:600;color:#8ce4bf;margin-bottom:16px;">
-            ${scoreText}
-          </div>
-          <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:center;">
-            <button class="strictrecords-yt-req-edu-btn" type="button" style="display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:8px 18px;background:#2563eb;border:1px solid #3b82f6;border-radius:99px;color:#ffffff;font:600 13px 'Segoe UI',sans-serif;cursor:pointer;">🎓 REQUEST EDUCATIONAL ACCESS</button>
-            <button class="strictrecords-yt-open-dash-btn" type="button" style="min-height:38px;padding:8px 18px;background:#1e293b;border:1px solid #475569;border-radius:99px;color:#ecf3fa;font:600 13px 'Segoe UI',sans-serif;cursor:pointer;">📊 OPEN STRICTRECORDS</button>
-          </div>
-        </div>
-      `;
-
-      container.appendChild(overlay);
-
-      const eduBtn = overlay.querySelector('.strictrecords-yt-req-edu-btn');
-      eduBtn?.addEventListener('click', (e) => {
-        e.stopPropagation();
+    const controller = globalThis.StrictRecordsOverlayController;
+    if (!controller || typeof controller.showRestriction !== 'function') return;
+    controller.showRestriction({
+      targetMedia: document.querySelector('video') || null,
+      videoId: vid,
+      status: status,
+      score: score,
+      requiredScore: requiredScore,
+      scoreText: score === null ? 'Confirmed points unavailable' : '',
+      statusBadge: status?.unavailable ? 'Desktop offline' : 'Locked',
+      onRequestEducational: () => {
         triggerEducationalRequestFromOverlay(extractYouTubeVideoId(window.location.href));
-      });
-
-      const dashBtn = overlay.querySelector('.strictrecords-yt-open-dash-btn');
-      dashBtn?.addEventListener('click', (e) => {
-        e.stopPropagation();
+      },
+      onOpenDashboard: () => {
         chrome.runtime.sendMessage({ type: 'STRICTBOT_OPEN_DASHBOARD' });
-      });
+      }
     });
   }
 
   function removeYouTubeVideoRestriction() {
     ytRestricted = false;
+    if (globalThis.StrictRecordsOverlayController && typeof globalThis.StrictRecordsOverlayController.removeRestriction === 'function') {
+      try {
+        globalThis.StrictRecordsOverlayController.removeRestriction();
+      } catch (_) {}
+    }
     blocked = false;
     ytLastDecision = null;
     if (mediaEnforcementInterval) {
@@ -722,7 +713,7 @@
       document.querySelectorAll('.strictrecords-player-blurred').forEach(p => {
         p?.classList?.remove?.('strictrecords-player-blurred');
       });
-      document.querySelectorAll('#' + YT_BLUR_OVERLAY_ID + ', .strictrecords-global-video-overlay').forEach(o => {
+      document.querySelectorAll('#' + YT_BLUR_OVERLAY_ID + ', .strictrecords-global-video-overlay, strictrecords-restriction-root').forEach(o => {
         o?.remove?.();
       });
     } catch (_) {}
@@ -754,7 +745,7 @@
       }
     } catch (_) {}
     try {
-      document.querySelectorAll('#' + YT_BLUR_OVERLAY_ID + ', .strictrecords-global-video-overlay').forEach(el => el.remove());
+      document.querySelectorAll('#' + YT_BLUR_OVERLAY_ID + ', .strictrecords-global-video-overlay, strictrecords-restriction-root').forEach(el => el.remove());
       document.querySelectorAll('video').forEach(v => {
         v.classList.remove('strictrecords-video-blurred', 'strictrecords-video-restricted');
         if (v.style) {
@@ -1591,16 +1582,17 @@
         return;
       }
 
-      if (authDecision.reason === 'ENTERTAINMENT_REWARD') {
+      if (authDecision.reason === 'ENTERTAINMENT_REWARD' || authDecision.reason === 'MARKETPLACE_COINS_PACKAGE') {
         const expected = generation;
+        const isMarketplace = authDecision.reason === 'MARKETPLACE_COINS_PACKAGE';
         trackRewardPlaybackTelemetry(authDecision.remainingMs);
         rewardTimer = setTimeout(() => {
           if (dormant || expected !== generation) return;
-          console.log(`[StrictRecords Diagnostic] YOUTUBE_REWARD_EXPIRED: video_id=${currentVideoId}`);
+          console.log(`[StrictRecords Diagnostic] ${isMarketplace ? 'MARKETPLACE_PACKAGE_EXPIRED' : 'YOUTUBE_REWARD_EXPIRED'}: video_id=${currentVideoId}`);
           try {
             chrome.runtime.sendMessage({
               type: 'DIAGNOSTIC_EVENT',
-              event: 'YOUTUBE_REWARD_EXPIRED',
+              event: isMarketplace ? 'MARKETPLACE_PACKAGE_EXPIRED' : 'YOUTUBE_REWARD_EXPIRED',
               videoId: currentVideoId,
               timestamp: Date.now()
             });
@@ -1609,8 +1601,19 @@
             window.postMessage({ type: 'STRICTRECORDS_RESTRICT_PLAYBACK' }, '*');
           } catch (_) {}
           pauseMedia();
-          if (Number.isFinite(status.currentScore) && status.currentScore < status.requiredScore)
-            present({ ...status, restricted: true, effectiveAccessDecision: 'BLOCK', reward_active: false, remaining_seconds: 0, statusText: 'Entertainment Reward ended. Rechecking restrictions.' });
+          if (isMarketplace || (Number.isFinite(status.currentScore) && status.currentScore < status.requiredScore)) {
+            present({
+              ...status,
+              restricted: true,
+              effectiveAccessDecision: 'BLOCK',
+              reward_active: false,
+              marketplace_package_active: false,
+              remaining_seconds: 0,
+              statusText: isMarketplace
+                ? `${authDecision.productName || 'Marketplace package'} time expired. Normal restrictions restored.`
+                : 'Entertainment Reward ended. Rechecking restrictions.'
+            });
+          }
           refresh(true);
         }, Math.max(0, authDecision.remainingMs));
         return;

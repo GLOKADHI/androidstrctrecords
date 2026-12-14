@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import org.json.JSONObject
@@ -332,11 +334,18 @@ object CollegeExamScheduleRules {
         }
 
         if (sessionCount == 2) {
-            val diff = kotlin.math.abs(parsedMins[0] - parsedMins[1])
-            if (diff < 60) {
+            val start1 = parsedMins[0]
+            val start2 = parsedMins[1]
+            if (start1 >= start2) {
                 return ValidationResult(
                     false,
-                    "Bath Session 1 and Bath Session 2 must be separated by at least 60 minutes to prevent collision."
+                    "Bath 1 must precede Bath 2 (BATH1_START < BATH2_START)."
+                )
+            }
+            if (start2 - start1 < 60) {
+                return ValidationResult(
+                    false,
+                    "Bath Session 1 and Bath Session 2 intervals must not overlap (BATH1_END <= BATH2_START). Bath sessions must be separated by at least 60 minutes to prevent collision."
                 )
             }
         }

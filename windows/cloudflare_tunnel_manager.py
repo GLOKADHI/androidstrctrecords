@@ -31,7 +31,31 @@ from typing import Any, Dict, Optional, Tuple
 
 logger = logging.getLogger("CloudflareTunnel")
 
-CLOUDFLARE_TRY_URL_REGEX = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", re.IGNORECASE)
+_RESERVED_TRYCLOUDFLARE_SUBDOMAINS = frozenset({"api", "www", "dash", "developers", "status", "update"})
+
+
+def is_valid_trycloudflare_origin(url: str) -> bool:
+    """Return True only for a provisioned Quick Tunnel origin, excluding Cloudflare control-plane hosts."""
+    if not url:
+        return False
+    try:
+        from urllib.parse import urlsplit
+        parsed = urlsplit(str(url).strip())
+    except Exception:
+        return False
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower().rstrip(".")
+    if not host.endswith(".trycloudflare.com"):
+        return False
+    sub = host[: -len(".trycloudflare.com")]
+    return bool(sub and "." not in sub and sub not in _RESERVED_TRYCLOUDFLARE_SUBDOMAINS)
+
+
+CLOUDFLARE_TRY_URL_REGEX = re.compile(
+    r"https://(?!(?:api|www|dash|developers|status|update)\.)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com",
+    re.IGNORECASE,
+)
 
 
 def find_cloudflared_binary() -> Optional[str]:
@@ -65,7 +89,7 @@ class CloudflareTunnelManager:
     _instance: Optional[CloudflareTunnelManager] = None
     _instance_lock = threading.Lock()
 
-    def __init__(self, db=None, local_port: int = 9443):
+    def __init__(self, db=None, local_port: int = 9443, probe_path: str = "/ios-camera/health"):
         self.db = db
         self.local_port = local_port
         self.lock = threading.Lock()
@@ -84,11 +108,34 @@ class CloudflareTunnelManager:
         self._restart_backoff = 2.0
         self._on_origin_updated = None
 
+        # Health probe path under the public origin. Defaults to the iOS camera
+        # gateway health endpoint; override to probe any local service that the
+        # tunnel fronts (dashboard, backend API, etc.) without changing callers.
+        self.probe_path = probe_path or "/ios-camera/health"
         self._load_saved_config()
 
     def set_on_origin_updated(self, callback) -> None:
         """Registers a callback invoked whenever the public origin is discovered or changed."""
         self._on_origin_updated = callback
+
+    def generate_public_link(self, path: str = "") -> Optional[str]:
+        """Builds a public HTTPS link under the current tunnel origin.
+
+        Returns None when no public origin exists yet (tunnel stopped or Quick
+        Tunnel still connecting). Callers must treat None as 'no link' and must
+        never fabricate an address.
+        """
+        with self.lock:
+            if not self._public_origin:
+                return None
+            base = self._public_origin.rstrip('/')
+            clean_path = (path or '').strip()
+            if clean_path:
+                if not clean_path.startswith('/'):
+                    clean_path = '/' + clean_path
+                return base + clean_path
+            return base
+
 
     @classmethod
     def get_instance(cls, db=None, local_port: int = 9443) -> CloudflareTunnelManager:
@@ -138,6 +185,10 @@ class CloudflareTunnelManager:
         else:
             self._mode = "QUICK"
 
+        saved_probe = self._get_setting("CLOUDFLARE_TUNNEL_PROBE_PATH", "").strip()
+        if saved_probe:
+            self.probe_path = saved_probe if saved_probe.startswith('/') else '/' + saved_probe
+
         saved_origin = self._get_setting("CLOUDFLARE_PUBLIC_HOSTNAME", "")
         if saved_origin and not saved_origin.startswith("http"):
             saved_origin = "https://" + saved_origin
@@ -163,6 +214,7 @@ class CloudflareTunnelManager:
         mode: Optional[str] = None,
         public_hostname: Optional[str] = None,
         tunnel_token: Optional[str] = None,
+        probe_path: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Updates tunnel settings in database and restarts if necessary."""
         with self.lock:
@@ -192,6 +244,14 @@ class CloudflareTunnelManager:
                     if self._mode == "NAMED":
                         reconnect_needed = True
 
+            if probe_path is not None:
+                path_clean = probe_path.strip()
+                if path_clean:
+                    if not path_clean.startswith('/'):
+                        path_clean = '/' + path_clean
+                    self._set_setting("CLOUDFLARE_TUNNEL_PROBE_PATH", path_clean)
+                    self.probe_path = path_clean
+
         if reconnect_needed and self.is_running():
             logger.info("Configuration changed; restarting Cloudflare tunnel...")
             self.restart_tunnel()
@@ -203,12 +263,15 @@ class CloudflareTunnelManager:
         with self.lock:
             bin_path = find_cloudflared_binary()
             token_saved = bool(self._get_setting("CLOUDFLARE_TUNNEL_TOKEN", ""))
+            public_link = self._public_origin.rstrip('/') + '/' if self._public_origin else None
             return {
                 "binary_available": bool(bin_path),
                 "binary_path": bin_path or "not_found",
                 "mode": self._mode,
                 "status": self._status,
                 "public_origin": self._public_origin,
+                "public_link": public_link,
+                "probe_path": self.probe_path,
                 "tunnel_connected": self._status == "CONNECTED",
                 "https_origin_reachable": self._last_probe_status,
                 "last_probe_time": self._last_probe_time,
@@ -229,42 +292,108 @@ class CloudflareTunnelManager:
                 return True
 
             bin_path = find_cloudflared_binary()
-            if not bin_path:
-                self._status = "ERROR"
-                self._last_error = "cloudflared.exe binary was not found on this system."
-                logger.error(self._last_error)
-                return False
+    def _build_tunnel_command(self) -> Optional[List[str]]:
+        """Builds the cloudflared CLI command for QUICK or NAMED mode."""
+        bin_path = find_cloudflared_binary()
+        if not bin_path:
+            self._status = "ERROR"
+            self._last_error = "cloudflared.exe binary was not found on this system."
+            logger.error(self._last_error)
+            return None
+        if self._mode == "QUICK":
+            return [
+                bin_path,
+                "tunnel",
+                "--url",
+                f"http://127.0.0.1:{self.local_port}",
+                "--no-autoupdate",
+            ]
+        token = self._get_setting("CLOUDFLARE_TUNNEL_TOKEN")
+        if not token:
+            self._status = "ERROR"
+            self._last_error = "Named tunnel selected but CLOUDFLARE_TUNNEL_TOKEN is not configured."
+            logger.error(self._last_error)
+            return None
+        return [
+            bin_path,
+            "tunnel",
+            "run",
+            "--token",
+            token,
+        ]
+
+    def _read_process_stderr(self, proc: subprocess.Popen) -> None:
+        """Reads cloudflared stderr for Quick Tunnel URLs and diagnostics."""
+        if not proc or not proc.stderr:
+            return
+        try:
+            for line in iter(proc.stderr.readline, ""):
+                if self._stop_event.is_set():
+                    break
+                line_s = line.strip()
+                if not line_s:
+                    continue
+
+                if self._mode == "QUICK":
+                    found_url = None
+                    for match in CLOUDFLARE_TRY_URL_REGEX.finditer(line_s):
+                        candidate = match.group(0)
+                        if is_valid_trycloudflare_origin(candidate):
+                            found_url = candidate
+                            break
+                    if found_url:
+                        changed = False
+                        with self.lock:
+                            if found_url != self._public_origin:
+                                self._public_origin = found_url
+                                changed = True
+                            ev = getattr(self, "_origin_ready_event", None)
+                            if ev is not None:
+                                ev.set()
+                        if changed:
+                            logger.info(f"Cloudflare Quick Tunnel established: {found_url}")
+                            if callable(self._on_origin_updated):
+                                try:
+                                    self._on_origin_updated(found_url)
+                                except Exception as _cb_err:
+                                    logger.warning(f"Error invoking origin updated callback: {_cb_err}")
+
+                            def _delayed_probe():
+                                time.sleep(2.0)
+                                self._probe_public_https()
+
+                            threading.Thread(target=_delayed_probe, daemon=True, name="CF_InitialProbe").start()
+
+                if "ERR" in line_s or "error" in line_s.lower():
+                    logger.warning(f"[cloudflared] {line_s}")
+                else:
+                    logger.debug(f"[cloudflared] {line_s}")
+        except Exception as ex:
+            logger.debug(f"Stderr reader exception: {ex}")
+
+    def start_tunnel(self) -> bool:
+        """Launches the Cloudflare tunnel in the background."""
+        with self.lock:
+            if self.is_running():
+                logger.info("Cloudflare tunnel is already running.")
+                return True
 
             self._stop_event.clear()
+            self._origin_ready_event = threading.Event()
             self._status = "STARTING"
             self._last_error = ""
             if self._mode == "QUICK":
                 self._public_origin = ""
+                self._last_probe_status = False
+
+            cmd = self._build_tunnel_command()
+            if not cmd:
+                return False
 
             try:
                 if self._mode == "QUICK":
-                    cmd = [
-                        bin_path,
-                        "tunnel",
-                        "--url",
-                        f"http://127.0.0.1:{self.local_port}",
-                        "--no-autoupdate",
-                    ]
                     logger.info(f"Starting Cloudflare Quick Tunnel: {' '.join(cmd)}")
                 else:
-                    token = self._get_setting("CLOUDFLARE_TUNNEL_TOKEN")
-                    if not token:
-                        self._status = "ERROR"
-                        self._last_error = "Named tunnel selected but CLOUDFLARE_TUNNEL_TOKEN is not configured."
-                        logger.error(self._last_error)
-                        return False
-                    cmd = [
-                        bin_path,
-                        "tunnel",
-                        "run",
-                        "--token",
-                        token,
-                    ]
                     logger.info("Starting Cloudflare Named Tunnel with configured token")
 
                 # Launch cloudflared with stderr redirected for URL parsing & logging
@@ -326,63 +455,75 @@ class CloudflareTunnelManager:
         if not proc or not proc.stderr:
             return
 
-        def read_stderr():
-            try:
-                for line in iter(proc.stderr.readline, ""):
-                    if self._stop_event.is_set():
-                        break
-                    line_s = line.strip()
-                    if not line_s:
-                        continue
-
-                    # Look for Quick Tunnel URL
-                    if self._mode == "QUICK":
-                        match = CLOUDFLARE_TRY_URL_REGEX.search(line_s)
-                        if match:
-                            found_url = match.group(0)
-                            if found_url != self._public_origin:
-                                with self.lock:
-                                    self._public_origin = found_url
-                                logger.info(f"Cloudflare Quick Tunnel established: {found_url}")
-                                if callable(self._on_origin_updated):
-                                    try:
-                                        self._on_origin_updated(found_url)
-                                    except Exception as _cb_err:
-                                        logger.warning(f"Error invoking origin updated callback: {_cb_err}")
-                                # Immediately probe health
-                                def _delayed_probe():
-                                    time.sleep(2.0)
-                                    self._probe_public_https()
-                                threading.Thread(target=_delayed_probe, daemon=True, name="CF_InitialProbe").start()
-
-                    if "ERR" in line_s or "error" in line_s.lower():
-                        logger.warning(f"[cloudflared] {line_s}")
-                    else:
-                        logger.debug(f"[cloudflared] {line_s}")
-            except Exception as ex:
-                logger.debug(f"Stderr reader exception: {ex}")
-
-        reader_thread = threading.Thread(target=read_stderr, daemon=True, name="CF_StderrReader")
+        reader_thread = threading.Thread(
+            target=self._read_process_stderr,
+            args=(proc,),
+            daemon=True,
+            name="CF_StderrReader",
+        )
         reader_thread.start()
 
         # Watchdog loop
+        retry_attempt = 0
         while not self._stop_event.is_set():
             ret = proc.poll()
             if ret is not None:
-                # Process exited unexpectedly
+                # Process exited unexpectedly — log and auto-retry with backoff unless stopped
+                retry_attempt += 1
+                backoff = min(30.0, 2.0 * (2 ** min(retry_attempt - 1, 4)))
                 with self.lock:
-                    self._status = "ERROR" if ret != 0 else "STOPPED"
-                    self._last_error = f"cloudflared exited with code {ret}"
+                    self._status = "RECONNECTING"
+                    self._last_error = f"cloudflared exited with code {ret}; retrying in {int(backoff)}s"
                     self._process = None
-                logger.error(f"Cloudflare tunnel exited unexpectedly: code {ret}")
-                break
+                    if self._mode == "QUICK":
+                        self._public_origin = ""
+                        self._last_probe_status = False
+                        self._origin_ready_event = threading.Event()
+                logger.warning(f"Cloudflare tunnel exited unexpectedly (code {ret}); retrying in {backoff:.1f}s")
+                if self._stop_event.wait(backoff):
+                    break
+                cmd = self._build_tunnel_command()
+                if not cmd:
+                    with self.lock:
+                        self._status = "ERROR"
+                    break
+                try:
+                    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        bufsize=1,
+                        creationflags=creationflags,
+                    )
+                    with self.lock:
+                        self._process = proc
+                        self._status = "STARTING"
+                    reader_t = threading.Thread(
+                        target=self._read_process_stderr,
+                        args=(proc,),
+                        daemon=True,
+                        name="CF_StderrReader",
+                    )
+                    reader_t.start()
+                    continue
+                except Exception as respawn_err:
+                    with self.lock:
+                        self._status = "ERROR"
+                        self._last_error = f"Failed to respawn cloudflared: {respawn_err}"
+                    logger.error(f"Failed to respawn cloudflared: {respawn_err}")
+                    break
+
+            if self._status == "CONNECTED":
+                retry_attempt = 0
 
             # Periodic probe every 15 seconds
             now = time.time()
             if now - self._last_probe_time > 15:
                 self._probe_public_https()
 
-            time.sleep(1.0)
+            self._stop_event.wait(1.0)
 
     def _probe_public_https(self) -> bool:
         """Executes a real HTTPS GET against the public tunnel origin to verify connectivity."""
@@ -390,7 +531,7 @@ class CloudflareTunnelManager:
         if not origin:
             return False
 
-        probe_url = f"{origin.rstrip('/')}/ios-camera/health"
+        probe_url = f"{origin.rstrip('/')}{self.probe_path}"
         self._last_probe_time = time.time()
         try:
             req = urllib.request.Request(
@@ -418,3 +559,32 @@ class CloudflareTunnelManager:
                 self._last_error = f"HTTPS probe failed: {e}"
             logger.warning(f"Cloudflare HTTPS probe failed ({probe_url}): {e}")
             return False
+
+    def ensure_public_origin(self, timeout_sec: float = 12.0) -> str:
+        """Start or wait for a live, valid Cloudflare HTTPS public origin for companion links."""
+        current = self.public_origin
+        proc_running = self._process is not None and self._process.poll() is None
+        if current and proc_running:
+            if self._mode != "QUICK" or is_valid_trycloudflare_origin(current):
+                return current
+        if self._mode == "QUICK" and not is_valid_trycloudflare_origin(current):
+            with self.lock:
+                self._public_origin = ""
+                if self._get_setting("CLOUDFLARE_PUBLIC_ORIGIN", "") == current:
+                    self._set_setting("CLOUDFLARE_PUBLIC_ORIGIN", "")
+        if not find_cloudflared_binary():
+            return self.public_origin
+        if not proc_running:
+            self.start_tunnel()
+        deadline = time.monotonic() + max(0.0, float(timeout_sec))
+        while time.monotonic() < deadline and not self._stop_event.is_set():
+            current = self.public_origin
+            if current and (self._mode != "QUICK" or is_valid_trycloudflare_origin(current)):
+                return current
+            if self._status == "ERROR" and self._process is None:
+                break
+            time.sleep(0.25)
+        current = self.public_origin
+        if self._mode == "QUICK" and not is_valid_trycloudflare_origin(current):
+            return ""
+        return current

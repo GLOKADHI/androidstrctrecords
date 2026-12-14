@@ -380,13 +380,13 @@ class NeoExamBrowserMonitor:
             return STATE_EXAM_PROCESS_NOT_DETECTED
 
     def is_notification_suppression_active(self, reference_now: Optional[datetime] = None) -> bool:
-        """
-        Determines whether notifications, toasts, sounds, popups, and overlays must be suppressed.
-        Returns True whenever an approved exam is active (within its approved time window and not ended early).
-        Suppression remains ACTIVE even if the browser process crashes or exits unexpectedly (STATE_EXAM_PROCESS_NOT_DETECTED).
-        """
-        state = self.update_state(reference_now=reference_now)
-        return state in (STATE_EXAM_ACTIVE_SILENT_MONITORING, STATE_EXAM_PROCESS_NOT_DETECTED)
+        """Actual confirmed exam start through actual end +30 minutes; no preparation-time suspension."""
+        if self.db is None:
+            return False
+        from core.exam_protection import current_protection
+        window = current_protection(self.db, reference_now)
+        self._exam_protection_ids = window["exam_ids"] if window else []
+        return window is not None
 
     def queue_suppressed_notification(self, notification: Dict[str, Any]) -> None:
         """Stores a suppressed notification for post-exam review."""

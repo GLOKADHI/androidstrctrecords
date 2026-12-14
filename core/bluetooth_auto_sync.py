@@ -42,12 +42,13 @@ class AutomaticBluetoothSyncManager(BluetoothTransferManager):
                 return self._read_config(connection)
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='system_config'").fetchone():
             return {'enabled': False}
-        row = conn.execute('SELECT value FROM system_config WHERE key=?', (CONFIG_KEY,)).fetchone()
+        from core.database import read_system_config
+        raw = read_system_config(conn, CONFIG_KEY)
         try:
-            value=json.loads(row[0]) if row else {'enabled':False}
-            return value if isinstance(value,dict) and type(value.get('enabled')) is bool else {'enabled':False}
-        except (ValueError,TypeError):
-            return {'enabled':False}
+            value = json.loads(raw) if raw else {'enabled': False}
+            return value if isinstance(value, dict) and type(value.get('enabled')) is bool else {'enabled': False}
+        except (ValueError, TypeError):
+            return {'enabled': False}
 
     def _credentials(self, conn, device, account):
         return conn.execute('''SELECT c.token_hash FROM device_credentials c JOIN devices d ON d.device_id=c.device_id
@@ -78,8 +79,8 @@ class AutomaticBluetoothSyncManager(BluetoothTransferManager):
             with self._lock:
                 self.cancel_session()
                 with self.db._connect() as conn:
-                    conn.execute('INSERT OR REPLACE INTO system_config(key,value,updated_at) VALUES(?,?,?)',
-                                 (CONFIG_KEY, json.dumps(config), datetime.now(timezone.utc).isoformat()))
+                    from core.database import write_system_config
+                    write_system_config(conn, CONFIG_KEY, json.dumps(config), datetime.now(timezone.utc).isoformat())
                 self._config = config
                 self._next_attempt, self._retry_delay = 0, 15
                 self._state = 'STARTING' if enabled else 'DISABLED'

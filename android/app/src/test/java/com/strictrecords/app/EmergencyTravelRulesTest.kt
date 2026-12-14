@@ -88,6 +88,25 @@ class EmergencyTravelRulesTest {
     }
 
     @Test
+    fun testExpectedReturnDateSupportsValidCrossMidnightTrip() {
+        val result = EmergencyTravelRules.validateRequestInput(
+            travelDate = "2026-11-03",
+            departureTime = "23:00",
+            returnTime = "01:00",
+            purpose = "Urgent overnight trip",
+            travelType = "TRAIN",
+            nowMs = ms("2026-11-03 22:00"),
+            timezone = tz,
+            returnDate = "2026-11-04"
+        )
+
+        assertTrue(result.valid)
+        assertEquals(ms("2026-11-03 23:00"), result.departureMs)
+        assertEquals(ms("2026-11-04 01:00"), result.returnMs)
+        assertEquals(120, result.durationMinutes)
+    }
+
+    @Test
     fun testTooShortOrEmptyPurpose_isRejected() {
         val nowMs = ms("2026-11-03 17:00")
         val result = EmergencyTravelRules.validateRequestInput(

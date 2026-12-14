@@ -4,7 +4,11 @@ buildscript {
         mavenCentral()
     }
     dependencies {
+        // LiteRT-LM contains Java 21 bytecode; use a dexer that can read it.
+        classpath 'com.android.tools:r8:8.6.27'
         classpath 'com.android.tools.build:gradle:7.4.2'
-        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.0'
+        classpath 'com.google.gms:google-services:4.4.2'
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.21'
+        classpath 'org.jetbrains.kotlin:compose-compiler-gradle-plugin:2.2.21'
     }
 }

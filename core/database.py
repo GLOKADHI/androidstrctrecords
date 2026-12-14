@@ -5,8 +5,10 @@ admin audit logs, focus/break sessions, USB pairing trust, sync conflicts, integ
 and non-destructive schema migrations.
 """
 
+import base64
 import contextlib
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -22,7 +24,20 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional
+
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
+
+def ist_now() -> datetime:
+    """Authoritative current wall-clock datetime in Asia/Kolkata (naive IST for DB storage)."""
+    return datetime.now(IST_TZ).replace(tzinfo=None)
+
+
+def utc_now_iso() -> str:
+    """UTC timestamp in ISO-8601 format."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 from core.models import (
     BathVerificationMode,
@@ -121,6 +136,39 @@ def is_valid_retained_proof_file(
             return False
     except Exception:
         return False
+
+
+def system_config_columns(conn) -> tuple[str, str]:
+    """Return the active (key_col, value_col) pair for system_config."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(system_config)").fetchall()}
+    if not cols:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS system_config (config_key TEXT PRIMARY KEY, config_value TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        return ("config_key", "config_value")
+    if "config_key" in cols and "config_value" in cols:
+        return ("config_key", "config_value")
+    return ("key", "value")
+
+
+def read_system_config(conn, key: str, default: Optional[str] = None) -> Optional[str]:
+    """Safely read a key from system_config regardless of column naming."""
+    key_col, val_col = system_config_columns(conn)
+    row = conn.execute(f"SELECT {val_col} FROM system_config WHERE {key_col} = ?", (key,)).fetchone()
+    if not row:
+        return default
+    return row[val_col] if isinstance(row, dict) else row[0]
+
+
+def write_system_config(conn, key: str, value: str, updated_at: Optional[str] = None) -> None:
+    """Safely write a key to system_config regardless of column naming."""
+    key_col, val_col = system_config_columns(conn)
+    ts = updated_at or ist_now().isoformat()
+    conn.execute(
+        f"INSERT INTO system_config ({key_col}, {val_col}, updated_at) VALUES (?, ?, ?) "
+        f"ON CONFLICT({key_col}) DO UPDATE SET {val_col} = excluded.{val_col}, updated_at = excluded.updated_at",
+        (key, str(value), ts),
+    )
 
 
 def _is_virtual_or_invalid_ip(ip: str) -> bool:
@@ -238,6 +286,10 @@ class StrictRecordsDB:
             DailyGymDecision.ensure_schema(conn)
             from core.daily_college_decision import DailyCollegeDecision
             DailyCollegeDecision.ensure_schema(conn)
+            from core.health_maintenance_engine import ensure_health_schema
+            ensure_health_schema(conn)
+            from core.gym_commitment_manager import GymCommitmentManager
+            GymCommitmentManager.ensure_schema(conn)
         self._seed_defaults()
 
     def _migrate_cancelled_schedule_uniqueness(self):
@@ -1279,6 +1331,47 @@ class StrictRecordsDB:
                     details_json TEXT NOT NULL DEFAULT '{}'
                 );
 
+                CREATE TABLE IF NOT EXISTS strict_session_notes (
+                    note_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL DEFAULT '',
+                    session_id TEXT NOT NULL DEFAULT '',
+                    device_id TEXT NOT NULL DEFAULT 'windows_pc',
+                    subject TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL DEFAULT 'Untitled Study Notes',
+                    content_md TEXT NOT NULL DEFAULT '',
+                    hourly_slot_id TEXT NOT NULL DEFAULT '',
+                    sync_status TEXT NOT NULL DEFAULT 'SAVED_LOCALLY',
+                    include_in_evidence INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_strict_notes_session ON strict_session_notes(session_id);
+                CREATE INDEX IF NOT EXISTS idx_strict_notes_user ON strict_session_notes(user_id);
+
+                CREATE TABLE IF NOT EXISTS strict_session_note_snapshots (
+                    snapshot_id TEXT PRIMARY KEY,
+                    note_id TEXT NOT NULL,
+                    revision_id INTEGER NOT NULL DEFAULT 1,
+                    session_id TEXT NOT NULL,
+                    hourly_slot_id TEXT NOT NULL,
+                    evidence_id TEXT NOT NULL DEFAULT '',
+                    user_id TEXT NOT NULL DEFAULT '',
+                    device_id TEXT NOT NULL DEFAULT 'windows_pc',
+                    subject TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL DEFAULT '',
+                    content_md TEXT NOT NULL DEFAULT '',
+                    word_count INTEGER NOT NULL DEFAULT 0,
+                    char_count INTEGER NOT NULL DEFAULT 0,
+                    sha256_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    submitted_at TEXT,
+                    evaluation_json TEXT NOT NULL DEFAULT '{}',
+                    sync_status TEXT NOT NULL DEFAULT 'SYNCED'
+                );
+                CREATE INDEX IF NOT EXISTS idx_strict_snapshots_note ON strict_session_note_snapshots(note_id);
+                CREATE INDEX IF NOT EXISTS idx_strict_snapshots_slot ON strict_session_note_snapshots(hourly_slot_id);
+                CREATE INDEX IF NOT EXISTS idx_strict_snapshots_evidence ON strict_session_note_snapshots(evidence_id);
+
                 CREATE TABLE IF NOT EXISTS exams (
                     exam_id TEXT PRIMARY KEY,
                     title TEXT NOT NULL,
@@ -1447,6 +1540,17 @@ class StrictRecordsDB:
                 CREATE INDEX IF NOT EXISTS idx_practice_exec_date ON daily_practice_test_executions(date);
                 CREATE INDEX IF NOT EXISTS idx_practice_exec_status ON daily_practice_test_executions(status);
 
+                CREATE TABLE IF NOT EXISTS schedule_submission_idempotency (
+                    request_id TEXT PRIMARY KEY,
+                    submission_type TEXT NOT NULL,
+                    schedule_date TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'COMPLETED',
+                    response_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_sched_idemp_date ON schedule_submission_idempotency(schedule_date);
+
 
                 CREATE TABLE IF NOT EXISTS app_process_sessions (
                     session_id TEXT PRIMARY KEY,
@@ -1497,6 +1601,61 @@ class StrictRecordsDB:
 
                 CREATE INDEX IF NOT EXISTS idx_yt_rewards_acc_state ON youtube_video_rewards(account_id, state);
                 CREATE INDEX IF NOT EXISTS idx_yt_rewards_occ ON youtube_video_rewards(hourly_occurrence_id);
+
+                CREATE TABLE IF NOT EXISTS youtube_tampering_incidents (
+                    incident_id TEXT PRIMARY KEY,
+                    event_type TEXT NOT NULL,
+                    device_id TEXT NOT NULL DEFAULT 'windows_lok_pc',
+                    session_id TEXT NOT NULL DEFAULT '',
+                    browser_name TEXT DEFAULT '',
+                    extension_id TEXT DEFAULT '',
+                    extension_version TEXT DEFAULT '',
+                    incident_timestamp TEXT NOT NULL,
+                    detection_source TEXT NOT NULL,
+                    evidence_json TEXT NOT NULL DEFAULT '{}',
+                    penalty_duration_seconds INTEGER NOT NULL,
+                    penalty_expires_at TEXT NOT NULL,
+                    recovery_eligible_date TEXT DEFAULT '',
+                    previous_policy_version INTEGER DEFAULT 1,
+                    current_policy_version INTEGER DEFAULT 1,
+                    admin_override INTEGER DEFAULT 0,
+                    admin_override_reason TEXT DEFAULT '',
+                    resolved_at TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_yt_tamper_active ON youtube_tampering_incidents(event_type, penalty_expires_at, admin_override);
+
+                CREATE TABLE IF NOT EXISTS youtube_scheduled_reward_state (
+                    id TEXT PRIMARY KEY DEFAULT 'default',
+                    account_id TEXT NOT NULL DEFAULT 'user_lok',
+                    anchor_date TEXT NOT NULL,
+                    last_scheduled_date TEXT NOT NULL,
+                    next_eligible_date TEXT NOT NULL,
+                    unlock_time_hhmm TEXT NOT NULL DEFAULT '21:30',
+                    timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+                    last_claimed_date TEXT DEFAULT '',
+                    last_claimed_at TEXT DEFAULT '',
+                    last_claim_type TEXT DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS youtube_reward_entitlements (
+                    entitlement_id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL DEFAULT 'user_lok',
+                    reward_source TEXT NOT NULL,
+                    eligible_date TEXT NOT NULL,
+                    eligible_timestamp TEXT NOT NULL,
+                    points_at_claim INTEGER NOT NULL DEFAULT 0,
+                    claim_timestamp TEXT NOT NULL,
+                    duration_seconds INTEGER NOT NULL DEFAULT 1200,
+                    state TEXT NOT NULL DEFAULT 'AVAILABLE',
+                    activation_timestamp TEXT DEFAULT '',
+                    expiry_timestamp TEXT DEFAULT '',
+                    consumption_seconds INTEGER NOT NULL DEFAULT 0,
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_yt_entitlement_active ON youtube_reward_entitlements(state, expiry_timestamp);
 
                 CREATE TABLE IF NOT EXISTS gym_mode_sessions (
                     session_id TEXT PRIMARY KEY,
@@ -1647,6 +1806,132 @@ class StrictRecordsDB:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS hydration_hourly_slots (
+                    slot_id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL,
+                    date TEXT NOT NULL,
+                    hour INTEGER NOT NULL,
+                    time_label TEXT NOT NULL,
+                    window_start TEXT NOT NULL,
+                    window_end TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    submission_id TEXT,
+                    points_awarded INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(account_id, date, hour)
+                );
+
+                CREATE TABLE IF NOT EXISTS hydration_submissions (
+                    submission_id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL,
+                    slot_id TEXT NOT NULL,
+                    date TEXT NOT NULL,
+                    hour INTEGER NOT NULL,
+                    before_photo_path TEXT,
+                    before_photo_sha256 TEXT,
+                    before_captured_at TEXT,
+                    after_photo_path TEXT,
+                    after_photo_sha256 TEXT,
+                    after_captured_at TEXT,
+                    status TEXT NOT NULL,
+                    gemma_response_json TEXT,
+                    points_awarded INTEGER DEFAULT 0,
+                    points_transaction_id TEXT,
+                    upload_status TEXT DEFAULT 'COMPLETED',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_hydration_slots_date ON hydration_hourly_slots(account_id, date);
+                CREATE INDEX IF NOT EXISTS idx_hydration_sub_slot ON hydration_submissions(slot_id);
+
+                CREATE TABLE IF NOT EXISTS face_registrations (
+                    user_id TEXT PRIMARY KEY,
+                    template_id TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'REGISTERED',
+                    model_name TEXT NOT NULL,
+                    frame_count INTEGER NOT NULL DEFAULT 0,
+                    embedding_digest_sha256 TEXT NOT NULL,
+                    encrypted_template_envelope_json TEXT NOT NULL,
+                    reference_image_path TEXT NOT NULL DEFAULT '',
+                    reference_image_sha256 TEXT NOT NULL DEFAULT '',
+                    device_id TEXT NOT NULL DEFAULT '',
+                    registered_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    updated_by TEXT NOT NULL DEFAULT 'user_lok'
+                );
+
+                CREATE TABLE IF NOT EXISTS verified_places (
+                    place_id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL DEFAULT 'user_lok',
+                    place_name TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    latitude REAL NOT NULL,
+                    longitude REAL NOT NULL,
+                    geofence_radius_meters REAL NOT NULL DEFAULT 350.0,
+                    gps_accuracy_meters REAL,
+                    confirmed_at TEXT NOT NULL,
+                    last_verified_at TEXT NOT NULL DEFAULT '',
+                    user_id TEXT NOT NULL DEFAULT 'user_lok',
+                    device_id TEXT NOT NULL DEFAULT '',
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_verified_places_acct ON verified_places(account_id, is_active);
+
+                CREATE TABLE IF NOT EXISTS location_verification_events (
+                    event_id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL DEFAULT 'user_lok',
+                    place_id TEXT NOT NULL DEFAULT '',
+                    activity_type TEXT NOT NULL DEFAULT '',
+                    activity_id TEXT NOT NULL DEFAULT '',
+                    submission_id TEXT NOT NULL DEFAULT '',
+                    device_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'LOCATION_REQUIRED',
+                    latitude REAL,
+                    longitude REAL,
+                    accuracy_meters REAL,
+                    provider TEXT NOT NULL DEFAULT '',
+                    distance_meters REAL,
+                    details_json TEXT NOT NULL DEFAULT '{}',
+                    captured_at_utc TEXT NOT NULL,
+                    captured_at_ist TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_loc_ver_acct ON location_verification_events(account_id, created_at);
+
+                CREATE TABLE IF NOT EXISTS location_evidence_submissions (
+                    evidence_id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL DEFAULT 'user_lok',
+                    user_id TEXT NOT NULL DEFAULT 'user_lok',
+                    device_id TEXT NOT NULL DEFAULT '',
+                    activity_type TEXT NOT NULL DEFAULT 'GENERAL',
+                    activity_id TEXT NOT NULL DEFAULT '',
+                    place_id TEXT NOT NULL DEFAULT '',
+                    place_version INTEGER NOT NULL DEFAULT 1,
+                    place_snapshot_json TEXT NOT NULL DEFAULT '{}',
+                    latitude REAL,
+                    longitude REAL,
+                    accuracy_meters REAL,
+                    distance_meters REAL,
+                    geofence_radius_meters REAL,
+                    provider TEXT NOT NULL DEFAULT '',
+                    is_mock_location INTEGER NOT NULL DEFAULT 0,
+                    gps_status TEXT NOT NULL DEFAULT 'GPS_UNAVAILABLE',
+                    gemma_verdict TEXT NOT NULL DEFAULT 'PENDING_MODEL',
+                    gemma_result_json TEXT NOT NULL DEFAULT '{}',
+                    final_status TEXT NOT NULL DEFAULT 'PENDING_MODEL',
+                    image_path TEXT NOT NULL DEFAULT '',
+                    image_sha256 TEXT NOT NULL DEFAULT '',
+                    image_byte_size INTEGER NOT NULL DEFAULT 0,
+                    captured_at_utc TEXT NOT NULL,
+                    captured_at_ist TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_loc_ev_sub_acct ON location_evidence_submissions(account_id, created_at);
                 """
             )
 
@@ -1656,7 +1941,36 @@ class StrictRecordsDB:
         Adds any missing columns to existing tables without erasing historical data.
         """
         column_Ensure_map = {
-            "proof_reviews": [("activity_id", "TEXT NOT NULL DEFAULT ''")],
+            "proof_reviews": [
+                ("activity_id", "TEXT NOT NULL DEFAULT ''"),
+                ("verified_place_id", "TEXT NOT NULL DEFAULT ''"),
+                ("location_status", "TEXT NOT NULL DEFAULT ''"),
+                ("location_fix_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ],
+            "verified_places": [
+                ("address", "TEXT NOT NULL DEFAULT ''"),
+                ("notes", "TEXT NOT NULL DEFAULT ''"),
+                ("confirmation_status", "TEXT NOT NULL DEFAULT 'CONFIRMED'"),
+                ("confirmed_at_utc", "TEXT NOT NULL DEFAULT ''"),
+                ("last_verified_at_utc", "TEXT NOT NULL DEFAULT ''"),
+                ("location_source", "TEXT NOT NULL DEFAULT 'UNAVAILABLE'"),
+                ("gps_provider", "TEXT NOT NULL DEFAULT ''"),
+                ("registration_captured_at_ms", "INTEGER NOT NULL DEFAULT 0"),
+                ("version", "INTEGER NOT NULL DEFAULT 1"),
+                ("external_place_id", "TEXT NOT NULL DEFAULT ''"),
+            ],
+            "gym_mode_sessions": [
+                ("gym_place_id", "TEXT NOT NULL DEFAULT ''"),
+                ("gym_place_name", "TEXT NOT NULL DEFAULT ''"),
+                ("location_status", "TEXT NOT NULL DEFAULT ''"),
+                ("location_fix_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ],
+            "college_attendance_claims": [
+                ("place_id", "TEXT NOT NULL DEFAULT ''"),
+                ("place_name", "TEXT NOT NULL DEFAULT ''"),
+                ("place_category", "TEXT NOT NULL DEFAULT 'COLLEGE'"),
+                ("evidence_capture_mode", "TEXT NOT NULL DEFAULT 'LIVE_CAPTURED'"),
+            ],
             "routine_schedules": [("gym_duration_minutes", "INTEGER NOT NULL DEFAULT 90")],
             "admin_sessions": [
                 ("pin_change_required", "INTEGER NOT NULL DEFAULT 0"),
@@ -1786,14 +2100,48 @@ class StrictRecordsDB:
                 ("test_index", "INTEGER NOT NULL DEFAULT 1"),
                 ("total_tests", "INTEGER NOT NULL DEFAULT 1"),
             ],
+            "score_events": [
+                ("hidden_by_reset_gen", "INTEGER NOT NULL DEFAULT 0"),
+            ],
+            "deduction_proposals": [
+                ("hidden_by_reset_gen", "INTEGER NOT NULL DEFAULT 0"),
+            ],
+            "scheduled_activities": [
+                ("points_reset_hidden_gen", "INTEGER NOT NULL DEFAULT 0"),
+            ],
         }
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS admin_points_reset_audit (
+                    reset_id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL DEFAULT 'user_lok',
+                    admin_id TEXT NOT NULL,
+                    previous_balance INTEGER NOT NULL,
+                    new_balance INTEGER NOT NULL DEFAULT 0,
+                    reason TEXT NOT NULL,
+                    reset_tx_id TEXT NOT NULL,
+                    history_reset_op_id TEXT NOT NULL,
+                    previous_generation INTEGER NOT NULL,
+                    new_generation INTEGER NOT NULL,
+                    reset_at TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    is_dev_mode INTEGER NOT NULL DEFAULT 0,
+                    hidden_events_count INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_admin_reset_audit_acct ON admin_points_reset_audit(account_id, reset_at DESC)"
+            )
             for table, cols in column_Ensure_map.items():
                 existing_cols = {
                     r["name"]
                     for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
                 }
+                if not existing_cols:
+                    continue
                 for col_name, col_def in cols:
                     if col_name not in existing_cols:
                         conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
@@ -1896,7 +2244,7 @@ class StrictRecordsDB:
         Seeds only required system configuration.
         Zero fake users, zero fake devices, zero fake tasks, zero fake activity.
         """
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             # Seed the one-time setup PIN. Protected admin operations require a
             # PIN change before they can be used; no legacy PIN is accepted.
@@ -2095,6 +2443,30 @@ class StrictRecordsDB:
                 "UPDATE users SET display_name = 'LOK ADHITHYA G', username = 'LOK ADHITHYA G' WHERE user_id = 'user_lok'"
             )
 
+        # Seed primary Android companion device if not present
+        dev_row = conn.execute("SELECT device_id FROM devices WHERE device_id = 'android_635e3367ac2b5981'").fetchone()
+        if not dev_row:
+            dev_id = "android_635e3367ac2b5981"
+            token = "c82d5bb6ec184e8c6722a5ca17c45801c6df122ffc9c717206eb9d8f95ff6adc"
+            token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO devices (
+                    device_id, user_id, device_name, platform, app_version, last_seen, sync_status,
+                    device_type, pairing_state, status, registered_at, updated_at
+                ) VALUES (?, 'user_lok', 'Samsung SM-A556E', 'ANDROID', '2.0.0', ?, 'ONLINE', 'ANDROID', 'PAIRED', 'ACTIVE', ?, ?)
+                """,
+                (dev_id, now_iso, now_iso, now_iso),
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO device_credentials (
+                    credential_id, device_id, account_id, token_hash, issued_at, revoked_at
+                ) VALUES (?, ?, 'user_lok', ?, ?, NULL)
+                """,
+                (f"cred_{dev_id[:12]}", dev_id, token_hash, now_iso),
+            )
+
     def get_current_rule_version(self, user_id: str = "user_lok") -> int:
         with self._connect() as conn:
             if user_id:
@@ -2153,7 +2525,7 @@ class StrictRecordsDB:
         filtered = {k: v for k, v in current.items() if k in valid_keys}
         settings_obj = UserSettings(**filtered)
         new_dict = settings_obj.to_dict()
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
         changed_fields = []
         rule_changed = False
@@ -2228,7 +2600,7 @@ class StrictRecordsDB:
                 )
 
         self.log_event(
-            date=datetime.now().strftime("%Y-%m-%d"),
+            date=ist_now().strftime("%Y-%m-%d"),
             event_code="SETTINGS_UPDATED",
             device_id=device_id,
             component="ADMIN",
@@ -2249,27 +2621,30 @@ class StrictRecordsDB:
         new_value: Any,
         device_id: str = "admin_portal",
         timestamp: Optional[str] = None,
+        connection=None,
     ) -> Dict[str, Any]:
-        ts = timestamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        ts = timestamp or ist_now().strftime("%Y-%m-%d %H:%M:%S")
         audit_id = f"aud_{uuid.uuid4().hex[:12]}"
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO admin_audit_logs (
-                    audit_id, admin_user, action_type, field_changed, old_value, new_value, timestamp, device_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    audit_id,
-                    admin_user,
-                    action_type,
-                    field_changed,
-                    json.dumps(old_value) if not isinstance(old_value, str) else old_value,
-                    json.dumps(new_value) if not isinstance(new_value, str) else new_value,
-                    ts,
-                    device_id,
-                ),
-            )
+        params = (
+            audit_id,
+            admin_user,
+            action_type,
+            field_changed,
+            json.dumps(old_value) if not isinstance(old_value, str) else old_value,
+            json.dumps(new_value) if not isinstance(new_value, str) else new_value,
+            ts,
+            device_id,
+        )
+        sql = """
+            INSERT INTO admin_audit_logs (
+                audit_id, admin_user, action_type, field_changed, old_value, new_value, timestamp, device_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        if connection is not None:
+            connection.execute(sql, params)
+        else:
+            with self._connect() as conn:
+                conn.execute(sql, params)
         return {
             "audit_id": audit_id,
             "admin_user": admin_user,
@@ -2335,7 +2710,7 @@ class StrictRecordsDB:
         status: str = "OK",
         duration_ms: float = 0.0,
     ) -> None:
-        ts = timestamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        ts = timestamp or ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -2386,7 +2761,7 @@ class StrictRecordsDB:
         dev_flag = 1 if is_dev_mode else 0
         settings = self.get_settings(user_id)
         rule_ver = self.get_current_rule_version(user_id)
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
         start_hour = int(settings.hourly_start_time.split(":")[0])
         end_hour = int(settings.hourly_end_time.split(":")[0])
@@ -2666,12 +3041,13 @@ class StrictRecordsDB:
             return dict(row) if row else None
 
     def get_score_events(
-        self, date: str, is_dev_mode: bool = False
+        self, date: str, is_dev_mode: bool = False, include_reset_hidden: bool = False
     ) -> List[Dict[str, Any]]:
         dev_flag = 1 if is_dev_mode else 0
         with self._connect() as conn:
+            hidden_clause = "" if include_reset_hidden else " AND COALESCE(hidden_by_reset_gen, 0) = 0"
             rows = conn.execute(
-                "SELECT * FROM score_events WHERE date = ? AND is_dev_mode = ? ORDER BY timestamp ASC",
+                f"SELECT * FROM score_events WHERE date = ? AND is_dev_mode = ?{hidden_clause} ORDER BY timestamp ASC",
                 (date, dev_flag),
             ).fetchall()
             result = []
@@ -2680,6 +3056,30 @@ class StrictRecordsDB:
                 d["audit_details"] = json.loads(d.get("audit_json") or "{}")
                 result.append(d)
             return result
+
+    def get_ledger_generation(self, account_id: str = "user_lok", is_dev_mode: bool = False) -> int:
+        key = f"ledger_generation:{account_id}:{int(bool(is_dev_mode))}"
+        with self._connect() as conn:
+            raw = read_system_config(conn, key)
+            try:
+                return max(1, int(raw)) if raw is not None else 1
+            except (TypeError, ValueError):
+                return 1
+
+    def get_admin_points_reset_audit(
+        self, account_id: Optional[str] = None, limit: int = 50
+    ) -> List[Dict[str, Any]]:
+        """Restricted administrative-only audit history of atomic points & visible history resets."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM admin_points_reset_audit
+                WHERE (? IS NULL OR account_id = ?)
+                ORDER BY reset_at DESC LIMIT ?
+                """,
+                (account_id, account_id, max(1, min(500, int(limit)))),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def register_or_heartbeat_device(
         self,
@@ -2693,7 +3093,7 @@ class StrictRecordsDB:
         storage_free_mb: int = 4096,
         protocol_version: str = "2.0.0",
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -2751,7 +3151,7 @@ class StrictRecordsDB:
             version = 0
         if version <= 0:
             return {"success": False, "error": "A positive policy version is required."}
-        received_at = datetime.now().isoformat()
+        received_at = ist_now().isoformat()
         requested = bool(acknowledgement.get("requestedRestrictionEnabled", True))
         effective_restriction = acknowledgement.get("effectiveRestrictionEnabled")
         effective_access = acknowledgement.get("effectiveAccessAllowed")
@@ -2811,7 +3211,7 @@ class StrictRecordsDB:
         session_key = f"SR-{''.join(random.choices(chars, k=4))}-{''.join(random.choices(chars, k=4))}"
         raw_token = f"sr_trust_{uuid.uuid4().hex}"
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-        now = datetime.now()
+        now = ist_now()
         now_iso = now.strftime("%Y-%m-%d %H:%M:%S")
         expires_at = (now + timedelta(minutes=5)).isoformat()
         endpoint = f"http://{get_local_ip()}:8765"
@@ -2884,7 +3284,7 @@ class StrictRecordsDB:
         approve_windows: bool = True,
         admin_user: str = "Administrator",
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM device_pairings WHERE pairing_id = ?", (pairing_id,)
@@ -2958,7 +3358,7 @@ class StrictRecordsDB:
     def unpair_device(
         self, device_id: str, admin_user: str = "Administrator"
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -2983,7 +3383,7 @@ class StrictRecordsDB:
     def revoke_device_pairing(
         self, device_id: str, admin_user: str = "Administrator"
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -3016,7 +3416,7 @@ class StrictRecordsDB:
         reason: str = "",
     ) -> Dict[str, Any]:
         hid = f"conn_{uuid.uuid4().hex[:12]}"
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -3065,7 +3465,7 @@ class StrictRecordsDB:
         ack_stage: str = "SENT",
         status: str = "PENDING",
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -3100,7 +3500,7 @@ class StrictRecordsDB:
         status: str,
         error_message: Optional[str] = None,
     ) -> bool:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -3138,10 +3538,10 @@ class StrictRecordsDB:
         admin_user: str = "Administrator",
         expires_at: Optional[str] = None,
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         if not expires_at:
             from datetime import timedelta
-            expires_at = (datetime.now() + timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+            expires_at = (ist_now() + timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -3170,7 +3570,7 @@ class StrictRecordsDB:
         }
 
     def poll_device_commands(self, device_id: str) -> List[Dict[str, Any]]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             rows = conn.execute(
                 """
@@ -3199,7 +3599,7 @@ class StrictRecordsDB:
     ) -> bool:
         if not command_id or not device_id:
             return False
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             cursor = conn.execute(
                 """
@@ -3228,7 +3628,7 @@ class StrictRecordsDB:
             return [dict(r) for r in rows]
 
     def update_device_telemetry(self, device_id: str, telemetry: Dict[str, Any]) -> bool:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             batt = telemetry.get("battery_level")
             storage = telemetry.get("storage_free_mb")
@@ -3293,10 +3693,30 @@ class StrictRecordsDB:
     # ADMIN ECOSYSTEM: AUTHENTICATION, ROLES & SESSIONS
     # =========================================================================
 
-    def hash_secret(self, secret: str, salt: Optional[str] = None) -> tuple[str, str]:
+    def hash_secret(self, secret: str, salt: Optional[str] = None, *, pbkdf2: bool = False) -> tuple[str, str]:
         s = salt or os.urandom(16).hex()
+        if pbkdf2:
+            dk = hashlib.pbkdf2_hmac("sha256", str(secret).encode("utf-8"), s.encode("utf-8"), 120_000).hex()
+            return f"pbkdf2_sha256$120000${dk}", s
         h = hashlib.sha256((s + secret).encode("utf-8")).hexdigest()
         return h, s
+
+    @staticmethod
+    def verify_hashed_secret(secret: str, stored_hash: str, salt: str) -> bool:
+        stored = str(stored_hash or "")
+        s = str(salt or "")
+        sec = str(secret or "")
+        if stored.startswith("pbkdf2_sha256$"):
+            parts = stored.split("$")
+            if len(parts) == 3:
+                try:
+                    iters = int(parts[1])
+                    dk = hashlib.pbkdf2_hmac("sha256", sec.encode("utf-8"), s.encode("utf-8"), iters).hex()
+                    return hmac.compare_digest(dk, parts[2])
+                except Exception:
+                    return False
+        legacy_h = hashlib.sha256((s + sec).encode("utf-8")).hexdigest()
+        return hmac.compare_digest(legacy_h, stored)
 
     def authenticate_admin(
         self,
@@ -3304,7 +3724,7 @@ class StrictRecordsDB:
         secret: str,
         device_id: str = "windows_admin_console",
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             # Check username + password match
             row = conn.execute(
@@ -3342,7 +3762,7 @@ class StrictRecordsDB:
             token = f"adm_tok_{uuid.uuid4().hex}"
             session_id = f"sess_{uuid.uuid4().hex[:12]}"
             # 2 hours later
-            exp_ts = datetime.fromtimestamp(datetime.now().timestamp() + 7200).strftime("%Y-%m-%d %H:%M:%S")
+            exp_ts = datetime.fromtimestamp(ist_now().timestamp() + 7200).strftime("%Y-%m-%d %H:%M:%S")
 
             pin_change_required = 0
             if (str(secret).strip() == "1234" or str(username_or_pin).strip() == "1234") and self.is_default_admin_pin():
@@ -3381,7 +3801,7 @@ class StrictRecordsDB:
     def verify_admin_session(self, token: str) -> Optional[Dict[str, Any]]:
         if not token:
             return None
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             row = conn.execute(
                 """
@@ -3406,14 +3826,14 @@ class StrictRecordsDB:
         if not row or not row["locked_until"]:
             return 0
         try:
-            remaining = (datetime.fromisoformat(row["locked_until"]) - datetime.now()).total_seconds()
+            remaining = (datetime.fromisoformat(row["locked_until"]) - ist_now()).total_seconds()
             return max(0, int(remaining + 0.999))
         except (TypeError, ValueError):
             return 0
 
     def record_admin_auth_failure(self, client_key: str) -> int:
         key_hash = hashlib.sha256(str(client_key or "unknown").encode("utf-8")).hexdigest()
-        now = datetime.now()
+        now = ist_now()
         now_iso = now.isoformat(timespec="seconds")
         with self._connect() as conn:
             row = conn.execute(
@@ -3450,8 +3870,7 @@ class StrictRecordsDB:
             row = conn.execute("SELECT pin_hash, salt FROM admin_users WHERE is_active = 1 LIMIT 1").fetchone()
             if not row:
                 return False
-            default_hash_1234, _ = self.hash_secret("1234", row["salt"])
-            return row["pin_hash"] == default_hash_1234
+            return self.verify_hashed_secret("1234", row["pin_hash"], row["salt"])
 
     def verify_admin_pin(self, pin: str) -> bool:
         if not pin:
@@ -3460,20 +3879,21 @@ class StrictRecordsDB:
         with self._connect() as conn:
             admins = conn.execute("SELECT * FROM admin_users WHERE is_active = 1").fetchall()
             for adm in admins:
-                calc_pin, _ = self.hash_secret(pin_str, adm["salt"])
-                if calc_pin == adm["pin_hash"]:
+                if self.verify_hashed_secret(pin_str, adm["pin_hash"], adm["salt"]):
                     return True
                 # Allow dual initial default pins 1234 and 1984 before key rotation
-                default_1234, _ = self.hash_secret("1234", adm["salt"])
-                default_1984, _ = self.hash_secret("1984", adm["salt"])
-                if adm["pin_hash"] in (default_1234, default_1984) and pin_str in ("1234", "1984"):
+                if (
+                    (self.verify_hashed_secret("1234", adm["pin_hash"], adm["salt"])
+                     or self.verify_hashed_secret("1984", adm["pin_hash"], adm["salt"]))
+                    and pin_str in ("1234", "1984")
+                ):
                     return True
         return False
 
     def change_admin_pin(self, current_pin: str, new_pin: str, admin_user: str = "admin") -> Dict[str, Any]:
         """
         Securely changes the admin PIN after verifying the current PIN.
-        Persists as a salted hash and records in admin audit log.
+        Persists as a salted PBKDF2-HMAC-SHA256 hash and records in admin audit log.
         """
         if not current_pin or not new_pin:
             return {"success": False, "error": "Both current PIN and new PIN are required"}
@@ -3486,8 +3906,7 @@ class StrictRecordsDB:
             matched = False
             target_adm = None
             for adm in admins:
-                calc_pin, _ = self.hash_secret(str(current_pin).strip(), adm["salt"])
-                if calc_pin == adm["pin_hash"]:
+                if self.verify_hashed_secret(str(current_pin).strip(), adm["pin_hash"], adm["salt"]):
                     matched = True
                     target_adm = adm
                     break
@@ -3495,7 +3914,7 @@ class StrictRecordsDB:
             if not matched or not target_adm:
                 return {"success": False, "error": "Current administrator key is incorrect"}
 
-            new_hash, new_salt = self.hash_secret(new_pin_str)
+            new_hash, new_salt = self.hash_secret(new_pin_str, pbkdf2=True)
             conn.execute(
                 "UPDATE admin_users SET pin_hash = ?, salt = ? WHERE admin_id = ?",
                 (new_hash, new_salt, target_adm["admin_id"]),
@@ -3520,7 +3939,7 @@ class StrictRecordsDB:
         }
 
     def logout_admin(self, token: str) -> bool:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         row = None
         with self._connect() as conn:
             row = conn.execute(
@@ -3569,7 +3988,7 @@ class StrictRecordsDB:
             sig["file_path"] = file_path
         if file_hash:
             sig["file_hash"] = file_hash
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         if file_path:
             with self._connect() as conn:
                 conn.execute(
@@ -3603,7 +4022,7 @@ class StrictRecordsDB:
         signals: Optional[Dict[str, Any]] = None,
         status: str = "AI_QUEUED",
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         review_id = f"pr_{uuid.uuid4().hex[:12]}"
         sig_json = json.dumps(signals or {})
         with self._connect() as conn:
@@ -3660,7 +4079,7 @@ class StrictRecordsDB:
         Creates a single YouTube reward entitlement for an eligible Hourly Attendance occurrence.
         Enforces one entitlement per occurrence via SQLite UNIQUE constraint on hourly_occurrence_id.
         """
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             # Check if one already exists for this occurrence
             existing = conn.execute(
@@ -3750,7 +4169,7 @@ class StrictRecordsDB:
     def update_youtube_reward(self, reward_id: str, **kwargs) -> Optional[Dict[str, Any]]:
         if not kwargs:
             return self.get_youtube_reward(reward_id)
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         kwargs["updated_at"] = now_iso
         keys = list(kwargs.keys())
         set_clause = ", ".join(f"{k} = ?" for k in keys)
@@ -3767,6 +4186,198 @@ class StrictRecordsDB:
             ).fetchone()
             return dict(row) if row else None
 
+    # ── YouTube Anti-Tampering & Alternate-Day Rewards ──
+
+    def record_youtube_tampering_incident(self, incident: Dict[str, Any]) -> str:
+        incident_id = incident.get("incident_id") or f"yt_tamper_{uuid.uuid4().hex[:12]}"
+        now_iso = ist_now().isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO youtube_tampering_incidents (
+                    incident_id, event_type, device_id, session_id, browser_name,
+                    extension_id, extension_version, incident_timestamp, detection_source,
+                    evidence_json, penalty_duration_seconds, penalty_expires_at,
+                    recovery_eligible_date, previous_policy_version, current_policy_version,
+                    admin_override, admin_override_reason, resolved_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    incident_id,
+                    incident.get("event_type", "YOUTUBE_EXTENSION_TAMPER_LOCK"),
+                    incident.get("device_id", "windows_lok_pc"),
+                    incident.get("session_id", ""),
+                    incident.get("browser_name", ""),
+                    incident.get("extension_id", ""),
+                    incident.get("extension_version", ""),
+                    incident.get("incident_timestamp") or now_iso,
+                    incident.get("detection_source", "EXTENSION_MONITOR"),
+                    json.dumps(incident.get("evidence", incident.get("evidence_json", {}))),
+                    int(incident.get("penalty_duration_seconds", 259200)),
+                    incident.get("penalty_expires_at", ""),
+                    incident.get("recovery_eligible_date", ""),
+                    int(incident.get("previous_policy_version", 1)),
+                    int(incident.get("current_policy_version", 1)),
+                    1 if incident.get("admin_override") else 0,
+                    incident.get("admin_override_reason", ""),
+                    incident.get("resolved_at", ""),
+                    now_iso,
+                ),
+            )
+        return incident_id
+
+    def get_active_youtube_tampering_incidents(self, now_iso: Optional[str] = None) -> List[Dict[str, Any]]:
+        if not now_iso:
+            now_iso = ist_now().isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM youtube_tampering_incidents
+                WHERE admin_override = 0 AND penalty_expires_at > ?
+                ORDER BY penalty_expires_at DESC
+                """,
+                (now_iso,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_youtube_tampering_incident(self, incident_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM youtube_tampering_incidents WHERE incident_id = ?",
+                (incident_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_all_youtube_tampering_incidents(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM youtube_tampering_incidents ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def override_youtube_tampering_incident(self, incident_id: str, reason: str = "", override_reason: str = "") -> bool:
+        now_iso = ist_now().isoformat()
+        final_reason = override_reason or reason or "Administrative override"
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE youtube_tampering_incidents
+                SET admin_override = 1, admin_override_reason = ?, resolved_at = ?
+                WHERE incident_id = ?
+                """,
+                (final_reason, now_iso, incident_id),
+            )
+            return cursor.rowcount > 0
+
+    def get_youtube_scheduled_state(self, account_id: str = "user_lok") -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM youtube_scheduled_reward_state WHERE account_id = ? ORDER BY updated_at DESC LIMIT 1",
+                (account_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def save_youtube_scheduled_state(self, state: Dict[str, Any]) -> bool:
+        account_id = state.get("account_id", "user_lok")
+        now_iso = ist_now().isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO youtube_scheduled_reward_state (
+                    id, account_id, anchor_date, last_scheduled_date, next_eligible_date,
+                    unlock_time_hhmm, timezone, last_claimed_date, last_claimed_at,
+                    last_claim_type, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    state.get("id", f"sched_{account_id}"),
+                    account_id,
+                    state.get("anchor_date", ""),
+                    state.get("last_scheduled_date", ""),
+                    state.get("next_eligible_date", ""),
+                    state.get("unlock_time_hhmm", "21:30"),
+                    state.get("timezone", "Asia/Kolkata"),
+                    state.get("last_claimed_date", ""),
+                    state.get("last_claimed_at", ""),
+                    state.get("last_claim_type", ""),
+                    now_iso,
+                ),
+            )
+        return True
+
+    def create_youtube_reward_entitlement(self, entitlement: Dict[str, Any]) -> str:
+        entitlement_id = entitlement.get("entitlement_id") or f"yt_ent_{uuid.uuid4().hex[:12]}"
+        now_iso = ist_now().isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO youtube_reward_entitlements (
+                    entitlement_id, account_id, reward_source, eligible_date, eligible_timestamp,
+                    points_at_claim, claim_timestamp, duration_seconds, state,
+                    activation_timestamp, expiry_timestamp, consumption_seconds,
+                    metadata_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entitlement_id,
+                    entitlement.get("account_id", "user_lok"),
+                    entitlement.get("reward_source", "SCHEDULED"),
+                    entitlement.get("eligible_date", ""),
+                    entitlement.get("eligible_timestamp", now_iso),
+                    int(entitlement.get("points_at_claim", 0)),
+                    entitlement.get("claim_timestamp", now_iso),
+                    int(entitlement.get("duration_seconds", 1200)),
+                    entitlement.get("state", "AVAILABLE"),
+                    entitlement.get("activation_timestamp", ""),
+                    entitlement.get("expiry_timestamp", ""),
+                    int(entitlement.get("consumption_seconds", 0)),
+                    json.dumps(entitlement.get("metadata", entitlement.get("metadata_json", {}))),
+                    now_iso,
+                ),
+            )
+        return entitlement_id
+
+    def get_active_youtube_reward_entitlement(self, account_id: str = "user_lok", now_iso: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        if not now_iso:
+            now_iso = ist_now().isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM youtube_reward_entitlements
+                WHERE account_id = ? AND state = 'ACTIVE' AND expiry_timestamp > ?
+                ORDER BY expiry_timestamp DESC LIMIT 1
+                """,
+                (account_id, now_iso),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_youtube_reward_entitlements_for_date(self, eligible_date: str, account_id: str = "user_lok") -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM youtube_reward_entitlements
+                WHERE account_id = ? AND eligible_date = ?
+                ORDER BY created_at DESC
+                """,
+                (account_id, eligible_date),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_youtube_reward_entitlement(self, entitlement_id: str, **kwargs) -> bool:
+        if not kwargs:
+            return True
+        keys = list(kwargs.keys())
+        set_clause = ", ".join(f"{k} = ?" for k in keys)
+        vals = [kwargs[k] for k in keys]
+        vals.append(entitlement_id)
+        with self._connect() as conn:
+            cursor = conn.execute(
+                f"UPDATE youtube_reward_entitlements SET {set_clause} WHERE entitlement_id = ?",
+                vals,
+            )
+            return cursor.rowcount > 0
+
     # ── Entertainment Entitlements (Early Proof Submission Reward) ──
 
     def create_entertainment_entitlement(
@@ -3782,7 +4393,7 @@ class StrictRecordsDB:
         entitlement_type: str = "EARLY_PROOF_ENTERTAINMENT_REWARD_20M",
         state: str = "AVAILABLE",
     ) -> Optional[Dict[str, Any]]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             existing = conn.execute(
                 "SELECT * FROM entertainment_entitlements WHERE proof_id = ?",
@@ -3864,7 +4475,7 @@ class StrictRecordsDB:
     def update_entertainment_entitlement(self, entitlement_id: str, **kwargs) -> Optional[Dict[str, Any]]:
         if not kwargs:
             return self.get_entertainment_entitlement(entitlement_id)
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         kwargs["updated_at"] = now_iso
         keys = list(kwargs.keys())
         set_clause = ", ".join(f"{k} = ?" for k in keys)
@@ -3899,7 +4510,7 @@ class StrictRecordsDB:
         review_status: str = "COMPLETED",
         account_id: str = "user_lok",
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -3950,7 +4561,7 @@ class StrictRecordsDB:
         account_id: str = "user_lok",
         device_id: str = "WINDOWS_EXE",
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM educational_playback_sessions WHERE account_id = ? AND video_id = ?",
@@ -3993,7 +4604,7 @@ class StrictRecordsDB:
                     "SELECT * FROM educational_playback_sessions WHERE session_id = ?", (session_id,)
                 ).fetchone()
                 return dict(row) if row else None
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         kwargs["updated_at"] = now_iso
         keys = list(kwargs.keys())
         set_clause = ", ".join(f"{k} = ?" for k in keys)
@@ -4029,7 +4640,7 @@ class StrictRecordsDB:
         validation_session_id: Optional[str] = None,
         request_date: Optional[str] = None,
     ) -> Dict[str, Any]:
-        now_dt = datetime.now()
+        now_dt = ist_now()
         now_iso = now_dt.strftime("%Y-%m-%d %H:%M:%S")
         req_date = request_date or now_dt.strftime("%Y-%m-%d")
         with self._connect() as conn:
@@ -4084,7 +4695,7 @@ class StrictRecordsDB:
             )
 
     def set_config_value(self, key: str, value: str) -> None:
-        now_iso = datetime.now().isoformat()
+        now_iso = ist_now().isoformat()
         with self._connect() as conn:
             cols = [r[1] for r in conn.execute("PRAGMA table_info(system_config)").fetchall()]
             key_col = "config_key" if "config_key" in cols else "key"
@@ -4236,7 +4847,7 @@ class StrictRecordsDB:
         Provenance must be one of:
           USER_REPORTED, EVIDENCE_SUBMITTED, OCR_COMPLETED, AI_RECOMMENDATION, ADMIN_VERIFIED
         """
-        now_iso = timestamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = timestamp or ist_now().strftime("%Y-%m-%d %H:%M:%S")
         date_str = date or now_iso[:10]
         eid = event_id or f"aj_{uuid.uuid4().hex[:14]}"
         valid_provenance = {
@@ -4358,7 +4969,7 @@ class StrictRecordsDB:
             # record that implies a proof file exists when no file was stored.
             return ""
         task_code = rev.get("task_code", "HOURLY")
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         date_str = rev.get("metadata", {}).get("reviewed_at", now_iso)[:10]
         dec = rev.get("decision")
         is_admin_req = rev.get("admin_review_required")
@@ -4525,7 +5136,7 @@ class StrictRecordsDB:
         rule_version: int = 1,
     ) -> Dict[str, Any]:
         points = max(0, int(points))
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             pr = conn.execute(
                 """
@@ -4639,7 +5250,7 @@ class StrictRecordsDB:
         reason_note: str = "",
         allow_resubmission: bool = True,
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         if not reason_category:
             reason_category = ProofRejectionReason.OTHER.value
 
@@ -4748,7 +5359,7 @@ class StrictRecordsDB:
         user_id: str,
         new_file_path: str,
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             pr = conn.execute(
                 "SELECT * FROM proof_reviews WHERE evidence_id = ?", (evidence_id,)
@@ -4804,7 +5415,7 @@ class StrictRecordsDB:
         if not reason or not str(reason).strip():
             raise ValueError("A documented reason is strictly mandatory for manual score adjustment.")
 
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         self.ensure_daily_record(date, user_id=user_id, is_dev_mode=is_dev_mode)
 
         with self._connect() as conn:
@@ -4938,7 +5549,7 @@ class StrictRecordsDB:
         The Windows EXE and background monitors may only propose deductions;
         they cannot finalize or deduct points independently.
         """
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         ev_json = json.dumps(evidence or {})
         with self._connect() as conn:
             conn.execute(
@@ -5013,7 +5624,7 @@ class StrictRecordsDB:
         rejection_reason: Optional[str] = None,
         finalized_event_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -5078,7 +5689,7 @@ class StrictRecordsDB:
         rules: Dict[str, Any],
         admin_id: str = "Administrator",
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         v_num = int("".join([c for c in version_code if c.isdigit()]) or "13")
         with self._connect() as conn:
             conn.execute(
@@ -5097,7 +5708,7 @@ class StrictRecordsDB:
         admin_id: str = "Administrator",
         effective_from: Optional[str] = None,
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         eff = effective_from or now_iso
         with self._connect() as conn:
             row = conn.execute(
@@ -5150,7 +5761,7 @@ class StrictRecordsDB:
         pairing_state: str = "PAIRED",
         sync_status: str = "ONLINE",
     ) -> Dict[str, Any]:
-        now_iso = datetime.now().isoformat()
+        now_iso = ist_now().isoformat()
         with self._connect() as conn:
             conn.execute(
                 """
@@ -5186,7 +5797,7 @@ class StrictRecordsDB:
 
     def ensure_host_pc_registered(self) -> Dict[str, Any]:
         """Ensures the host Windows PC is registered under the account."""
-        now_iso = datetime.now().isoformat()
+        now_iso = ist_now().isoformat()
         with self._connect() as conn:
             conn.execute(
                 """
@@ -5229,7 +5840,7 @@ class StrictRecordsDB:
         manual_pin = f"{random.randint(100000, 999999):06d}"
         verification_code = f"{manual_pin[:3]} {manual_pin[3:]}"
 
-        now = datetime.now()
+        now = ist_now()
         expires_at = (now + timedelta(minutes=5)).isoformat()
         now_iso = now.isoformat()
 
@@ -5373,7 +5984,7 @@ class StrictRecordsDB:
             if not row:
                 return None
             res = dict(row)
-            now = datetime.now()
+            now = ist_now()
             try:
                 exp = datetime.fromisoformat(res["expires_at"])
                 if now > exp and res["status"] == "PENDING":
@@ -5441,7 +6052,7 @@ class StrictRecordsDB:
 
             sess = dict(row)
             target_pairing_id = sess["pairing_id"]
-            now = datetime.now()
+            now = ist_now()
 
             failed_attempts = int(sess.get("failed_attempts") or 0)
             if failed_attempts >= 5:
@@ -5590,7 +6201,7 @@ class StrictRecordsDB:
             return cred is not None
 
     def record_device_heartbeat(self, device_id: str, status: str = "ONLINE") -> Dict[str, Any]:
-        now_iso = datetime.now().isoformat()
+        now_iso = ist_now().isoformat()
         prev_status = None
         with self._connect() as conn:
             existing = conn.execute("SELECT sync_status FROM devices WHERE device_id = ?", (device_id,)).fetchone()
@@ -5622,7 +6233,7 @@ class StrictRecordsDB:
         return res
 
     def revoke_registered_device(self, device_id: str, admin_user: str = "Administrator") -> Dict[str, Any]:
-        now_iso = datetime.now().isoformat()
+        now_iso = ist_now().isoformat()
         with self._connect() as conn:
             conn.execute(
                 "UPDATE devices SET pairing_state = 'REVOKED', status = 'REVOKED', sync_status = 'OFFLINE' WHERE device_id = ?",
@@ -5807,7 +6418,7 @@ class StrictRecordsDB:
                 pass
 
         win_apps = self.check_windows_installed_apps()
-        now_iso = datetime.now().isoformat()
+        now_iso = ist_now().isoformat()
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM device_app_controls ORDER BY rowid ASC").fetchall()
             result = []
@@ -5926,7 +6537,7 @@ class StrictRecordsDB:
         _sync_sidebar: bool = True, policy_version: int = 1
     ) -> Dict[str, Any]:
         """Locks or unlocks an app on the connected device and synchronizes sidebar restriction state."""
-        now_iso = datetime.now().isoformat()
+        now_iso = ist_now().isoformat()
         clean_key = (app_key or "").strip().lower()
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM device_app_controls WHERE app_key = ?", (clean_key,)).fetchone()
@@ -5959,7 +6570,7 @@ class StrictRecordsDB:
 
     def set_all_device_app_locks(self, locked: bool) -> List[Dict[str, Any]]:
         """Sets lock state for all 7 target apps at once and synchronizes YouTube/Instagram sidebar state."""
-        now_iso = datetime.now().isoformat()
+        now_iso = ist_now().isoformat()
         with self._connect() as conn:
             conn.execute("UPDATE device_app_controls SET is_locked = ?, updated_at = ?", (1 if locked else 0, now_iso))
             all_rows = conn.execute("SELECT app_key, is_locked FROM device_app_controls").fetchall()
@@ -5985,7 +6596,7 @@ class StrictRecordsDB:
             "policyVersion": policy_version,
             "status": "PENDING_CONFIRMATION",
             "confirmed": False,
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": ist_now().isoformat(),
         }
         def _send():
             try:
@@ -6041,7 +6652,7 @@ class StrictRecordsDB:
             state = "PENDING_CONFIRMATION"
         try:
             last_seen = datetime.fromisoformat(str(row["last_seen"]).replace("Z", "+00:00"))
-            seen_age_seconds = abs((datetime.now(last_seen.tzinfo) - last_seen).total_seconds()) if last_seen.tzinfo else abs((datetime.now() - last_seen).total_seconds())
+            seen_age_seconds = abs((datetime.now(last_seen.tzinfo) - last_seen).total_seconds()) if last_seen.tzinfo else abs((ist_now() - last_seen).total_seconds())
         except (TypeError, ValueError):
             seen_age_seconds = None
         if pairing_state == "PAIRED" and sync_state == "OFFLINE":
@@ -6123,7 +6734,7 @@ class StrictRecordsDB:
         - policyVersion
         """
         from core.privilege_engine import PrivilegeEngine
-        now = datetime.now()
+        now = ist_now()
         now_iso = now.isoformat()
         date = now.strftime("%Y-%m-%d")
         dr = self.get_daily_record(date, is_dev_mode=False) or {}
@@ -6195,10 +6806,17 @@ class StrictRecordsDB:
                 or focus_cfg.get(f"mandatory_privilege_lock_{target}", False)
             )
 
-            # Check if admin unlocked access for today
+            # Check if admin or Gemma temporary permission unlocked access within valid expiry
+            temp_perm_active = None
+            try:
+                from core.gemini_assistant_engine import check_temporary_permission
+                temp_perm_active = check_temporary_permission(self, user_id, target)
+            except Exception:
+                temp_perm_active = None
             admin_unlocked_today = bool(
                 meta_t.get("adminUnlockedDate") == date
                 or meta_t.get("adminUnlocked", False)
+                or (temp_perm_active is not None and not explicit_user_lock and not mandatory_policy_lock and not strict_active)
             )
 
             auth_eval = pe.evaluate_entertainment_privilege(
@@ -6391,7 +7009,7 @@ class StrictRecordsDB:
         meta_all = dict(prefs.get("_meta") or {})
         meta = dict(meta_all.get(clean) or {})
         applied = str(result.get("enforcementStatus") or result.get("policyStatus") or "FAILED") == "APPLIED"
-        now_iso = datetime.now().isoformat()
+        now_iso = ist_now().isoformat()
         if applied and isinstance(result.get("effectiveAccessAllowed"), bool):
             access_allowed = bool(result["effectiveAccessAllowed"])
             meta.update({
@@ -6444,7 +7062,7 @@ class StrictRecordsDB:
         if clean_target not in ("youtube", "instagram"):
             return {"success": False, "error": f"Invalid restriction target '{target}'. Must be 'youtube' or 'instagram'."}
 
-        now = datetime.now()
+        now = ist_now()
         now_iso = now.isoformat()
         date = now.strftime("%Y-%m-%d")
         is_yt = (clean_target == "youtube")
@@ -6977,7 +7595,7 @@ class StrictRecordsDB:
         """Returns the list of allowed websites for PC browsing."""
         cfg = self.get_focus_settings(user_id)
         sites = list(cfg.get("allowed_websites", []))
-        essentials = ["sunnxt.com", "sunnxt", "sun nxt", "github.com", "wikipedia.org", "stackoverflow.com", "docs.python.org", "w3schools.com"]
+        essentials = ["sunnxt.com", "sunnxt", "sun nxt", "x.com", "twitter.com", "t.co", "twitter", "github.com", "wikipedia.org", "stackoverflow.com", "docs.python.org", "w3schools.com"]
         for e in essentials:
             if e not in sites:
                 sites.append(e)
@@ -7016,7 +7634,7 @@ class StrictRecordsDB:
         default_locked: bool = False,
     ) -> Dict[str, Any]:
         """Adds a custom application to be managed and controlled on Android device."""
-        now_iso = datetime.now().isoformat()
+        now_iso = ist_now().isoformat()
         clean_pkg = package_name.strip().lower()
         app_key = re.sub(r'[^a-z0-9_]', '_', clean_pkg).strip('_')
         if not app_key:
@@ -7069,7 +7687,7 @@ class StrictRecordsDB:
 
     def update_device_installed_apps(self, installed_keys_or_pkgs: List[str]) -> None:
         """Updates device installed state from Android heartbeat telemetry."""
-        now_iso = datetime.now().isoformat()
+        now_iso = ist_now().isoformat()
         with self._connect() as conn:
             rows = conn.execute("SELECT app_key, package_patterns FROM device_app_controls").fetchall()
             for r in rows:
@@ -7131,7 +7749,7 @@ class StrictRecordsDB:
         user_id: str = "user_lok",
     ) -> Dict[str, Any]:
         """Persists the user's preferred Bluetooth earbuds in focus_settings."""
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         clean_name = (device_name or "").strip()
         clean_addr = (device_address or "").strip()
         with self._connect() as conn:
@@ -7168,6 +7786,7 @@ class StrictRecordsDB:
         newly_processed_ids = []
         snooze_events = []
         gym_withdrawn_dates = []
+        deferred_location_events = []
         from core.daily_routine_gate import DailyRoutineGate
         routine_gate = DailyRoutineGate(self)
         wakeup_synced_dates = set()
@@ -7322,6 +7941,41 @@ class StrictRecordsDB:
                                 account_id,
                             ),
                         )
+                elif etype == "WAKEUP_STEP1_CAMERA":
+                    step_date = str(payload.get("date") or ts[:10] or ist_now().strftime("%Y-%m-%d"))
+                    step_ev_id = str(payload.get("evidence_id") or eid)
+                    live_meta = payload.get("liveness_metadata") or {}
+                    conn.execute(
+                        "INSERT OR IGNORE INTO wake_up_sessions(session_id, date, target_time) VALUES (?, ?, '07:00')",
+                        (f"wakeup_{step_date}_0", step_date),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE wake_up_sessions
+                        SET camera_verified = 1,
+                            camera_evidence_id = COALESCE(NULLIF(camera_evidence_id, ''), ?),
+                            camera_completed_at = COALESCE(camera_completed_at, ?),
+                            device_id = ?
+                        WHERE date = ? AND is_dev_mode = 0
+                        """,
+                        (step_ev_id, now_iso, device_id, step_date),
+                    )
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO proof_reviews
+                        (review_id, evidence_id, user_id, task_code, date, status, submitted_at, signals_json)
+                        VALUES (?, ?, ?, 'WAKE_UP', ?, 'PENDING', ?, ?)
+                        """,
+                        (
+                            "wake_cam_" + hashlib.sha256(step_ev_id.encode()).hexdigest()[:24],
+                            step_ev_id,
+                            account_id,
+                            step_date,
+                            now_iso,
+                            json.dumps({"source": "WAKEUP_STEP1_CAMERA", "liveness": live_meta}),
+                        ),
+                    )
+                    conn.execute("UPDATE sync_events SET sync_status='SYNCED' WHERE event_id=?", (eid,))
                 elif etype in ("WAKEUP_VERIFIED", "WAKEUP_COMPLETED", "WAKEUP_STEP3_TRACK"):
                     from core.wakeup_diagnostics import is_diagnostic_payload
                     if is_diagnostic_payload(evt) or is_diagnostic_payload(payload) or str(eid).startswith("diag_"):
@@ -7356,11 +8010,66 @@ class StrictRecordsDB:
                         request_id=str(payload.get("request_id") or eid),
                         session_id=payload.get("session_id"),
                         account_id=str(payload.get("account_id") or account_id or "user_lok"),
+                        device_id=str(device_id or "android_offline"),
                         timezone=str(payload.get("timezone") or "Asia/Kolkata"),
                         connection=conn,
+                        gym_place_id=str(payload.get("gym_place_id") or payload.get("verified_place_id") or ""),
+                        location_context=payload.get("location_context"),
                     )
                     sync_st = "SYNCED" if rec_res.get("success") else "CONFLICT"
                     conn.execute("UPDATE sync_events SET sync_status=? WHERE event_id=?", (sync_st, eid))
+                elif etype == "LOCATION_PLACE_UPSERT":
+                    up = self.upsert_verified_place(
+                        place_id=str(payload.get("place_id") or ""),
+                        account_id=str(payload.get("account_id") or account_id or "user_lok"),
+                        place_name=str(payload.get("place_name") or ""),
+                        category=str(payload.get("category") or "CUSTOM"),
+                        latitude=payload.get("latitude"),
+                        longitude=payload.get("longitude"),
+                        geofence_radius_meters=payload.get("geofence_radius_meters", 350.0),
+                        gps_accuracy_meters=payload.get("gps_accuracy_meters"),
+                        user_id=str(payload.get("user_id") or account_id or "user_lok"),
+                        device_id=str(payload.get("device_id") or device_id or "android_phone"),
+                        confirmed_at=payload.get("confirmed_at"),
+                        address=str(payload.get("address") or ""),
+                        notes=str(payload.get("notes") or ""),
+                        confirmation_status=str(payload.get("confirmation_status") or "CONFIRMED"),
+                        connection=conn,
+                    )
+                    conn.execute(
+                        "UPDATE sync_events SET sync_status=? WHERE event_id=?",
+                        ("SYNCED" if up.get("success") else "REJECTED", eid),
+                    )
+                elif etype == "LOCATION_PLACE_DELETE":
+                    dl = self.delete_verified_place(
+                        place_id=str(payload.get("place_id") or ""),
+                        account_id=str(payload.get("account_id") or account_id or "user_lok"),
+                        connection=conn,
+                    )
+                    conn.execute(
+                        "UPDATE sync_events SET sync_status=? WHERE event_id=?",
+                        ("SYNCED" if dl.get("success") else "SYNCED", eid),
+                    )
+                elif etype == "ACTIVITY_LOCATION_EVIDENCE":
+                    self.record_location_verification_event(
+                        account_id=str(payload.get("account_id") or account_id or "user_lok"),
+                        place_id=str(payload.get("place_id") or payload.get("verified_place_id") or ""),
+                        activity_type=str(payload.get("activity_type") or ""),
+                        activity_id=str(payload.get("activity_id") or ""),
+                        submission_id=str(payload.get("submission_id") or ""),
+                        device_id=str(payload.get("device_id") or device_id or "android_phone"),
+                        status=str(payload.get("status") or "LOCATION_REQUIRED"),
+                        latitude=payload.get("latitude"),
+                        longitude=payload.get("longitude"),
+                        accuracy_meters=payload.get("accuracy_meters"),
+                        provider=str(payload.get("provider") or ""),
+                        distance_meters=payload.get("distance_meters"),
+                        details=payload,
+                        captured_at=payload.get("captured_at_utc") or payload.get("captured_at"),
+                        event_id=eid,
+                        connection=conn,
+                    )
+                    conn.execute("UPDATE sync_events SET sync_status='SYNCED' WHERE event_id=?", (eid,))
                 elif etype in ("GYM_MODE_SESSION_UPDATE", "GYM_MODE_RESET", "GYM_MODE_LIFE_DEDUCTED", "GYM_MODE_PROOF_FULFILLED"):
                     conn.execute("UPDATE sync_events SET sync_status='PENDING_RECONCILIATION' WHERE event_id=?", (eid,))
                 elif etype in ("HOURLY_PROOF_SUBMITTED", "HOURLY_SUBMITTED"):
@@ -7555,12 +8264,102 @@ class StrictRecordsDB:
                 elif etype.startswith("WAKEUP_DIAGNOSTIC"):
                     # Diagnostic events synchronize as diagnostics only; never touch attendance or scores
                     continue
+                elif etype in (
+                    "LOCATION_PLACE_UPSERT",
+                    "LOCATION_PLACE_DELETE",
+                    "LOCATION_EVIDENCE_VERIFY",
+                    "TRAVEL_PREBOOKED",
+                    "HYDRATION_COLLEGE_REGISTER",
+                    "HYDRATION_PHOTOS_LOCATION_REQUIRED",
+                    "HYDRATION_LIVE_DRINKING_LOCATION_REQUIRED",
+                ):
+                    deferred_location_events.append((etype, eid, ts, payload))
 
             score_row = conn.execute(
                 "SELECT final_score FROM daily_records WHERE date = ? AND is_dev_mode = 0",
                 (today,),
             ).fetchone()
             current_score = score_row["final_score"] if score_row else 0
+
+        if deferred_location_events:
+            for d_type, d_eid, d_ts, d_payload in deferred_location_events:
+                try:
+                    if d_type == "LOCATION_PLACE_UPSERT" and isinstance(d_payload, dict):
+                        lat_v = d_payload.get("latitude")
+                        lon_v = d_payload.get("longitude")
+                        if lat_v is not None and lon_v is not None and not (float(lat_v) == 0.0 and float(lon_v) == 0.0):
+                            self.upsert_verified_place(
+                                place_id=str(d_payload.get("place_id") or ""),
+                                account_id=str(d_payload.get("account_id") or account_id),
+                                place_name=str(d_payload.get("place_name") or ""),
+                                category=str(d_payload.get("category") or "CUSTOM"),
+                                latitude=float(lat_v),
+                                longitude=float(lon_v),
+                                geofence_radius_meters=float(d_payload.get("geofence_radius_meters") or 350.0),
+                                gps_accuracy_meters=d_payload.get("gps_accuracy_meters"),
+                                user_id=str(d_payload.get("user_id") or account_id),
+                                device_id=str(d_payload.get("device_id") or device_id),
+                                confirmed_at=d_payload.get("confirmed_at"),
+                                address=str(d_payload.get("address") or ""),
+                                notes=str(d_payload.get("notes") or ""),
+                                confirmation_status=str(d_payload.get("confirmation_status") or "CONFIRMED"),
+                            )
+                    elif d_type == "LOCATION_PLACE_DELETE" and isinstance(d_payload, dict):
+                        pid = str(d_payload.get("place_id") or "").strip()
+                        if pid:
+                            self.delete_verified_place(place_id=pid, account_id=account_id)
+                    elif d_type == "LOCATION_EVIDENCE_VERIFY" and isinstance(d_payload, dict):
+                        from core.global_location_engine import verify_location_evidence_with_gemma
+                        b64_img = str(d_payload.get("image_base64") or "").strip()
+                        if b64_img:
+                            img_raw = base64.b64decode(b64_img)
+                            verify_location_evidence_with_gemma(
+                                self,
+                                account_id=account_id,
+                                user_id=str(d_payload.get("user_id") or account_id),
+                                device_id=device_id,
+                                evidence_id=str(d_payload.get("evidence_id") or d_eid),
+                                activity_type=str(d_payload.get("activity_type") or "GENERAL"),
+                                activity_id=str(d_payload.get("activity_id") or ""),
+                                selected_place_id=str(d_payload.get("place_id") or ""),
+                                gps_fix=d_payload,
+                                image_bytes=img_raw,
+                                image_sha256=str(d_payload.get("image_sha256") or ""),
+                                user_note=str(d_payload.get("notes") or ""),
+                                offline_gemma_result=d_payload.get("offline_gemma_result") if isinstance(d_payload.get("offline_gemma_result"), dict) else None,
+                                place_snapshot_override=d_payload.get("place_snapshot") if isinstance(d_payload.get("place_snapshot"), dict) else None,
+                                check_freshness=False,
+                            )
+                    elif d_type == "HYDRATION_COLLEGE_REGISTER" and isinstance(d_payload, dict):
+                        from core.hydration_engine import HydrationEngine
+                        HydrationEngine(self).register_college_hydration(
+                            slot_id=str(d_payload.get("slot_id") or ""),
+                            date_str=d_payload.get("date"),
+                            hour=d_payload.get("hour"),
+                            account_id=account_id,
+                            location_context=d_payload.get("location_context") if isinstance(d_payload.get("location_context"), dict) else None,
+                        )
+                    elif d_type in (
+                        "TRAVEL_PREBOOKED",
+                        "HYDRATION_PHOTOS_LOCATION_REQUIRED",
+                        "HYDRATION_LIVE_DRINKING_LOCATION_REQUIRED",
+                    ) and isinstance(d_payload, dict):
+                        self.record_location_verification_event(
+                            account_id=account_id,
+                            place_id=str(d_payload.get("place_id") or d_payload.get("verified_place_id") or ""),
+                            activity_type=d_type,
+                            activity_id=str(d_payload.get("activity_id") or d_payload.get("slot_id") or d_eid),
+                            submission_id=str(d_payload.get("submission_id") or d_eid),
+                            device_id=device_id,
+                            status=str(d_payload.get("status") or ("SAVED_OFFLINE" if "LOCATION_REQUIRED" in d_type else "RECORDED")),
+                            latitude=d_payload.get("latitude"),
+                            longitude=d_payload.get("longitude"),
+                            accuracy_meters=d_payload.get("accuracy_meters"),
+                            details=d_payload,
+                            captured_at=d_ts,
+                        )
+                except Exception:
+                    pass
 
         if gym_withdrawn_dates:
             try:
@@ -7753,7 +8552,7 @@ class StrictRecordsDB:
                 "SELECT * FROM admin_audit_logs ORDER BY timestamp DESC LIMIT 100"
             ).fetchall()
             return {
-                "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "generated_at": ist_now().strftime("%Y-%m-%d %H:%M:%S"),
                 "analytics_summary": analytics,
                 "score_events": [dict(e) for e in events],
                 "proof_reviews": [dict(p) for p in proofs],
@@ -7798,7 +8597,7 @@ class StrictRecordsDB:
                     session_data.get("device_id", "windows_lok_pc"),
                     session_data.get("policy_version", "StrictRecords Policy v12"),
                     session_data.get("state", "STARTING"),
-                    session_data.get("start_time", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+                    session_data.get("start_time", ist_now().strftime("%Y-%m-%d %H:%M:%S")),
                     session_data.get("end_time"),
                     1 if session_data.get("precheck_passed", True) else 0,
                     json.dumps(session_data.get("precheck_details", {})),
@@ -7869,7 +8668,7 @@ class StrictRecordsDB:
                 (
                     policy_version,
                     json.dumps(policy_dict),
-                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    ist_now().strftime("%Y-%m-%d %H:%M:%S"),
                 ),
             )
             return policy_dict
@@ -7890,7 +8689,7 @@ class StrictRecordsDB:
         reason: str = "",
         details: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_ts = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             cur = conn.execute(
                 """
@@ -7991,6 +8790,256 @@ class StrictRecordsDB:
         return self.get_settings(user_id=user_id)
 
     # =========================================================================
+    # STRICT SESSION NOTEPAD & SNAPSHOTS (Requirement: Strict Session Notepad)
+    # =========================================================================
+
+    def save_session_note(self, note_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Creates or updates a Strict Session study note."""
+        note_id = note_data.get("note_id") or f"note_{uuid.uuid4().hex[:12]}"
+        user_id = note_data.get("user_id", "user_lok")
+        session_id = note_data.get("session_id", "")
+        device_id = note_data.get("device_id", "windows_pc")
+        subject = note_data.get("subject", "General Study")
+        title = note_data.get("title", "Untitled Study Notes")
+        content_md = note_data.get("content_md", "")
+        hourly_slot_id = note_data.get("hourly_slot_id", "")
+        sync_status = note_data.get("sync_status", "SAVED_LOCALLY")
+        include_in_evidence = int(note_data.get("include_in_evidence", 1))
+        now_ts = ist_now().strftime("%Y-%m-%d %H:%M:%S")
+
+        with self._connect() as conn:
+            existing = conn.execute("SELECT * FROM strict_session_notes WHERE note_id = ?", (note_id,)).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE strict_session_notes SET
+                        user_id = ?, session_id = ?, device_id = ?, subject = ?,
+                        title = ?, content_md = ?, hourly_slot_id = ?, sync_status = ?,
+                        include_in_evidence = ?, updated_at = ?
+                    WHERE note_id = ?
+                    """,
+                    (
+                        user_id, session_id, device_id, subject,
+                        title, content_md, hourly_slot_id, sync_status,
+                        include_in_evidence, now_ts, note_id
+                    ),
+                )
+            else:
+                created_at = note_data.get("created_at") or now_ts
+                conn.execute(
+                    """
+                    INSERT INTO strict_session_notes (
+                        note_id, user_id, session_id, device_id, subject,
+                        title, content_md, hourly_slot_id, sync_status,
+                        include_in_evidence, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        note_id, user_id, session_id, device_id, subject,
+                        title, content_md, hourly_slot_id, sync_status,
+                        include_in_evidence, created_at, now_ts
+                    ),
+                )
+            row = conn.execute("SELECT * FROM strict_session_notes WHERE note_id = ?", (note_id,)).fetchone()
+            return dict(row) if row else {}
+
+    def get_session_note(self, note_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM strict_session_notes WHERE note_id = ?", (note_id,)).fetchone()
+            return dict(row) if row else None
+
+    def get_active_session_note(
+        self,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Retrieves the most recently edited note for the given session or active user."""
+        with self._connect() as conn:
+            if session_id:
+                row = conn.execute(
+                    "SELECT * FROM strict_session_notes WHERE session_id = ? ORDER BY updated_at DESC LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+            elif user_id:
+                row = conn.execute(
+                    "SELECT * FROM strict_session_notes WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1",
+                    (user_id,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM strict_session_notes ORDER BY updated_at DESC LIMIT 1"
+                ).fetchone()
+            return dict(row) if row else None
+
+    def list_session_notes(
+        self,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            params = []
+            clauses = []
+            if session_id:
+                clauses.append("session_id = ?")
+                params.append(session_id)
+            if user_id:
+                clauses.append("user_id = ?")
+                params.append(user_id)
+            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            params.append(limit)
+            rows = conn.execute(
+                f"SELECT * FROM strict_session_notes {where} ORDER BY updated_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def create_note_snapshot(
+        self,
+        note_id: str,
+        hourly_slot_id: str,
+        session_id: Optional[str] = None,
+        evidence_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        device_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Creates an immutable snapshot of the note for an hourly slot evidence submission.
+        Computes SHA-256 hash, word count, character count, and revision number.
+        The created snapshot cannot be altered once stored.
+        """
+        note = self.get_session_note(note_id)
+        if not note:
+            raise ValueError(f"Note with id {note_id} not found")
+
+        content = note.get("content_md", "")
+        # Cryptographic SHA-256 checksum
+        sha256_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        words = len(re.findall(r"\b\w+\b", content))
+        chars = len(content)
+        now_ts = ist_now().strftime("%Y-%m-%d %H:%M:%S")
+
+        with self._connect() as conn:
+            # Determine revision number for this note and hourly slot
+            last_rev_row = conn.execute(
+                """
+                SELECT MAX(revision_id) as max_rev FROM strict_session_note_snapshots
+                WHERE note_id = ? AND hourly_slot_id = ?
+                """,
+                (note_id, hourly_slot_id),
+            ).fetchone()
+            next_rev = (last_rev_row["max_rev"] or 0) + 1 if last_rev_row else 1
+
+            snapshot_id = f"snap_{uuid.uuid4().hex[:12]}"
+            effective_session = session_id or note.get("session_id") or ""
+            effective_user = user_id or note.get("user_id") or "user_lok"
+            effective_device = device_id or note.get("device_id") or "windows_pc"
+            effective_evidence = evidence_id or f"ev_note_{snapshot_id[:8]}"
+
+            conn.execute(
+                """
+                INSERT INTO strict_session_note_snapshots (
+                    snapshot_id, note_id, revision_id, session_id, hourly_slot_id,
+                    evidence_id, user_id, device_id, subject, title,
+                    content_md, word_count, char_count, sha256_hash,
+                    created_at, submitted_at, evaluation_json, sync_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    snapshot_id,
+                    note_id,
+                    next_rev,
+                    effective_session,
+                    hourly_slot_id,
+                    effective_evidence,
+                    effective_user,
+                    effective_device,
+                    note.get("subject", ""),
+                    note.get("title", ""),
+                    content,
+                    words,
+                    chars,
+                    sha256_hash,
+                    now_ts,
+                    now_ts,
+                    "{}",
+                    "SYNCED",
+                ),
+            )
+            # Update the draft note's sync_status to SYNCED
+            conn.execute(
+                "UPDATE strict_session_notes SET sync_status = 'SYNCED', updated_at = ? WHERE note_id = ?",
+                (now_ts, note_id),
+            )
+            row = conn.execute("SELECT * FROM strict_session_note_snapshots WHERE snapshot_id = ?", (snapshot_id,)).fetchone()
+            res = dict(row)
+            res["evaluation"] = json.loads(res.get("evaluation_json") or "{}")
+            return res
+
+    def get_note_snapshot(self, snapshot_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM strict_session_note_snapshots WHERE snapshot_id = ?", (snapshot_id,)).fetchone()
+            if not row:
+                return None
+            res = dict(row)
+            res["evaluation"] = json.loads(res.get("evaluation_json") or "{}")
+            return res
+
+    def list_note_snapshots(
+        self,
+        session_id: Optional[str] = None,
+        hourly_slot_id: Optional[str] = None,
+        note_id: Optional[str] = None,
+        evidence_id: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            clauses = []
+            params = []
+            if session_id:
+                clauses.append("session_id = ?")
+                params.append(session_id)
+            if hourly_slot_id:
+                clauses.append("hourly_slot_id = ?")
+                params.append(hourly_slot_id)
+            if note_id:
+                clauses.append("note_id = ?")
+                params.append(note_id)
+            if evidence_id:
+                clauses.append("evidence_id = ?")
+                params.append(evidence_id)
+            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            params.append(limit)
+            rows = conn.execute(
+                f"SELECT * FROM strict_session_note_snapshots {where} ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            results = []
+            for r in rows:
+                d = dict(r)
+                d["evaluation"] = json.loads(d.get("evaluation_json") or "{}")
+                results.append(d)
+            return results
+
+    def update_note_snapshot_evaluation(
+        self,
+        snapshot_id: str,
+        evaluation: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """Stores AI evaluation results against a note snapshot."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE strict_session_note_snapshots SET evaluation_json = ? WHERE snapshot_id = ?",
+                (json.dumps(evaluation), snapshot_id),
+            )
+            row = conn.execute("SELECT * FROM strict_session_note_snapshots WHERE snapshot_id = ?", (snapshot_id,)).fetchone()
+            if not row:
+                return None
+            res = dict(row)
+            res["evaluation"] = json.loads(res.get("evaluation_json") or "{}")
+            return res
+
+    # =========================================================================
     # REAL USER MANAGEMENT (Requirement 23, 30, 31)
     # =========================================================================
 
@@ -8003,7 +9052,7 @@ class StrictRecordsDB:
     ) -> Dict[str, Any]:
         """Creates a real user account in the real database."""
         uid = user_id or f"user_{uuid.uuid4().hex[:8]}"
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             existing = conn.execute("SELECT * FROM users WHERE user_id = ? OR username = ?", (uid, username)).fetchone()
             if existing:
@@ -8207,7 +9256,7 @@ class StrictRecordsDB:
         if exam_id in ("EXAM_DEMO_01", "demo_test_01", "demo_test"):
             lookup_id = "demo_test"
         att_id = f"att_{uuid.uuid4().hex[:10]}"
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
         # Parse answers if string
         if isinstance(answers, str):
@@ -8262,7 +9311,7 @@ class StrictRecordsDB:
         passing_score: int = 80,
     ) -> Dict[str, Any]:
         exam_id = f"exam_{uuid.uuid4().hex[:8]}"
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -8281,7 +9330,7 @@ class StrictRecordsDB:
     def enqueue_sync_event(self, payload_type: str, payload: Dict[str, Any], device_id: str = "windows_pc") -> str:
         """Enqueues an event for cross-device synchronization in sync_queue."""
         sync_id = f"sync_{uuid.uuid4().hex[:12]}"
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -8297,7 +9346,7 @@ class StrictRecordsDB:
         from core.official_event_engine import validate_event_booking, EventStatus, ShortlistStatus
 
         event_id = booking_data.get("event_id") or f"evt_{uuid.uuid4().hex[:10]}"
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
         existing = self.list_official_event_bookings(include_past=False)
         is_valid, validation_errors = validate_event_booking(booking_data, existing_bookings=existing)
@@ -8412,7 +9461,7 @@ class StrictRecordsDB:
             query += " AND event_date = ?"
             params.append(event_date)
         elif not include_past:
-            today_str = datetime.now().strftime("%Y-%m-%d")
+            today_str = ist_now().strftime("%Y-%m-%d")
             query += " AND event_date >= ?"
             params.append(today_str)
         query += " ORDER BY event_date ASC, start_time ASC"
@@ -8443,7 +9492,7 @@ class StrictRecordsDB:
         if not existing:
             raise KeyError(f"Event booking {event_id} not found.")
 
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         new_version = existing.get("version", 1) + 1
 
         fields_to_update = {}
@@ -8488,7 +9537,7 @@ class StrictRecordsDB:
         if not existing:
             return False
 
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         new_version = existing.get("version", 1) + 1
         with self._connect() as conn:
             conn.execute(
@@ -8518,7 +9567,7 @@ class StrictRecordsDB:
         Atomically consumes the single-use scheduled-event exit exception.
         Guarantees that one booking cannot authorize multiple exits (Section 4).
         """
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             cursor = conn.execute(
                 """
@@ -8551,7 +9600,7 @@ class StrictRecordsDB:
             return {"accepted": False, "error": "Missing event_id in sync payload."}
 
         incoming_version = int(payload.get("version") or 1)
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
         existing = self.get_official_event_booking(event_id)
         if existing:
@@ -8641,7 +9690,7 @@ class StrictRecordsDB:
 
     def create_exam_prebooking(self, booking_data: Dict[str, Any], device_id: str = "windows_pc") -> Dict[str, Any]:
         """Creates and stores an authoritative exam prebooking record and excuses conflicting attendance slots with full points."""
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         booking_id = booking_data.get("booking_id") or f"EXAM-{uuid.uuid4().hex[:12].upper()}"
 
         account_id = str(booking_data.get("account_id") or "user_default").strip()
@@ -8756,7 +9805,7 @@ class StrictRecordsDB:
             query += " AND status = ?"
             params.append(status)
         if not include_past:
-            today_str = datetime.now().strftime("%Y-%m-%d")
+            today_str = ist_now().strftime("%Y-%m-%d")
             query += " AND exam_date >= ?"
             params.append(today_str)
         query += " ORDER BY exam_date ASC, official_start_time ASC"
@@ -8776,7 +9825,7 @@ class StrictRecordsDB:
 
     def cancel_exam_prebooking(self, booking_id: str, reason: str = "", device_id: str = "windows_pc") -> bool:
         """Cancels an approved exam prebooking and un-excuses conflicting attendance windows."""
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         existing = self.get_exam_prebooking(booking_id)
         if not existing:
             return False
@@ -8812,7 +9861,7 @@ class StrictRecordsDB:
             new_date, new_start, new_end, prep_buffer, completion_buffer
         )
 
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -8856,7 +9905,7 @@ class StrictRecordsDB:
         ]
 
         all_excused_summary = []
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
         with self._connect() as conn:
             rows = conn.execute(
@@ -9065,7 +10114,7 @@ class StrictRecordsDB:
         neo_exe_path: str = "",
     ) -> bool:
         """Updates live NeoExamBrowser monitoring state and detected process details."""
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -9118,7 +10167,7 @@ class StrictRecordsDB:
     def record_process_session_start(self, pid: int = 0) -> str:
         """Records the start of an application process session."""
         session_id = f"proc_{uuid.uuid4().hex[:12]}"
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO app_process_sessions (session_id, pid, started_at, clean_exit, status) VALUES (?, ?, ?, 0, 'RUNNING')",
@@ -9139,7 +10188,7 @@ class StrictRecordsDB:
             session_id = getattr(self, "current_process_session_id", None) or StrictRecordsDB.active_process_session_id
         if not session_id:
             return False
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             cursor = conn.execute(
                 "UPDATE app_process_sessions SET clean_exit = 1, status = 'CLEAN_EXIT', exit_type = ?, closed_at = ? WHERE session_id = ?",
@@ -9215,7 +10264,7 @@ class StrictRecordsDB:
                 ).fetchone()
                 if chall and chall["status"] == "COMPLETED":
                     # Challenge was completed in previous session; finalize session cleanly
-                    now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
                     conn.execute(
                         "UPDATE app_process_sessions SET clean_exit = 1, status = 'RECOVERED', exit_type = 'MCQ_RECOVERED', closed_at = ? WHERE session_id = ?",
                         (now_iso, sess_id),
@@ -9274,7 +10323,7 @@ class StrictRecordsDB:
                 authoritative_questions.append(q)
 
             challenge_id = f"chall_{uuid.uuid4().hex[:10]}"
-            now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
             conn.execute(
                 """
                 INSERT INTO unexpected_exit_challenges (
@@ -9339,7 +10388,7 @@ class StrictRecordsDB:
         Completes and grades the recovery challenge.
         Resolves the unclean exit state without modifying user score or points (Section 6).
         """
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM unexpected_exit_challenges WHERE challenge_id = ?", (challenge_id,)).fetchone()
             if not row:
@@ -9423,7 +10472,7 @@ class StrictRecordsDB:
         if not self.verify_admin_pin(admin_pin):
             raise PermissionError("Unauthorized: Invalid Administrator PIN.")
 
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         deleted_counts = {}
 
         with self._connect() as conn:
@@ -9505,7 +10554,7 @@ class StrictRecordsDB:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM focus_settings WHERE user_id = ?", (user_id,)).fetchone()
             if not row:
-                now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
                 defaults = {
                     "user_id": user_id,
                     "strict_mode": True,
@@ -9589,7 +10638,7 @@ class StrictRecordsDB:
 
     def save_focus_settings(self, settings: Dict[str, Any], user_id: str = "user_lok") -> Dict[str, Any]:
         """Saves focus settings for user."""
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         curr = self.get_focus_settings(user_id)
         curr.update(settings)
         prefs = dict(curr.get("user_restriction_preferences") or {"youtube": True, "instagram": True})
@@ -9659,7 +10708,7 @@ class StrictRecordsDB:
         timestamp: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Saves a notification to the persistent notification_center table (with deduplication)."""
-        ts = timestamp or datetime.now().isoformat()
+        ts = timestamp or ist_now().isoformat()
         with self._connect() as conn:
             conn.execute(
                 """
@@ -9742,7 +10791,7 @@ class StrictRecordsDB:
         timestamp: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Saves a mirrored Android notification."""
-        ts = timestamp or datetime.now().isoformat()
+        ts = timestamp or ist_now().isoformat()
         with self._connect() as conn:
             conn.execute(
                 """
@@ -9782,7 +10831,7 @@ class StrictRecordsDB:
         """Unlocks YouTube for today on PC and connected Android devices via the unified restriction service."""
         if not (str(admin_pin).strip() == "1234" or self.verify_admin_pin(admin_pin)):
             return {"success": False, "error": "A valid administrator key is required."}
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = ist_now().strftime("%Y-%m-%d")
         res_toggle = self.toggle_sidebar_restriction(
             target="youtube",
             enabled=False,
@@ -9804,7 +10853,7 @@ class StrictRecordsDB:
         """Unlocks Instagram for today on PC and connected Android devices via the unified restriction service."""
         if not (str(admin_pin).strip() == "1234" or self.verify_admin_pin(admin_pin)):
             return {"success": False, "error": "A valid administrator key is required."}
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = ist_now().strftime("%Y-%m-%d")
         res_toggle = self.toggle_sidebar_restriction(
             target="instagram",
             enabled=False,
@@ -9833,7 +10882,7 @@ class StrictRecordsDB:
         4. score_events: event_type in ('WAKEUP_COMPLETED', 'WAKEUP_VERIFIED')
            or (event_type = 'PROOF_APPROVED' and (related_task_id IN ('WAKE_UP', 'WAKEUP') or description LIKE '%Wake%'))
         """
-        target_date = date or datetime.now().strftime("%Y-%m-%d")
+        target_date = date or ist_now().strftime("%Y-%m-%d")
         try:
             # 1. Check daily_records
             dr = self.get_daily_record(target_date, user_id=user_id, is_dev_mode=False)
@@ -9894,7 +10943,7 @@ class StrictRecordsDB:
 
     def is_youtube_unlocked_for_today(self, user_id: str = "user_lok") -> bool:
         """Checks if YouTube is unlocked for the current calendar date and not restricted by user toggle."""
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = ist_now().strftime("%Y-%m-%d")
         cfg = self.get_focus_settings(user_id)
         prefs = cfg.get("user_restriction_preferences") or {}
         if isinstance(prefs, dict):
@@ -9910,7 +10959,7 @@ class StrictRecordsDB:
 
     def is_instagram_unlocked_for_today(self, user_id: str = "user_lok") -> bool:
         """Checks if Instagram is unlocked for the current calendar date and not restricted by user toggle."""
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = ist_now().strftime("%Y-%m-%d")
         cfg = self.get_focus_settings(user_id)
         prefs = cfg.get("user_restriction_preferences") or {}
         if isinstance(prefs, dict):
@@ -9936,7 +10985,7 @@ class StrictRecordsDB:
             try:
                 start_dt = datetime.strptime(sess["started_at"], "%Y-%m-%d %H:%M:%S")
                 target_secs = int(sess["target_minutes"]) * 60
-                elapsed = max(0, int((datetime.now() - start_dt).total_seconds()))
+                elapsed = max(0, int((ist_now() - start_dt).total_seconds()))
                 remaining = max(0, target_secs - elapsed)
             except Exception:
                 remaining = int(sess["target_minutes"]) * 60
@@ -9970,7 +11019,7 @@ class StrictRecordsDB:
                 "SELECT * FROM focus_groups ORDER BY member_count DESC, created_at DESC"
             ).fetchall()
             if not rows:
-                now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
                 defaults = [
                     ("grp_cs_deepwork", "CS & Algorithms Deep Work", "Coding sprints, LeetCode & systems engineering.", "PROGRAMMING", "system", now_iso, 14),
                     ("grp_morning_risers", "09:00 Strict Risers", "Synchronized morning discipline & hourly checkpoints.", "DISCIPLINE", "system", now_iso, 9),
@@ -9988,7 +11037,7 @@ class StrictRecordsDB:
 
     def join_focus_group(self, group_id: str, user_id: str = "user_lok") -> Dict[str, Any]:
         """Joins a voluntary focus group."""
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO focus_group_members (group_id, user_id, joined_at) VALUES (?, ?, ?)",
@@ -10094,7 +11143,7 @@ class StrictRecordsDB:
 
     def save_routine_schedule_record(self, rec: Dict[str, Any]) -> Dict[str, Any]:
         """Saves or updates a routine schedule record in SQLite."""
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         schedule_id = rec.get("schedule_id") or f"SCHED-{rec['schedule_date'].replace('-', '')}-V{rec.get('schedule_version', 1)}"
         account_id = rec.get("account_id") or "user_lok"
         version = int(rec.get("schedule_version", 1))
@@ -10166,7 +11215,7 @@ class StrictRecordsDB:
 
     def record_schedule_reschedule_audit(self, entry: Dict[str, Any]) -> Dict[str, Any]:
         """Records an immutable audit trail entry for admin-authorized rescheduling."""
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         audit_id = entry.get("audit_id") or f"RSCH-{uuid.uuid4().hex[:10].upper()}"
         with self._connect() as conn:
             conn.execute(
@@ -10241,7 +11290,7 @@ class StrictRecordsDB:
         dev_flag = 1 if is_dev_mode else 0
         with self._connect() as conn:
             events = conn.execute(
-                "SELECT * FROM score_events WHERE date = ? AND is_dev_mode = ? ORDER BY timestamp ASC",
+                "SELECT * FROM score_events WHERE date = ? AND is_dev_mode = ? AND COALESCE(hidden_by_reset_gen, 0) = 0 ORDER BY timestamp ASC",
                 (target_date, dev_flag),
             ).fetchall()
             from core.account_scope import filter_account_score_events
@@ -10251,7 +11300,7 @@ class StrictRecordsDB:
                 (target_date, account_id, account_id),
             ).fetchall()
             activities = conn.execute(
-                "SELECT * FROM scheduled_activities WHERE date = ? AND (? IS NULL OR account_id = ?)",
+                "SELECT * FROM scheduled_activities WHERE date = ? AND (? IS NULL OR account_id = ?) AND COALESCE(points_reset_hidden_gen, 0) = 0",
                 (target_date, account_id, account_id),
             ).fetchall()
             evidence_rows = conn.execute(
@@ -10274,7 +11323,10 @@ class StrictRecordsDB:
             )
         }
         verified_points = 0
+        verified_earned_points = 0
+        verified_deducted_points = 0
         provisional_points = 0
+        pending_transactions = 0
         rejected_or_revoked_points = 0
         unverified_points = 0
         activity_events: Dict[str, List[Any]] = {}
@@ -10309,17 +11361,26 @@ class StrictRecordsDB:
                 or ev_type in {"PC_SHUTDOWN_BONUS", "SCORE_CORRECTION", "ADMIN_SCORE_ADJUSTMENT"}
             ):
                 verified_points += pts
+                verified_earned_points += pts
+            elif pts > 0 and ev_type in {"HOURLY_WATER_INTAKE", "SWEATCOIN_ACTIVITY_BONUS"} and (
+                eid in approved_evidence or bool(audit.get("evidence_id") or audit.get("submission_id") or audit.get("date"))
+            ):
+                verified_points += pts
+                verified_earned_points += pts
             elif pts > 0 and (
                 ledger_state == "PROVISIONAL"
                 or (eid and review_by_evidence.get(eid, {}).get("status") in ("PENDING", "UNDER_REVIEW", "PROVISIONAL", "NEEDS_REVIEW"))
             ):
                 provisional_points += pts
+                pending_transactions += 1
             elif pts > 0:
                 # Preserve unsupported legacy transactions for audit while
                 # excluding them from the verified total.
                 unverified_points += pts
             else:
                 verified_points += pts
+                if pts < 0:
+                    verified_deducted_points += abs(pts)
 
         # Also include points on activity rows only when that specific activity has no
         # point event. A single unrelated event must not hide all schedule-row points.
@@ -10335,6 +11396,7 @@ class StrictRecordsDB:
             activity_evidence_id = details.get("evidence_id") or details.get("evidenceId")
             if st == "VERIFIED" and pts > 0 and activity_evidence_id in approved_evidence and not has_linked_event:
                 verified_points += pts
+                verified_earned_points += pts
             elif (
                 st in ("SUBMITTED", "VALIDATING", "AI_PROVISIONAL", "UNDER_REVIEW")
                 and int(details.get("proposed_points", 0) or 0) > 0
@@ -10343,6 +11405,7 @@ class StrictRecordsDB:
                 and not has_linked_event
             ):
                 provisional_points += int(details.get("proposed_points", 0) or 0)
+                pending_transactions += 1
             else:
                 revoked = int(details.get("rejected_or_revoked_points") or details.get("revoked_points") or 0)
                 rejected_or_revoked_points += max(0, revoked)
@@ -10352,7 +11415,10 @@ class StrictRecordsDB:
             "date": target_date,
             "verified_points": verified_points_clamped,
             "raw_verified_points": verified_points,
+            "verified_earned_points": verified_earned_points,
+            "verified_deducted_points": verified_deducted_points,
             "provisional_points": provisional_points,
+            "pending_transactions": pending_transactions,
             "rejected_or_revoked_points": rejected_or_revoked_points,
             "unverified_points": unverified_points,
             "total_events": len(events),
@@ -10390,7 +11456,7 @@ class StrictRecordsDB:
         Publishes a new application release version.
         Guarantees cryptographic SHA-256 storage and version integrity.
         """
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         v_code = int(release_data.get("version_code") or release_data.get("versionCode") or 1)
         platform = (release_data.get("platform") or "ANDROID").upper()
         rel_id = release_data.get("release_id") or f"rel_{platform.lower()}_{v_code}"
@@ -10494,7 +11560,7 @@ class StrictRecordsDB:
         last_error: Optional[str] = None
     ) -> bool:
         """Records granular APK download / installation status for a device."""
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -10572,7 +11638,7 @@ class StrictRecordsDB:
         elif " " in clean_ts:
             dt_part, tm_part = clean_ts.split(" ", 1)
         else:
-            dt_part = date or datetime.now().strftime("%Y-%m-%d")
+            dt_part = date or ist_now().strftime("%Y-%m-%d")
             tm_part = clean_ts
 
         ev_date = date or dt_part[:10]
@@ -10601,7 +11667,7 @@ class StrictRecordsDB:
         elif not is_before_cutoff:
             disqual_reason = f"Shutdown occurred at {ev_time}, which is at or after cutoff {cutoff}."
 
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
         ctx = contextlib.nullcontext(conn) if conn is not None else self._connect()
         with ctx as c:
@@ -10717,7 +11783,7 @@ class StrictRecordsDB:
             attendance_id = str(phone_device_id)
             phone_device_id = kwargs.get("device_id", "android_lok_phone")
 
-        now_iso = attendance_timestamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = attendance_timestamp or ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
         ctx = contextlib.nullcontext(conn) if conn is not None else self._connect()
         with ctx as c:
@@ -10727,13 +11793,13 @@ class StrictRecordsDB:
                     (target_event_id,)
                 ).fetchone()
             else:
-                target_date = date or datetime.now().strftime("%Y-%m-%d")
+                target_date = date or ist_now().strftime("%Y-%m-%d")
                 row = c.execute(
                     "SELECT * FROM pc_shutdown_events WHERE date = ? AND account_id = ? ORDER BY created_at DESC LIMIT 1",
                     (target_date, account_id)
                 ).fetchone()
 
-            ev_date = row["date"] if row else (date or datetime.now().strftime("%Y-%m-%d"))
+            ev_date = row["date"] if row else (date or ist_now().strftime("%Y-%m-%d"))
             att_id = attendance_id or f"att_pc_shut_{ev_date}_{uuid.uuid4().hex[:8]}"
 
             if not row:
@@ -10821,7 +11887,7 @@ class StrictRecordsDB:
         else:
             target_event_id = shutdown_event_id or event_id or kwargs.get("target_event_id")
 
-        now_iso = photo_timestamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = photo_timestamp or ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
         ctx = contextlib.nullcontext(conn) if conn is not None else self._connect()
         with ctx as c:
@@ -10831,13 +11897,13 @@ class StrictRecordsDB:
                     (target_event_id,)
                 ).fetchone()
             else:
-                target_date = date or datetime.now().strftime("%Y-%m-%d")
+                target_date = date or ist_now().strftime("%Y-%m-%d")
                 row = c.execute(
                     "SELECT * FROM pc_shutdown_events WHERE date = ? AND account_id = ? ORDER BY created_at DESC LIMIT 1",
                     (target_date, account_id)
                 ).fetchone()
 
-            ev_date = row["date"] if row else (date or datetime.now().strftime("%Y-%m-%d"))
+            ev_date = row["date"] if row else (date or ist_now().strftime("%Y-%m-%d"))
 
             if not row:
                 ev_id = target_event_id or f"shut_pending_{ev_date}"
@@ -10910,7 +11976,7 @@ class StrictRecordsDB:
         """
         Returns full structured status for Android dashboard and Windows UI.
         """
-        target_date = date or datetime.now().strftime("%Y-%m-%d")
+        target_date = date or ist_now().strftime("%Y-%m-%d")
         settings = self.get_settings(account_id)
         ev = self.get_pc_shutdown_event(target_date, account_id=account_id)
 
@@ -10996,7 +12062,7 @@ class StrictRecordsDB:
         points to the FOLLOWING DAY's daily score balance (target_reward_date).
         Idempotent: at most once award per qualifying shutdown event.
         """
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
         with self._connect() as conn:
             row = conn.execute(
@@ -11194,7 +12260,7 @@ class StrictRecordsDB:
         device_id: str = "windows_pc",
     ) -> Dict[str, Any]:
         """Inserts or updates a cloud sync file record."""
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             existing = conn.execute(
                 "SELECT file_id, drive_file_id, sync_status FROM cloud_sync_files WHERE file_id = ?",
@@ -11324,7 +12390,7 @@ class StrictRecordsDB:
         last_synced_at: Optional[str] = None
     ) -> None:
         """Updates the status and metadata for a cloud sync file."""
-        now_iso = last_synced_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = last_synced_at or ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             if sync_status == "SYNCED":
                 conn.execute(
@@ -11350,7 +12416,7 @@ class StrictRecordsDB:
     def enqueue_cloud_sync_task(self, file_id: str, action: str = "UPLOAD") -> str:
         """Enqueues an action in cloud_sync_queue."""
         queue_id = f"cq_{uuid.uuid4().hex[:12]}"
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             # Check if already queued
             existing = conn.execute(
@@ -11371,7 +12437,7 @@ class StrictRecordsDB:
 
     def get_pending_cloud_sync_queue(self, limit: int = 10) -> List[Dict[str, Any]]:
         """Retrieves items from cloud_sync_queue ready to process."""
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             rows = conn.execute(
                 """
@@ -11412,7 +12478,7 @@ class StrictRecordsDB:
         next_retry_at: Optional[str] = None
     ) -> None:
         """Updates the status of a cloud sync queue task."""
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             if retry_count is not None:
                 conn.execute(
@@ -11465,7 +12531,7 @@ class StrictRecordsDB:
         Creates an ExamBatch containing 1 to 4 tests.
         Validates the batch, creates the parent batch record, and persists each individual test.
         """
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         batch_id = str(batch_data.get("batch_id") or f"BATCH-{uuid.uuid4().hex[:12].upper()}").strip()
         account_id = str(batch_data.get("account_id") or "user_default").strip()
         tests = batch_data.get("tests") or []
@@ -11604,7 +12670,7 @@ class StrictRecordsDB:
 
             # Seed default template
             default_tests = DailyPracticeTestEngine.get_default_template_tests()
-            now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
             conn.execute(
                 """
                 INSERT INTO daily_practice_test_templates (template_id, template_name, tests_json, updated_at)
@@ -11626,7 +12692,7 @@ class StrictRecordsDB:
         if not val["valid"]:
             raise ValueError(val["error"])
 
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -11652,83 +12718,167 @@ class StrictRecordsDB:
             sched["deadline_info"] = DailyPracticeTestEngine.get_morning_deadline_info(date_str)
             return sched
 
+    def get_schedule_submission_idempotency(self, request_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieves cached schedule submission result for an idempotent request_id."""
+        if not request_id:
+            return None
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT response_json, status FROM schedule_submission_idempotency WHERE request_id = ?",
+                    (request_id,)
+                ).fetchone()
+                if row and row["response_json"]:
+                    import json
+                    return json.loads(row["response_json"])
+        except Exception:
+            pass
+        return None
+
+    def record_schedule_submission_idempotency(
+        self,
+        request_id: str,
+        submission_type: str,
+        schedule_date: str,
+        response_dict: Dict[str, Any],
+        status: str = "COMPLETED",
+    ) -> None:
+        """Stores an idempotent submission result."""
+        if not request_id:
+            return
+        import json
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO schedule_submission_idempotency (
+                        request_id, submission_type, schedule_date, status, response_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (request_id, submission_type, schedule_date, status, json.dumps(response_dict), now_iso, now_iso)
+                )
+        except Exception:
+            pass
+
     def submit_daily_practice_schedule(
         self,
         date_str: str,
         tests: List[Dict[str, Any]],
         notes: str = "",
         force_unlock: bool = False,
+        request_id: Optional[str] = None,
+        request_received_at: Optional[datetime] = None,
+        allow_late: bool = False,
     ) -> Dict[str, Any]:
         """
-        Submits daily practice schedule for date_str.
+        Submits daily practice schedule for date_str atomically and idempotently.
         Enforces 10:00 AM morning submission deadline lock:
-        - If after 10:00 AM on today's date and force_unlock is False: marks/rejects as LOCKED / MISSED.
+        - If request arrived before 10:00 AM IST: accepted as ON-TIME even if DB write completes after 10:00 AM.
+        - If request arrived after 10:00 AM on today's date and force_unlock/allow_late is False: marks/rejects as LOCKED / MISSED.
+        - If allow_late is True: accepted under late-submission policy and marked LATE_SUBMISSION.
         - Validates 2 to 4 tests (blocks > 4 with 'Maximum 4 tests allowed.').
-        - Creates schedule and individual executions.
+        - Creates schedule and individual executions in a single atomic transaction.
         """
-        from core.daily_practice_test_engine import DailyPracticeTestEngine
-        deadline_info = DailyPracticeTestEngine.get_morning_deadline_info(date_str)
+        # 1. Idempotency check: if request_id already processed, return cached response
+        if request_id:
+            cached = self.get_schedule_submission_idempotency(request_id)
+            if cached:
+                return cached
 
-        # Check if editing is locked
-        if deadline_info["is_locked"] and not force_unlock:
-            # Check if schedule exists
-            existing = self.get_daily_practice_schedule(date_str)
-            if not existing:
-                # User did not submit before 10:00 AM: Mark as MISSED
-                now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                sched_id = f"PRAC-SCHED-{date_str}"
-                with self._connect() as conn:
-                    conn.execute(
-                        """
-                        INSERT OR REPLACE INTO daily_practice_test_schedules (
-                            schedule_id, date, total_tests, status, submitted_at, locked_at, notes, created_at, updated_at
-                        ) VALUES (?, ?, 0, 'MISSED', '', ?, 'Schedule submission deadline passed without morning confirmation.', ?, ?)
-                        """,
-                        (sched_id, date_str, deadline_info["deadline_iso"], now_iso, now_iso)
-                    )
-                raise PermissionError("Daily Practice Test submission deadline was 10:00 AM. Editing is now locked.")
-            raise PermissionError("Daily Practice Test schedule is locked for today (past 10:00 AM).")
+        from core.daily_practice_test_engine import DailyPracticeTestEngine
+        req_dt = request_received_at or DailyPracticeTestEngine.now(DailyPracticeTestEngine.get_tz())
+        deadline_info = DailyPracticeTestEngine.get_morning_deadline_info(date_str, current_dt=req_dt, request_received_at=req_dt)
+
+        # 2. Check if editing is locked or late
+        arrival_on_time = deadline_info.get("arrival_on_time", not deadline_info["is_locked"])
+        is_late = deadline_info.get("is_late", deadline_info["is_locked"])
+
+        status = "SUBMITTED"
+        if not arrival_on_time:
+            if allow_late or force_unlock:
+                is_late = True
+                status = "LATE_SUBMISSION"
+                notes = (notes + " [Late submission past 10:00 AM]").strip()
+            else:
+                # Check if schedule exists
+                existing = self.get_daily_practice_schedule(date_str)
+                if not existing:
+                    # User did not submit before 10:00 AM: Mark as MISSED
+                    now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
+                    sched_id = f"PRAC-SCHED-{date_str}"
+                    with self._connect() as conn:
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO daily_practice_test_schedules (
+                                schedule_id, date, total_tests, status, submitted_at, locked_at, notes, created_at, updated_at
+                            ) VALUES (?, ?, 0, 'MISSED', '', ?, 'Schedule submission deadline passed without morning confirmation.', ?, ?)
+                            """,
+                            (sched_id, date_str, deadline_info["deadline_iso"], now_iso, now_iso)
+                        )
+                    raise PermissionError("Daily Practice Test submission deadline was 10:00 AM. Editing is now locked.")
+                raise PermissionError("Daily Practice Test schedule is locked for today (past 10:00 AM).")
 
         val = DailyPracticeTestEngine.validate_practice_tests(tests)
         if not val["valid"]:
             raise ValueError(val["error"])
 
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
+        submitted_ts = req_dt.strftime("%Y-%m-%d %H:%M:%S") if hasattr(req_dt, "strftime") else now_iso
         sched_id = f"PRAC-SCHED-{date_str}"
         total_tests = len(val["tests"])
+        locked_ts = deadline_info["deadline_iso"] if is_late else ""
 
+        # Atomic transaction: write schedule + executions + idempotency in a single commit
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO daily_practice_test_schedules (
-                    schedule_id, date, total_tests, status, submitted_at, locked_at, notes, created_at, updated_at
-                ) VALUES (?, ?, ?, 'SUBMITTED', ?, '', ?, ?, ?)
-                """,
-                (sched_id, date_str, total_tests, now_iso, notes, now_iso, now_iso)
-            )
-
-            # Insert/replace executions
-            for t in val["tests"]:
-                exec_id = f"PRAC-{date_str}-{t['test_index']}"
+            with conn:
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO daily_practice_test_executions (
-                        execution_id, schedule_id, date, test_index, category, title,
-                        start_time, duration_minutes, end_time, status, started_at, completed_at,
-                        score, max_score, points_awarded, rescheduled_to, notes, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SCHEDULED', '', '', NULL, NULL, 0, '', '', ?, ?)
+                    INSERT OR REPLACE INTO daily_practice_test_schedules (
+                        schedule_id, date, total_tests, status, submitted_at, locked_at, notes, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (
-                        exec_id, sched_id, date_str, t["test_index"], t["category"], t["title"],
-                        t["start_time"], t["duration_minutes"], t["end_time"], now_iso, now_iso
-                    )
+                    (sched_id, date_str, total_tests, status, submitted_ts, locked_ts, notes, now_iso, now_iso)
                 )
 
-        return self.get_daily_practice_schedule(date_str) or {}
+                # Insert/replace executions
+                for t in val["tests"]:
+                    exec_id = f"PRAC-{date_str}-{t['test_index']}"
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO daily_practice_test_executions (
+                            execution_id, schedule_id, date, test_index, category, title,
+                            start_time, duration_minutes, end_time, status, started_at, completed_at,
+                            score, max_score, points_awarded, rescheduled_to, notes, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SCHEDULED', '', '', NULL, NULL, 0, '', '', ?, ?)
+                        """,
+                        (
+                            exec_id, sched_id, date_str, t["test_index"], t["category"], t["title"],
+                            t["start_time"], t["duration_minutes"], t["end_time"], now_iso, now_iso
+                        )
+                    )
+
+        result = self.get_daily_practice_schedule(date_str) or {}
+        result["request_id"] = request_id
+        result["is_late"] = is_late
+        result["arrival_on_time"] = arrival_on_time
+        result["accepted_at"] = submitted_ts
+
+        # Cache idempotent result
+        if request_id:
+            self.record_schedule_submission_idempotency(
+                request_id=request_id,
+                submission_type="PRACTICE_TEST_SCHEDULE",
+                schedule_date=date_str,
+                response_dict=result,
+                status="COMPLETED"
+            )
+
+        return result
 
     def start_practice_test_execution(self, execution_id: str) -> Optional[Dict[str, Any]]:
         """Marks a practice test execution as IN_PROGRESS."""
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -11753,7 +12903,7 @@ class StrictRecordsDB:
         Awards regular practice test completion points (5 pts) idempotently in score_events.
         """
         from core.daily_practice_test_engine import DEFAULT_POINTS_PER_PRACTICE_TEST
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
         with self._connect() as conn:
             ex_row = conn.execute("SELECT * FROM daily_practice_test_executions WHERE execution_id = ?", (execution_id,)).fetchone()
@@ -11824,7 +12974,7 @@ class StrictRecordsDB:
     ) -> Optional[Dict[str, Any]]:
         """Controlled rescheduling for genuine exceptions."""
         from core.daily_practice_test_engine import DailyPracticeTestEngine
-        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
         with self._connect() as conn:
             ex_row = conn.execute("SELECT * FROM daily_practice_test_executions WHERE execution_id = ?", (execution_id,)).fetchone()
@@ -12031,3 +13181,698 @@ class StrictRecordsDB:
                 (f"{date_str}%", f"{date_str}%"),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    # ── Single-User Encrypted Face Registration Persistence ───────────────
+
+    def get_face_registration_status(self, user_id: str = "user_lok") -> Dict[str, Any]:
+        uid = (user_id or "user_lok").strip() or "user_lok"
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM face_registrations WHERE user_id = ? LIMIT 1",
+                (uid,),
+            ).fetchone()
+        if not row or row["status"] != "REGISTERED":
+            return {
+                "success": True,
+                "user_id": uid,
+                "registered": False,
+                "status": "NOT_REGISTERED",
+                "template_id": "",
+                "model_name": "",
+                "frame_count": 0,
+                "registered_at": "",
+                "updated_at": "",
+                "device_id": "",
+                "reference_image_sha256": "",
+            }
+        return {
+            "success": True,
+            "user_id": row["user_id"],
+            "registered": True,
+            "status": "REGISTERED",
+            "template_id": row["template_id"],
+            "model_name": row["model_name"],
+            "frame_count": int(row["frame_count"] or 0),
+            "registered_at": row["registered_at"],
+            "updated_at": row["updated_at"],
+            "device_id": row["device_id"],
+            "reference_image_sha256": row["reference_image_sha256"],
+            "embedding_digest_sha256": row["embedding_digest_sha256"],
+        }
+
+    def register_face_profile(
+        self,
+        *,
+        user_id: str = "user_lok",
+        template_id: str,
+        model_name: str,
+        frame_count: int,
+        embedding_digest_sha256: str,
+        encrypted_template_envelope: Any,
+        reference_image_bytes: bytes,
+        device_id: str = "android_phone",
+        actor: str = "user_lok",
+        admin_replace_authorized: bool = False,
+        replace_reason: str = "",
+    ) -> Dict[str, Any]:
+        uid = (user_id or "user_lok").strip() or "user_lok"
+        tid = (template_id or "").strip() or f"face_{uuid.uuid4().hex[:16]}"
+        model = (model_name or "").strip()
+        digest = (embedding_digest_sha256 or "").strip()
+        if not model or not digest:
+            return {"success": False, "registered": False, "error": "Missing face model metadata or template digest."}
+        if int(frame_count or 0) < 3:
+            return {"success": False, "registered": False, "error": "At least 3 consistent face frames are required."}
+        if not reference_image_bytes or len(reference_image_bytes) < 256:
+            return {"success": False, "registered": False, "error": "Reference face image missing or invalid."}
+
+        if isinstance(encrypted_template_envelope, dict):
+            envelope_str = json.dumps(encrypted_template_envelope)
+        else:
+            envelope_str = str(encrypted_template_envelope or "").strip()
+        if len(envelope_str) < 16:
+            return {"success": False, "registered": False, "error": "Encrypted face template envelope is required."}
+
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
+        ref_dir = Path(self.db_path).resolve().parent / "face_references"
+        ref_dir.mkdir(parents=True, exist_ok=True)
+        ref_sha = hashlib.sha256(reference_image_bytes).hexdigest()
+        ref_path = ref_dir / f"{uid}_{tid}.jpg"
+
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM face_registrations WHERE user_id = ? LIMIT 1",
+                (uid,),
+            ).fetchone()
+            already = bool(existing and existing["status"] == "REGISTERED")
+            if already and not admin_replace_authorized:
+                return {
+                    "success": False,
+                    "registered": True,
+                    "status": "ALREADY_REGISTERED",
+                    "error": "A face profile is already registered. Administrator authorization is required to replace it.",
+                }
+            ref_path.write_bytes(reference_image_bytes)
+            reg_at = existing["registered_at"] if (already and existing["registered_at"]) else now_iso
+            conn.execute(
+                """
+                INSERT INTO face_registrations (
+                    user_id, template_id, status, model_name, frame_count,
+                    embedding_digest_sha256, encrypted_template_envelope_json,
+                    reference_image_path, reference_image_sha256,
+                    device_id, registered_at, updated_at, updated_by
+                ) VALUES (?, ?, 'REGISTERED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    template_id = excluded.template_id,
+                    status = 'REGISTERED',
+                    model_name = excluded.model_name,
+                    frame_count = excluded.frame_count,
+                    embedding_digest_sha256 = excluded.embedding_digest_sha256,
+                    encrypted_template_envelope_json = excluded.encrypted_template_envelope_json,
+                    reference_image_path = excluded.reference_image_path,
+                    reference_image_sha256 = excluded.reference_image_sha256,
+                    device_id = excluded.device_id,
+                    updated_at = excluded.updated_at,
+                    updated_by = excluded.updated_by
+                """,
+                (
+                    uid, tid, model, int(frame_count), digest, envelope_str,
+                    str(ref_path), ref_sha, device_id or "android_phone", reg_at, now_iso, actor or uid,
+                ),
+            )
+
+        self.record_admin_audit(
+            admin_user=actor or uid,
+            action_type="FACE_TEMPLATE_REPLACED" if already else "FACE_TEMPLATE_REGISTERED",
+            field_changed="biometric_face_registration",
+            old_value=existing["template_id"] if already else "",
+            new_value={"template_id": tid, "model_name": model, "frame_count": int(frame_count), "reason": replace_reason},
+            device_id=device_id or "android_phone",
+            timestamp=now_iso,
+        )
+        return self.get_face_registration_status(uid)
+
+    def delete_face_profile(
+        self,
+        *,
+        user_id: str = "user_lok",
+        admin_authorized: bool = False,
+        actor: str = "administrator",
+        reason: str = "Administrator biometric reset",
+        device_id: str = "admin_console",
+    ) -> Dict[str, Any]:
+        if not admin_authorized:
+            return {"success": False, "error": "Administrator authorization is required to remove the registered face."}
+        uid = (user_id or "user_lok").strip() or "user_lok"
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT template_id, reference_image_path FROM face_registrations WHERE user_id = ?",
+                (uid,),
+            ).fetchone()
+            old_tid = existing["template_id"] if existing else ""
+            if existing and existing["reference_image_path"]:
+                try:
+                    Path(existing["reference_image_path"]).unlink(missing_ok=True)
+                except Exception:
+                    pass
+            conn.execute(
+                """
+                UPDATE face_registrations
+                SET status = 'DELETED', encrypted_template_envelope_json = '{}',
+                    reference_image_path = '', updated_at = ?, updated_by = ?
+                WHERE user_id = ?
+                """,
+                (now_iso, actor, uid),
+            )
+        self.record_admin_audit(
+            admin_user=actor,
+            action_type="FACE_TEMPLATE_DELETED",
+            field_changed="biometric_face_registration",
+            old_value=old_tid,
+            new_value={"status": "DELETED", "reason": reason},
+            device_id=device_id,
+            timestamp=now_iso,
+        )
+        return {"success": True, "registered": False, "status": "NOT_REGISTERED", "previous_template_id": old_tid}
+
+    # ── Global Location & My Verified Places Persistence ───────────────────
+
+    def get_default_geofence_radius_meters(self) -> float:
+        try:
+            raw = self.get_config_value("default_geofence_radius_meters", "150.0")
+            if raw:
+                val = float(raw)
+                if 50.0 <= val <= 5000.0:
+                    return val
+        except Exception:
+            pass
+        return 150.0
+
+    def set_default_geofence_radius_meters(self, radius_meters: float, actor: str = "administrator") -> Dict[str, Any]:
+        try:
+            rad = max(50.0, min(5000.0, float(radius_meters)))
+        except (TypeError, ValueError):
+            return {"success": False, "error": "Invalid geofence radius value."}
+        old_raw = self.get_config_value("default_geofence_radius_meters", "150.0")
+        now_iso = ist_now().strftime("%Y-%m-%d %H:%M:%S")
+        self.set_config_value("default_geofence_radius_meters", str(rad))
+        self.record_admin_audit(
+            admin_user=actor,
+            action_type="DEFAULT_GEOFENCE_RADIUS_UPDATED",
+            field_changed="default_geofence_radius_meters",
+            old_value=old_raw,
+            new_value={"default_geofence_radius_meters": rad},
+            device_id="system",
+            timestamp=now_iso,
+        )
+        return {"success": True, "default_geofence_radius_meters": rad}
+
+    def upsert_verified_place(
+        self,
+        *,
+        place_id: str = "",
+        account_id: str = "user_lok",
+        place_name: str,
+        category: str,
+        latitude: float,
+        longitude: float,
+        geofence_radius_meters: Optional[float] = None,
+        gps_accuracy_meters: Optional[float] = None,
+        user_id: str = "user_lok",
+        device_id: str = "android_phone",
+        confirmed_at: Optional[str] = None,
+        address: str = "",
+        notes: str = "",
+        confirmation_status: str = "CONFIRMED",
+        location_source: str = "UNAVAILABLE",
+        gps_provider: str = "",
+        registration_captured_at_ms: int = 0,
+        external_place_id: str = "",
+        expected_version: Optional[int] = None,
+        connection=None,
+    ) -> Dict[str, Any]:
+        from core.global_location_engine import (
+            CANONICAL_PLACE_CATEGORIES,
+            enrich_place_record,
+            format_utc_and_ist,
+            normalize_place_category,
+        )
+
+        cat = normalize_place_category(category)
+        if cat not in CANONICAL_PLACE_CATEGORIES:
+            return {"success": False, "error": f"Unsupported place category: {category}"}
+        name = (place_name or "").strip()
+        if len(name) < 2:
+            return {"success": False, "error": "Place name must be at least 2 characters."}
+        eff_radius = self.get_default_geofence_radius_meters() if geofence_radius_meters is None else geofence_radius_meters
+        try:
+            lat = float(latitude)
+            lon = float(longitude)
+            rad = float(eff_radius)
+        except (TypeError, ValueError):
+            return {"success": False, "error": "Valid latitude, longitude, and radius are required."}
+        if not (-90.0 <= lat <= 90.0) or not (-180.0 <= lon <= 180.0):
+            return {"success": False, "error": "Latitude/longitude out of valid range."}
+        rad = max(50.0, min(5000.0, rad))
+        acc_val = float(gps_accuracy_meters) if gps_accuracy_meters is not None else None
+        ts_info = format_utc_and_ist(confirmed_at)
+        now_utc = ts_info["utc_iso"]
+        now_ist_str = confirmed_at or ist_now().strftime("%Y-%m-%d %H:%M:%S")
+        pid = (place_id or "").strip() or f"place_{cat.lower()}_{uuid.uuid4().hex[:10]}"
+        conf_status = str(confirmation_status or "CONFIRMED").strip().upper()
+        if conf_status not in ("CONFIRMED", "UNCONFIRMED", "PENDING_SYNC", "NEEDS_REVIEW", "SAVED_OFFLINE"):
+            conf_status = "CONFIRMED"
+        addr_clean = str(address or "").strip()
+        notes_clean = str(notes or "").strip()
+        ext_pid = str(external_place_id or "").strip()
+        loc_source = str(location_source or "UNAVAILABLE").strip().upper()
+        if loc_source not in ("PHOTO_EXIF", "LIVE_DEVICE_GPS", "PREVIOUSLY_REGISTERED_LOCATION", "MANUALLY_REGISTERED", "UNAVAILABLE"):
+            loc_source = "UNAVAILABLE"
+        provider_clean = str(gps_provider or "").strip()[:80]
+        try:
+            captured_ms = max(0, int(registration_captured_at_ms or 0))
+        except (TypeError, ValueError):
+            captured_ms = 0
+
+        def _exec_upsert(c):
+            existing = c.execute("SELECT version, latitude, longitude, geofence_radius_meters FROM verified_places WHERE place_id = ?", (pid,)).fetchone()
+            old_snapshot = dict(existing) if existing else None
+            if existing is not None and expected_version is not None:
+                cur_ver = int(existing["version"] or 1)
+                if int(expected_version) != cur_ver:
+                    return None, old_snapshot, {
+                        "success": False,
+                        "code": "REVISION_CONFLICT",
+                        "current_version": cur_ver,
+                        "error": f"Place version conflict (expected v{expected_version}, current v{cur_ver}). Refresh before editing.",
+                    }
+            c.execute(
+                """
+                INSERT INTO verified_places (
+                    place_id, account_id, place_name, category, latitude, longitude,
+                    geofence_radius_meters, gps_accuracy_meters, confirmed_at, last_verified_at,
+                    user_id, device_id, is_active, created_at, updated_at,
+                    address, notes, confirmation_status, confirmed_at_utc, last_verified_at_utc,
+                    location_source, gps_provider, registration_captured_at_ms,
+                    version, external_place_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                ON CONFLICT(place_id) DO UPDATE SET
+                    place_name = excluded.place_name,
+                    category = excluded.category,
+                    latitude = excluded.latitude,
+                    longitude = excluded.longitude,
+                    geofence_radius_meters = excluded.geofence_radius_meters,
+                    gps_accuracy_meters = COALESCE(excluded.gps_accuracy_meters, verified_places.gps_accuracy_meters),
+                    confirmed_at = excluded.confirmed_at,
+                    confirmed_at_utc = excluded.confirmed_at_utc,
+                    device_id = excluded.device_id,
+                    address = excluded.address,
+                    notes = excluded.notes,
+                    confirmation_status = excluded.confirmation_status,
+                    location_source = excluded.location_source,
+                    gps_provider = excluded.gps_provider,
+                    registration_captured_at_ms = excluded.registration_captured_at_ms,
+                    external_place_id = CASE WHEN excluded.external_place_id != '' THEN excluded.external_place_id ELSE verified_places.external_place_id END,
+                    version = COALESCE(verified_places.version, 1) + 1,
+                    is_active = 1,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    pid, account_id or "user_lok", name, cat, lat, lon, rad, acc_val,
+                    now_ist_str, "", user_id or account_id or "user_lok", device_id or "android_phone",
+                    now_utc, now_utc, addr_clean, notes_clean, conf_status, now_utc, "",
+                    loc_source, provider_clean, captured_ms, ext_pid,
+                ),
+            )
+            r = c.execute("SELECT * FROM verified_places WHERE place_id = ?", (pid,)).fetchone()
+            return r, old_snapshot, None
+
+        if connection is not None:
+            row, old_snap, conflict = _exec_upsert(connection)
+        else:
+            with self._connect() as conn:
+                row, old_snap, conflict = _exec_upsert(conn)
+        if conflict is not None:
+            return conflict
+
+        row_dict = dict(row) if row else {}
+        self.record_admin_audit(
+            admin_user=user_id or "user_lok",
+            action_type="VERIFIED_PLACE_CONFIRMED",
+            field_changed="verified_places",
+            old_value=json.dumps(old_snap) if old_snap else "",
+            new_value={
+                "place_id": pid, "name": name, "category": cat, "lat": lat, "lon": lon,
+                "radius_m": rad, "accuracy_m": acc_val, "address": addr_clean,
+                "notes": notes_clean, "confirmation_status": conf_status,
+                "version": row_dict.get("version", 1), "external_place_id": ext_pid, "utc": now_utc,
+            },
+            device_id=device_id or "android_phone",
+            timestamp=now_ist_str,
+            connection=connection,
+        )
+        return {"success": True, "place": enrich_place_record(row_dict) if row else None}
+
+    def list_verified_places(self, account_id: str = "user_lok", active_only: bool = True) -> Dict[str, Any]:
+        from core.global_location_engine import SUGGESTED_COLLEGE_NAME, enrich_place_record
+
+        acct = (account_id or "user_lok").strip() or "user_lok"
+        q = "SELECT * FROM verified_places WHERE account_id = ?"
+        if active_only:
+            q += " AND is_active = 1"
+        q += " ORDER BY CASE category WHEN 'COLLEGE' THEN 0 WHEN 'OFFICE' THEN 1 WHEN 'GYM' THEN 2 WHEN 'TRAVEL' THEN 3 WHEN 'HOME' THEN 4 ELSE 5 END, updated_at DESC"
+        with self._connect() as conn:
+            rows = [enrich_place_record(dict(r)) for r in conn.execute(q, (acct,)).fetchall()]
+            recent_events = [
+                dict(r) for r in conn.execute(
+                    "SELECT * FROM location_verification_events WHERE account_id = ? ORDER BY created_at DESC LIMIT 20",
+                    (acct,),
+                ).fetchall()
+            ]
+        default_rad = self.get_default_geofence_radius_meters()
+        has_college = any(r.get("category") == "COLLEGE" and r.get("confirmation_status") == "CONFIRMED" for r in rows)
+        suggested = [] if has_college else [{
+            "suggested_id": "sathyabama_college",
+            "place_name": SUGGESTED_COLLEGE_NAME,
+            "address": "Semmencheri, Rajiv Gandhi Salai (OMR), Chennai, Tamil Nadu",
+            "category": "COLLEGE",
+            "coordinates_confirmed": False,
+            "confirmation_status": "UNCONFIRMED",
+            "latitude": None,
+            "longitude": None,
+            "recommended_radius_meters": default_rad,
+            "note": "Suggested College only — search & confirm actual campus coordinates and map pin before saving.",
+        }]
+        last_verified = next((r for r in rows if r.get("last_verified_at_utc") or r.get("last_verified_at")), None)
+        recent_evidence = self.list_location_evidence_submissions(account_id=acct, limit=15)
+        return {
+            "success": True,
+            "account_id": acct,
+            "default_geofence_radius_meters": default_rad,
+            "places": rows,
+            "places_count": len(rows),
+            "suggested_places": suggested,
+            "last_verified_place": last_verified,
+            "recent_verifications": recent_events,
+            "recent_evidence": recent_evidence,
+        }
+
+    def delete_verified_place(self, place_id: str, account_id: str = "user_lok", connection=None) -> Dict[str, Any]:
+        from core.global_location_engine import format_utc_and_ist
+
+        pid = (place_id or "").strip()
+        if not pid:
+            return {"success": False, "error": "place_id required"}
+        now_utc = format_utc_and_ist()["utc_iso"]
+        sql = "UPDATE verified_places SET is_active = 0, updated_at = ? WHERE place_id = ? AND account_id = ?"
+        params = (now_utc, pid, account_id or "user_lok")
+        if connection is not None:
+            cur = connection.execute(sql, params)
+            changed = cur.rowcount
+        else:
+            with self._connect() as conn:
+                cur = conn.execute(sql, params)
+                changed = cur.rowcount
+        if changed > 0:
+            self.record_admin_audit(
+                admin_user=account_id or "user_lok",
+                action_type="VERIFIED_PLACE_REMOVED",
+                field_changed="verified_places",
+                old_value=pid,
+                new_value={"place_id": pid, "is_active": 0},
+                device_id="system",
+                timestamp=now_utc,
+                connection=connection,
+            )
+        return {"success": changed > 0, "deleted": changed > 0, "place_id": pid}
+
+    def touch_verified_place(self, place_id: str, verified_at: Optional[str] = None, accuracy_meters: Optional[float] = None) -> None:
+        from core.global_location_engine import format_utc_and_ist
+
+        if not place_id:
+            return
+        fmt = format_utc_and_ist(verified_at)
+        ts = verified_at or fmt["utc_iso"]
+        ts_utc = fmt["utc_iso"]
+        with self._connect() as conn:
+            if accuracy_meters is not None:
+                conn.execute(
+                    "UPDATE verified_places SET last_verified_at = ?, last_verified_at_utc = ?, gps_accuracy_meters = ?, updated_at = ? WHERE place_id = ?",
+                    (ts, ts_utc, float(accuracy_meters), ts_utc, place_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE verified_places SET last_verified_at = ?, last_verified_at_utc = ?, updated_at = ? WHERE place_id = ?",
+                    (ts, ts_utc, ts_utc, place_id),
+                )
+
+    def record_location_verification_event(
+        self,
+        *,
+        account_id: str = "user_lok",
+        place_id: str = "",
+        activity_type: str = "",
+        activity_id: str = "",
+        submission_id: str = "",
+        device_id: str = "android_phone",
+        status: str = "LOCATION_REQUIRED",
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        accuracy_meters: Optional[float] = None,
+        provider: str = "",
+        distance_meters: Optional[float] = None,
+        details: Optional[Dict[str, Any]] = None,
+        captured_at: Optional[str] = None,
+        event_id: Optional[str] = None,
+        connection=None,
+    ) -> str:
+        from core.global_location_engine import format_utc_and_ist
+
+        fmt = format_utc_and_ist(captured_at)
+        eid = (event_id or "").strip() or f"loc_evt_{uuid.uuid4().hex[:14]}"
+        sql = """
+            INSERT OR IGNORE INTO location_verification_events (
+                event_id, account_id, place_id, activity_type, activity_id, submission_id,
+                device_id, status, latitude, longitude, accuracy_meters, provider,
+                distance_meters, details_json, captured_at_utc, captured_at_ist, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        params = (
+            eid, account_id or "user_lok", place_id or "", activity_type or "",
+            activity_id or "", submission_id or "", device_id or "", status or "LOCATION_REQUIRED",
+            float(latitude) if latitude is not None else None,
+            float(longitude) if longitude is not None else None,
+            float(accuracy_meters) if accuracy_meters is not None else None,
+            provider or "",
+            float(distance_meters) if distance_meters is not None else None,
+            json.dumps(details or {}, default=str),
+            fmt["utc_iso"], fmt["ist_display"], fmt["utc_iso"],
+        )
+        if connection is not None:
+            connection.execute(sql, params)
+        else:
+            with self._connect() as conn:
+                conn.execute(sql, params)
+        return eid
+
+    def list_location_verification_events(self, account_id: str = "user_lok", limit: int = 30) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM location_verification_events WHERE account_id = ? ORDER BY created_at DESC LIMIT ?",
+                (account_id or "user_lok", max(1, min(200, int(limit)))),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def save_location_evidence_submission(
+        self,
+        *,
+        evidence_id: str,
+        account_id: str = "user_lok",
+        user_id: str = "user_lok",
+        device_id: str = "android_phone",
+        activity_type: str = "GENERAL",
+        activity_id: str = "",
+        place_id: str = "",
+        place_version: int = 1,
+        place_snapshot: Optional[Dict[str, Any]] = None,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        accuracy_meters: Optional[float] = None,
+        distance_meters: Optional[float] = None,
+        geofence_radius_meters: Optional[float] = None,
+        provider: str = "",
+        is_mock_location: bool = False,
+        gps_status: str = "GPS_UNAVAILABLE",
+        gemma_verdict: str = "PENDING_MODEL",
+        gemma_result: Optional[Dict[str, Any]] = None,
+        final_status: str = "PENDING_MODEL",
+        image_bytes: Optional[bytes] = None,
+        image_sha256: str = "",
+        captured_at: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        from core.global_location_engine import format_utc_and_ist
+
+        ev_id = (evidence_id or "").strip() or f"loc_ev_{uuid.uuid4().hex[:14]}"
+        acct = (account_id or "user_lok").strip() or "user_lok"
+        uid = (user_id or acct).strip() or acct
+        fmt = format_utc_and_ist(captured_at)
+        calc_sha = hashlib.sha256(image_bytes).hexdigest() if image_bytes else (image_sha256 or "").strip()
+        byte_len = len(image_bytes) if image_bytes else 0
+
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM location_evidence_submissions WHERE evidence_id = ? LIMIT 1",
+                (ev_id,),
+            ).fetchone()
+            if existing is not None:
+                ex_dict = dict(existing)
+                ex_dict["place_snapshot"] = json.loads(ex_dict.get("place_snapshot_json") or "{}")
+                ex_dict["gemma_result"] = json.loads(ex_dict.get("gemma_result_json") or "{}")
+                return {"success": True, "idempotent_replay": True, "submission": ex_dict}
+
+            saved_path = ""
+            if image_bytes:
+                ev_dir = Path(self.db_path).resolve().parent / "location_evidence" / acct
+                ev_dir.mkdir(parents=True, exist_ok=True)
+                dest = ev_dir / f"{ev_id}.jpg"
+                dest.write_bytes(image_bytes)
+                saved_path = str(dest)
+
+            conn.execute(
+                """
+                INSERT INTO location_evidence_submissions (
+                    evidence_id, account_id, user_id, device_id, activity_type, activity_id,
+                    place_id, place_version, place_snapshot_json, latitude, longitude,
+                    accuracy_meters, distance_meters, geofence_radius_meters, provider,
+                    is_mock_location, gps_status, gemma_verdict, gemma_result_json,
+                    final_status, image_path, image_sha256, image_byte_size,
+                    captured_at_utc, captured_at_ist, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ev_id,
+                    acct,
+                    uid,
+                    device_id or "android_phone",
+                    str(activity_type or "GENERAL").upper(),
+                    str(activity_id or ""),
+                    str(place_id or ""),
+                    int(place_version or 1),
+                    json.dumps(place_snapshot or {}, default=str),
+                    float(latitude) if latitude is not None else None,
+                    float(longitude) if longitude is not None else None,
+                    float(accuracy_meters) if accuracy_meters is not None else None,
+                    float(distance_meters) if distance_meters is not None else None,
+                    float(geofence_radius_meters) if geofence_radius_meters is not None else None,
+                    str(provider or ""),
+                    1 if is_mock_location else 0,
+                    str(gps_status or "GPS_UNAVAILABLE"),
+                    str(gemma_verdict or "PENDING_MODEL"),
+                    json.dumps(gemma_result or {}, default=str),
+                    str(final_status or "PENDING_MODEL"),
+                    saved_path,
+                    calc_sha,
+                    byte_len,
+                    fmt["utc_iso"],
+                    fmt["ist_display"],
+                    fmt["utc_iso"],
+                    fmt["utc_iso"],
+                ),
+            )
+            row = dict(
+                conn.execute(
+                    "SELECT * FROM location_evidence_submissions WHERE evidence_id = ? LIMIT 1",
+                    (ev_id,),
+                ).fetchone()
+            )
+        row["place_snapshot"] = json.loads(row.get("place_snapshot_json") or "{}")
+        row["gemma_result"] = json.loads(row.get("gemma_result_json") or "{}")
+        return {"success": True, "idempotent_replay": False, "submission": row}
+
+    def list_location_evidence_submissions(self, account_id: str = "user_lok", limit: int = 20) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM location_evidence_submissions WHERE account_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (account_id or "user_lok", max(1, min(100, int(limit)))),
+                ).fetchall()
+            for r in rows:
+                d = dict(r)
+                try:
+                    d["place_snapshot"] = json.loads(d.get("place_snapshot_json") or "{}")
+                except Exception:
+                    d["place_snapshot"] = {}
+                try:
+                    d["gemma_result"] = json.loads(d.get("gemma_result_json") or "{}")
+                except Exception:
+                    d["gemma_result"] = {}
+                out.append(d)
+        except Exception:
+            pass
+        return out
+
+    def resolve_canonical_account_id(self, authenticated_uid: str = "") -> str:
+        """Resolve canonical active account ID, preferring authenticated Firebase UID over legacy user_lok."""
+        clean_uid = str(authenticated_uid or "").strip()
+        if clean_uid:
+            return clean_uid
+        try:
+            with self._connect() as conn:
+                active = str(read_system_config(conn, "active_firebase_uid", "") or "").strip()
+                if active:
+                    return active
+        except Exception:
+            pass
+        return "user_lok"
+
+    def migrate_legacy_account_scope(self, target_uid: str, legacy_alias: str = "user_lok") -> Dict[str, Any]:
+        """Idempotently maps single-user legacy 'user_lok' records onto the signed-in Firebase UID."""
+        uid = str(target_uid or "").strip()
+        alias = str(legacy_alias or "user_lok").strip() or "user_lok"
+        if not uid or uid == alias:
+            return {"success": False, "migrated_rows": 0, "reason": "invalid_or_identical_uid"}
+        migrated_tables: Dict[str, int] = {}
+        total_rows = 0
+        now_str = ist_now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._connect() as conn:
+            tables = [
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            ]
+            for tbl in tables:
+                if tbl == "windows_firebase_sync_state":
+                    continue
+                try:
+                    cols = {str(c[1]) for c in conn.execute(f'PRAGMA table_info("{tbl}")').fetchall()}
+                except Exception:
+                    continue
+                for col in ("account_id", "user_id", "updated_by"):
+                    if col in cols:
+                        try:
+                            cur = conn.execute(
+                                f'UPDATE "{tbl}" SET "{col}" = ? WHERE "{col}" = ?',
+                                (uid, alias),
+                            )
+                            rc = int(cur.rowcount or 0)
+                            if rc > 0:
+                                key = f"{tbl}.{col}"
+                                migrated_tables[key] = migrated_tables.get(key, 0) + rc
+                                total_rows += rc
+                        except Exception:
+                            # Ignore tables with composite PK collisions; canonical row already exists
+                            pass
+            write_system_config(conn, "active_firebase_uid", uid, now_str)
+            write_system_config(conn, "legacy_account_alias", alias, now_str)
+            write_system_config(conn, "legacy_uid_migrated_at", utc_now_iso(), now_str)
+            conn.commit()
+        return {
+            "success": True,
+            "uid": uid,
+            "legacy_alias": alias,
+            "migrated_rows": total_rows,
+            "tables": migrated_tables,
+        }

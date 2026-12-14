@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 /** A server receipt anchored to elapsed time; wall-clock edits cannot extend it. */

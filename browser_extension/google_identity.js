@@ -45,6 +45,18 @@
       if(!profile&&configured()) {
         try {await identify(await token([],false));} catch (_) {}
       }
+      if(!profile&&!configured()&&typeof StrictClientBridge?.request==='function') {
+        try {
+          const fb=await StrictClientBridge.request('/api/auth/firebase/status');
+          if(fb&&fb.authenticated&&fb.uid) {
+            return {success:true,configured:Boolean(fb.configured_google_client),authenticated:true,
+              user:{sub:fb.uid,email:fb.email||'',name:fb.display_name||fb.email||'StrictRecords User'},
+              google_state:'Connected via PC Firebase session',drive_state:'Drive authorization managed by Desktop client',
+              sync_state:'Shared backend handles authoritative synchronization',
+              message:'Linked to unified PC Firebase Google identity.'};
+          }
+        } catch (_) {}
+      }
       return status();
     }
     if(name==='sign-out') {

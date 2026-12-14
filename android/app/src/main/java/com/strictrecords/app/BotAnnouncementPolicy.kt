@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 /** Presentation-only speech eligibility. It never changes tasks, scores or access. */

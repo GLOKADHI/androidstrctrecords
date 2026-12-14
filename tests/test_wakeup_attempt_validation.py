@@ -18,7 +18,7 @@ def measured_attempt():
                     seek_attempts=0, route_observations=70, track_sha256=manifest["sha256"],
                     track_duration_sec=manifest["duration_sec"], completed_duration_sec=manifest["duration_sec"],
                     route_verified_duration_ms=round(manifest["duration_sec"] * 1000))
-    return dict(date="2026-10-12", completed_at="2026-10-12T09:00:00+05:30", attempt_id="attempt-test",
+    return dict(date="2026-10-12", completed_at="2026-10-12T08:55:00+05:30", attempt_id="attempt-test",
                 photo_liveness_passed=True, earbuds_route_passed=True, active_audio_output_verified=True,
                 full_track_passed=True, liveness_metadata=live, playback_session=playback)
 
@@ -68,11 +68,14 @@ class MeasuredAttemptTests(unittest.TestCase):
             self.assertIsNotNone(android_attempt_error(payload))
 
     def test_submission_boundaries_demo_and_timezone(self):
-        # The current restoration request explicitly reinstates the 09:30 cutoff.
-        for when, accepted in (("06:59:59", False), ("07:00:00", True), ("09:29:59", True), ("09:30:00", False), ("10:00:00", False)):
+        # Holiday/non-college cutoff is 09:00; college day cutoff is 11:00.
+        for when, accepted in (("06:59:59", False), ("07:00:00", True), ("08:59:59", True), ("09:00:00", False), ("10:00:00", False)):
             payload = measured_attempt(); payload["completed_at"] = f"2026-10-12T{when}+05:30"
             self.assertEqual(android_attempt_error(payload) is None, accepted)
-        payload = measured_attempt(); payload["completed_at"] = "2026-10-12T03:30:00Z"
+        for when, accepted in (("09:00:00", True), ("10:59:59", True), ("11:00:00", False)):
+            payload = measured_attempt(); payload["attends_college"] = True; payload["completed_at"] = f"2026-10-12T{when}+05:30"
+            self.assertEqual(android_attempt_error(payload) is None, accepted)
+        payload = measured_attempt(); payload["completed_at"] = "2026-10-12T03:29:59Z"
         self.assertIsNone(android_attempt_error(payload))
         payload["date"] = "2026-10-11"
         self.assertEqual(android_attempt_error(payload), "WAKEUP_WINDOW_CLOSED")
@@ -146,13 +149,13 @@ class WakeUpCreditTests(unittest.TestCase):
         paired = self.db.create_pairing_session(server_endpoint="http://192.168.1.2:8765")
         device = self.db.handshake_pairing(session_key=paired["session_key"], device_id="measured-device", device_name="Test phone", app_version="1.15.12")
         with self.db._connect() as conn:
-            self.assertEqual(self.gate.ingest_android_wakeup(conn, payload, device["device_id"], "user_lok", f"{self.date}T09:01:00+05:30"), self.date)
+            self.assertEqual(self.gate.ingest_android_wakeup(conn, payload, device["device_id"], "user_lok", f"{self.date}T08:56:00+05:30"), self.date)
         self.assertEqual(self.scoring.finalize_wakeup_session(self.date)["status"], "PENDING_REVIEW")
         self.assertEqual(self.positive_points(), 0)
         first = self.scoring.apply_proof_approval("measured-evidence", "independent-admin", points=12)
         self.assertTrue(first["wake_up_result"]["wakeup_completed"])
         self.assertEqual(first["points_awarded"], 12)
         with self.db._connect() as conn:
-            self.gate.ingest_android_wakeup(conn, payload, device["device_id"], "user_lok", f"{self.date}T09:02:00+05:30")
+            self.gate.ingest_android_wakeup(conn, payload, device["device_id"], "user_lok", f"{self.date}T08:57:00+05:30")
         self.assertEqual(self.scoring.finalize_wakeup_session(self.date)["points_awarded"], 0)
         self.assertEqual(self.positive_points(), 12)

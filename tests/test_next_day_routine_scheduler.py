@@ -106,7 +106,7 @@ class TestNextDayRoutineScheduler(unittest.TestCase):
         wake_act = self._get_activity_dict(f"ACT-{self.tomorrow.replace('-', '')}-0600-WAKEUP", self.tomorrow)
         self.assertIsNotNone(wake_act)
         self.assertIn("07:00", wake_act["window_start"])
-        self.assertIn("T09:30:00", wake_act["window_end"])  # restored 07:00-09:30 wake-up window
+        self.assertIn("T09:00:00", wake_act["window_end"])  # holiday/default 07:00-09:00 wake-up window
         self.assertIn("06:00", wake_act["scheduled_time"])
 
     # ── 3. Valid wake-up time at 10:00 AM
@@ -130,7 +130,7 @@ class TestNextDayRoutineScheduler(unittest.TestCase):
         wake_act = self._get_activity_dict(f"ACT-{self.tomorrow.replace('-', '')}-1000-WAKEUP", self.tomorrow)
         self.assertIsNotNone(wake_act)
         self.assertIn("07:00", wake_act["window_start"])
-        self.assertIn("T09:30:00", wake_act["window_end"])  # restored 07:00-09:30 wake-up window
+        self.assertIn("T09:00:00", wake_act["window_end"])  # holiday/default 07:00-09:00 wake-up window
         self.assertIn("10:00", wake_act["scheduled_time"])
 
     # ── 4. Invalid wake-up time at 05:59 AM rejected

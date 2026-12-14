@@ -13,10 +13,10 @@ KINDS = ('s1','s2','s3','s4','m1','m2','l1','l2','l3')
 
 class WidgetContracts(unittest.TestCase):
     def source(self, name): return (JAVA / (name+'.kt')).read_text(encoding='utf-8-sig')
-    def test_nine_discoverable_widgets(self):
+    def test_ten_discoverable_widgets(self):
         manifest = ET.parse(APP/'AndroidManifest.xml').getroot()
         widgets = [r for r in manifest.findall('application/receiver') if any(m.get(A+'name') == 'android.appwidget.provider' for m in r.findall('meta-data'))]
-        self.assertEqual(9,len(widgets))
+        self.assertEqual(10,len(widgets))
         for w in widgets:
             self.assertEqual('false',w.get(A+'exported'))
             self.assertTrue(w.get(A+'label','').startswith('@string/widget_'))
@@ -33,7 +33,23 @@ class WidgetContracts(unittest.TestCase):
     def test_remoteviews_only_supported_views(self):
         for path in (RES/'layout').glob('strict_widget_*.xml'):
             root=ET.parse(path).getroot()
-            self.assertTrue(all(e.tag in {'LinearLayout','TextView','ProgressBar'} for e in root.iter()),path)
+            self.assertTrue(all(e.tag in {'LinearLayout','TextView','ProgressBar','Chronometer','View'} for e in root.iter()),path)
+    def test_hourly_widget_contract(self):
+        manifest = ET.parse(APP/'AndroidManifest.xml').getroot()
+        hourly_receiver = next(r for r in manifest.findall('application/receiver') if r.get(A+'name') == '.StrictHourlyWidgetProvider')
+        self.assertEqual('false', hourly_receiver.get(A+'exported'))
+        self.assertEqual('@string/widget_hourly_name', hourly_receiver.get(A+'label'))
+        meta = ET.parse(RES/'xml'/'strict_widget_hourly_info.xml').getroot()
+        self.assertEqual('1800000', meta.get(A+'updatePeriodMillis'))
+        self.assertEqual('4', meta.get(A+'targetCellWidth'))
+        self.assertEqual('2', meta.get(A+'targetCellHeight'))
+        self.assertTrue((RES/'layout'/'strict_widget_hourly_compact.xml').is_file())
+        self.assertTrue((RES/'layout'/'strict_widget_hourly_standard.xml').is_file())
+        self.assertTrue((RES/'layout'/'strict_widget_hourly_expanded.xml').is_file())
+        self.assertTrue((RES/'layout'/'strict_widget_hourly_preview.xml').is_file())
+        source = self.source('StrictHourlyWidgetProvider')
+        self.assertIn('ACTION_HOURLY_WIDGET_REFRESH', source)
+        self.assertIn('ACTION_HOURLY_WIDGET_BOUNDARY', source)
     def test_no_fake_picker_score_or_times(self):
         for path in (RES/'layout').glob('strict_widget_*.xml'):
             text=path.read_text(encoding='utf-8')

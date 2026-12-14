@@ -111,13 +111,17 @@ def _dpapi_encrypt(data_bytes: bytes) -> bytes:
             0
         )
     if os.name == "nt":
-        raise RuntimeError("Windows credential encryption is unavailable. Install pywin32 before signing in.")
+        from core.firebase_desktop_auth import _dpapi_protect_bytes
+        return _dpapi_protect_bytes(data_bytes)
     # Non-Windows test hosts only; Windows never writes plaintext-equivalent tokens.
     return base64.b64encode(data_bytes)
 
 
 def _dpapi_decrypt(cipher_bytes: bytes) -> bytes:
     """Decrypts bytes using Windows DPAPI."""
+    if cipher_bytes.startswith(b"DPAPI1:") or cipher_bytes.startswith(b"OBF0600:"):
+        from core.firebase_desktop_auth import _dpapi_unprotect_bytes
+        return _dpapi_unprotect_bytes(cipher_bytes)
     if HAS_WIN32CRYPT:
         _, decrypted = win32crypt.CryptUnprotectData(
             cipher_bytes,

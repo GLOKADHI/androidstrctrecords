@@ -134,8 +134,8 @@ class TestIOSMediaHealthClassification:
 
         # 20 seconds later without heartbeats or media
         cls_disc, reason = mgr.classify_source(SOURCE_FRONT_CAMERA, now_epoch=now + 20.0)
-        assert cls_disc == IOSMediaHealthClassification.IOS_CONTROL_CHANNEL_DISCONNECTED
-        assert "lost" in reason.lower() or "disconnected" in reason.lower()
+        assert cls_disc == IOSMediaHealthClassification.IOS_STATUS_UNKNOWN
+        assert "unknown" in reason.lower()  # Both channels absent cannot establish user intent.
         # Must NOT assume user intentionally stopped
         assert cls_disc != IOSMediaHealthClassification.IOS_SHARING_STOPPED_BY_USER
 
@@ -194,6 +194,7 @@ class TestIOSMediaHealthClassification:
     def test_classification_transmitting_but_windows_not_receiving(self):
         mgr = IOSMediaHealthManager.get_instance()
         now = time.time()
+        mgr.record_heartbeat(SOURCE_FRONT_CAMERA, dict(user_sharing_enabled=True, transmitted_frames=100), received_at=now-5)
 
         # iOS reports advancing capture and transmit counters
         mgr.record_heartbeat(
@@ -235,6 +236,7 @@ class TestIOSMediaHealthClassification:
         mgr.record_receiver_stats(
             SOURCE_FRONT_CAMERA,
             rx_fps=24.0,
+            last_rx_epoch=now,
             rx_frames_count=100,
             decoded_fps=0.0,
             decoded_frames_count=0,
@@ -265,8 +267,10 @@ class TestIOSMediaHealthClassification:
         mgr.record_receiver_stats(
             SOURCE_FRONT_CAMERA,
             rx_fps=24.0,
+            last_rx_epoch=now,
             rx_frames_count=100,
             decoded_fps=24.0,
+            last_decoded_epoch=now,
             decoded_frames_count=100,
             processing_fps=0.0,
             processed_frames_count=0,
@@ -331,7 +335,7 @@ class TestMultiSourceIndependenceAndDiagnostics:
                 },
                 SOURCE_SCREEN_SHARE: {
                     "user_sharing_enabled": False,
-                    "explicit_user_stop": {"reason": "USER_STOPPED", "timestamp": now},
+                    "explicit_user_stop": {"reason": "USER_STOPPED", "timestamp": now, "user_initiated": True},
                     "captured_frames": 0,
                     "transmitted_frames": 0,
                 },
@@ -344,6 +348,7 @@ class TestMultiSourceIndependenceAndDiagnostics:
         mgr.record_receiver_stats(
             SOURCE_FRONT_CAMERA,
             rx_fps=20.0,
+            last_rx_epoch=now, last_decoded_epoch=now, last_processed_epoch=now,
             rx_frames_count=500,
             decoded_fps=20.0,
             decoded_frames_count=500,
@@ -373,14 +378,15 @@ class TestMultiSourceIndependenceAndDiagnostics:
         mgr.record_receiver_stats(
             SOURCE_FRONT_CAMERA,
             rx_fps=15.0,
+            last_rx_epoch=now, last_decoded_epoch=now, last_processed_epoch=now,
             decoded_fps=15.0,
             processing_fps=10.0,
             webrtc_connected=True,
         )
 
         compact = mgr.get_compact_media_status()
-        assert compact["compact_status"] == IOSMediaHealthClassification.IOS_SHARING_ACTIVE_AND_RECEIVING.value
-        assert "Active & Streaming" in compact["summary_label"]
+        assert compact["compact_status"] == IOSMediaHealthClassification.IOS_STATUS_UNKNOWN.value
+        assert "Partial reception" in compact["summary_label"]
         assert compact["last_heartbeat_timestamp"] == pytest.approx(now, 1.0)
         assert compact["last_heartbeat_iso"] is not None
 
@@ -515,6 +521,7 @@ class TestGatewayHeartbeatAndStopIntegration:
             hb_payload = {
                 "credential": cred,
                 "session_id": "session_real",
+                "heartbeat_seq": 1,
                 "timestamp": now,
                 "sources": {
                     SOURCE_FRONT_CAMERA: {

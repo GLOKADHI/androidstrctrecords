@@ -8,10 +8,11 @@ import json
 import secrets
 import threading
 import time
+import os
 import re
 from urllib.parse import urlsplit
 
-from core.strict_participants import COMPANION_ROLES, REQUIRED_ROLES
+from core.strict_participants import ALL_PARTICIPANT_ROLES, COMPANION_ROLES, REQUIRED_ROLES
 ROLES = {'IOS', 'ANDROID'}
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS strict_preparations(
@@ -42,8 +43,14 @@ class StrictSessionPreparation:
         camera_observer=None,
         android_observer=None,
         browser_observer=None,
+        ios_required=None,
     ):
         self.db, self.environment, self.clock = db, environment, clock
+        self.ios_required = (
+            (os.environ.get('STRICTRECORDS_IOS_REQUIRED') == '1')
+            if ios_required is None
+            else bool(ios_required)
+        )
         self.timer = timer or (lambda pid, account: dict(state='WAITING', remaining_seconds=None, running=False))
         self.camera_observer = camera_observer
         self.android_observer = android_observer
@@ -157,7 +164,8 @@ class StrictSessionPreparation:
                 'INSERT INTO strict_join_invitations(token_hash,preparation_id,role,expires,used) VALUES(?,?,?,?,0)',
                 (digest(token), pid, role, expires),
             )
-        url = origin.rstrip('/') + '/strict-session/companion?join=' + role.lower() + '-' + secrets.token_hex(6) + '#' + token
+        from urllib.parse import quote
+        url = origin.rstrip('/') + '/strict-session/companion?preparation_id=' + quote(pid, safe='') + '&join=' + role.lower() + '-' + secrets.token_hex(6) + '#' + token
         import qrcode
         image = qrcode.make(url)
         data = io.BytesIO()
@@ -239,6 +247,8 @@ class StrictSessionPreparation:
         with self.lock, self.db._connect() as c:
             prep = self._pending(c, pid)
             row = c.execute('SELECT * FROM strict_join_participants WHERE preparation_id=? AND role=?', (pid, role)).fetchone()
+            if not row:
+                row = c.execute('SELECT * FROM strict_join_participants WHERE role=? AND credential_hash=?', (role, digest(str(credential)))).fetchone()
             if not row or not hmac.compare_digest(row['credential_hash'], digest(str(credential))):
                 raise PermissionError('Invalid companion credential')
             c.execute(
@@ -266,8 +276,9 @@ class StrictSessionPreparation:
         from core.strict_mobile_integrity import MobileSessionIntegrity
         integrity_states = MobileSessionIntegrity(self.db, self.clock).states(pid)
         environment = self.environment(refresh)
-        required_roles = ('WINDOWS', 'IOS') if environment.get('mode') == 'DEMO' else REQUIRED_ROLES
-        for role in REQUIRED_ROLES:
+        ios_req = bool(self.ios_required)
+        required_roles = ('WINDOWS', 'IOS') if ios_req else REQUIRED_ROLES
+        for role in ALL_PARTICIPANT_ROLES:
             row = participants.get(role, {})
             report = json.loads(prep['host_json']) if role == 'WINDOWS' else json.loads(row.get('report_json', '{}'))
             seen = prep['host_seen'] if role == 'WINDOWS' else row.get('seen', 0)
@@ -275,29 +286,42 @@ class StrictSessionPreparation:
             required = ('camera', 'visible', 'secure_context', 'online') if role == 'WINDOWS' else ('timer_ready', 'visible', 'online')
             is_req = role in required_roles
             if role == 'WINDOWS':
-                if not report.get('camera_native_id') or not report.get('camera'):
+                if report.get('camera') is not False and report.get('camera_native_id') is not False and ('camera' not in report or not report.get('camera_native_id')):
                     try:
                         from windows.strict_media_devices import enumerate_cameras
                         cams = enumerate_cameras()
                         if cams:
                             report.setdefault('camera_native_id', cams[0]['native_id'])
                             report.setdefault('camera_label', cams[0]['name'])
-                            report['camera'] = True
-                            report['visible'] = True
-                            report['secure_context'] = True
-                            report['online'] = True
+                            if 'camera' not in report:
+                                report['camera'] = True
+                            report.setdefault('visible', True)
+                            report.setdefault('secure_context', True)
+                            report.setdefault('online', True)
                             fresh = True
                     except Exception:
                         pass
             ready = (fresh and all(report.get(k) is True for k in required)) if is_req else True
             if role == 'WINDOWS':
                 ready = ready and bool(report.get('camera_native_id'))
+            joined = role == 'WINDOWS' or bool(row)
+            if role == 'IOS' and not is_req:
+                status_text = (
+                    'Ready (Optional)' if (joined and fresh)
+                    else 'Optional · Disconnected' if seen and not fresh
+                    else 'Optional · Connected' if row
+                    else 'Optional · Not joined'
+                )
+            else:
+                status_text = 'Ready' if ready else 'Disconnected' if seen and not fresh else 'Checks required' if role == 'WINDOWS' or row else 'Not joined'
             devices[role] = dict(
-                joined=role == 'WINDOWS' or bool(row),
+                joined=joined,
                 fresh=fresh,
                 ready=ready,
+                required=is_req,
+                optional=(not is_req),
                 report=report,
-                status='Ready' if ready else 'Disconnected' if seen and not fresh else 'Checks required' if role == 'WINDOWS' or row else 'Not joined',
+                status=status_text,
             )
             if role != 'WINDOWS' and row:
                 observation = integrity_states.get(role, {})
@@ -366,13 +390,13 @@ class StrictSessionPreparation:
             camera_acceptable = bool(front_camera_verified and screen_share_verified)
             ios = devices['IOS']
             ios.update(
-                camera_required=True,
+                camera_required=ios_req,
                 camera_ready=camera_ok,
                 front_camera_verified=front_camera_verified,
-                screen_share_required=True,
+                screen_share_required=ios_req,
                 screen_share_verified=screen_share_verified,
                 screen_share_status=(camera.get('screen_share_status') if isinstance(camera, dict) else None)
-                or ('IOS_SCREEN_SHARE: VERIFIED' if screen_share_verified else 'WAITING_FOR_SCREEN_SHARE'),
+                or ('IOS_SCREEN_SHARE: VERIFIED' if screen_share_verified else ('OPTIONAL' if not ios_req else 'WAITING_FOR_SCREEN_SHARE')),
                 screen_share_negotiating=bool(camera.get('screen_share_negotiating')) if isinstance(camera, dict) else False,
                 screen_share_remaining_sec=int(camera.get('screen_share_remaining_sec', 0) or 0) if isinstance(camera, dict) else 0,
                 screen_share_countdown_label=(camera.get('screen_share_countdown_label') if isinstance(camera, dict) else '') or '',
@@ -383,13 +407,22 @@ class StrictSessionPreparation:
                 initial_verified=front_camera_verified,
                 initial_verification_record=camera.get('initial_verification_record') if isinstance(camera, dict) else None,
                 initial_check_state=(camera.get('initial_check_state') if isinstance(camera, dict) else None)
-                or ('IOS_CAMERA_INITIAL_VERIFIED' if front_camera_verified else 'IOS_CAMERA_INITIAL_CHECK: PENDING'),
+                or ('IOS_CAMERA_INITIAL_VERIFIED' if front_camera_verified else ('IOS_CAMERA_OPTIONAL' if not ios_req else 'IOS_CAMERA_INITIAL_CHECK: PENDING')),
                 camera_initializing=camera_initializing,
                 camera_acceptable=camera_acceptable,
                 camera_status=camera if isinstance(camera, dict) else {},
-                ready=bool(ios['ready'] and camera_acceptable),
+                ready=bool(ios['ready'] and camera_acceptable) if ios_req else True,
             )
-            if not front_camera_verified:
+            if front_camera_verified and screen_share_verified:
+                ios['status'] = 'Ready (Front Camera + Full-Screen Share Verified)'
+            elif not ios_req:
+                if ios.get('joined') and (front_camera_verified or camera_initializing):
+                    ios['status'] = 'Optional · Front Camera active'
+                elif ios.get('joined'):
+                    ios['status'] = 'Optional · Timer connected (camera idle)'
+                else:
+                    ios['status'] = 'Optional · Not connected'
+            elif not front_camera_verified:
                 ios['status'] = 'Live front camera feed required (IOS_FRONT_CAMERA: PENDING)'
             elif not screen_share_verified:
                 if ios.get('screen_share_failed'):
@@ -398,8 +431,6 @@ class StrictSessionPreparation:
                     ios['status'] = f"SCREEN SHARE NEGOTIATING ({ios.get('screen_share_countdown_label')})"
                 else:
                     ios['status'] = 'Mandatory iOS Full-Screen Share required (Tap Share iPad Screen)'
-            else:
-                ios['status'] = 'Ready (Front Camera + Full-Screen Share Verified)'
 
         # Section C: Android APK Readiness (PREPARE_STRICT_SESSION_CHECK -> ANDROID_STRICT_READY_ACK)
         android_ready = True
@@ -453,26 +484,37 @@ class StrictSessionPreparation:
         windows_ready = bool(devices['WINDOWS']['ready'] and environment.get('ready') is True)
         backend_ready = bool(environment.get('connectivity_ready', True))
         ios_ready = bool(devices['IOS']['ready'])
-        ios_media_ready = bool(front_camera_verified and screen_share_verified and devices['IOS'].get('fresh'))
+        ios_joined = bool(devices['IOS'].get('joined'))
+        # The iOS companion (front camera + full-screen share) is OPTIONAL for
+        # Focus/Strict sessions: its absence must never block start. When it IS
+        # connected, both media sources still verify independently and a missing
+        # one still surfaces as a non-blocking status flag below.
+        ios_media_ready = bool(ios_joined and front_camera_verified and screen_share_verified and devices['IOS'].get('fresh'))
 
         final_gate = {
             'WINDOWS_READY': windows_ready,
             'IOS_MEDIA_READY': ios_media_ready,
+            'IOS_OPTIONAL': (not ios_req),
+            'IOS_JOINED': ios_joined,
             'IOS_FRONT_CAMERA_READY': bool(devices['IOS']['ready'] if not self.camera_observer else (devices['IOS'].get('front_camera_verified') and devices['IOS'].get('fresh'))),
             'IOS_SCREEN_SHARE_READY': bool(True if not self.camera_observer else devices['IOS'].get('screen_share_verified')),
             'ANDROID_READY': android_ready,
             'BACKEND_READY': backend_ready,
         }
-        final_gate['all_prerequisites_passed'] = bool(windows_ready and ios_media_ready and android_ready and backend_ready)
+        ios_gate_ok = True if not ios_req else bool(devices['IOS']['ready'] and ios_media_ready)
+        final_gate['all_required_passed'] = bool(windows_ready and android_ready and backend_ready and ios_gate_ok)
+        # Blocking gate: iOS is optional unless STRICTRECORDS_IOS_REQUIRED=1,
+        # while IOS_MEDIA_READY accurately tracks live iOS media status when joined.
+        final_gate['all_prerequisites_passed'] = final_gate['all_required_passed']
 
         all_joined = all(devices[r]['joined'] for r in required_roles if r in devices) and (
             True if self.android_observer is None else devices.get('ANDROID', {}).get('joined', False)
         )
         ready = bool(
-            all(devices[r]['ready'] for r in required_roles if r in ('WINDOWS', 'IOS'))
+            devices['WINDOWS']['ready']
             and environment.get('ready') is True
-            and ios_media_ready
             and android_ready
+            and ios_gate_ok
         )
 
         started_iso = datetime.fromtimestamp(float(prep.get('created', now)), tz=timezone.utc).isoformat()
@@ -513,22 +555,20 @@ class StrictSessionPreparation:
             state = self.state(account, refresh=True)
             if state['preparation_id'] != pid:
                 raise ValueError('Preparation expired or changed. Run Prerequisite Check again.')
-            env = state.get('environment', {})
-            ios = state.get('devices', {}).get('IOS', {})
-            if ios and ios.get('camera_required'):
-                front_ok = ios.get('front_camera_verified')
-                screen_ok = ios.get('screen_share_verified')
-                if not front_ok:
+            if self.ios_required:
+                ios_dev = state.get('devices', {}).get('IOS', {})
+                if not ios_dev.get('ready') or (self.camera_observer is not None and not ios_dev.get('camera_acceptable')):
+                    if self.camera_observer is not None and not ios_dev.get('front_camera_verified'):
+                        raise ValueError(
+                            'Cannot enter Strict Session: A live video feed from the iPhone/iPad is required when STRICTRECORDS_IOS_REQUIRED=1.'
+                        )
+                    if self.camera_observer is not None and not ios_dev.get('screen_share_verified', True):
+                        raise ValueError(
+                            'Cannot enter Strict Session: iOS full-screen share live video is required when STRICTRECORDS_IOS_REQUIRED=1.'
+                        )
                     raise ValueError(
-                        'Cannot enter Strict Session: iPad Front Camera (IOS_FRONT_CAMERA) is not verified. '
-                        'Open the iOS companion page and tap Start Camera.'
+                        f"Cannot enter Strict Session: iOS companion not ready ({ios_dev.get('status', 'Not joined')})."
                     )
-                if not screen_ok:
-                    reason = ios.get('screen_share_failure_reason') or (
-                        'Mandatory iOS Full-Screen Sharing (IOS_FULL_SCREEN_SHARE) must reach IOS_SCREEN_SHARE: VERIFIED '
-                        'before starting Strict Session. Tap Share iPad Screen on the companion page.'
-                    )
-                    raise ValueError(f'Cannot enter Strict Session: {reason}')
 
             if self.android_observer is not None:
                 android_dev = state.get('devices', {}).get('ANDROID', {})
@@ -541,7 +581,7 @@ class StrictSessionPreparation:
 
             if not state.get('ready'):
                 raise ValueError(
-                    'All mandatory prerequisites (Windows PC, iOS Front Camera, iOS Full-Screen Share, and Android APK) must pass fresh checks before starting.'
+                    'All mandatory prerequisites (Windows PC, and Android APK where present) must pass fresh checks before starting. The iOS companion is optional.'
                 )
             return state
 

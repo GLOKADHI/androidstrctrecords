@@ -38,6 +38,10 @@ import os
 
 
 
+import re
+
+
+
 import socket
 
 
@@ -259,6 +263,9 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
     ram_optimizer: RamAndCacheOptimizer = None
+    resource_monitor: Any = None
+    firebase_sync_client: Any = None
+    supabase_sync_client: Any = None
 
 
 
@@ -586,6 +593,82 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
+        auth_header = str(self.headers.get("Authorization") or self.headers.get("authorization") or "")
+
+
+
+        origin = str(self.headers.get("Origin") or "").strip()
+
+
+
+        parsed_origin = urllib.parse.urlparse(origin) if origin else None
+
+
+
+        is_remote_origin = bool(
+
+
+
+            origin and origin != "null" and (parsed_origin.hostname not in ("127.0.0.1", "localhost", "::1"))
+
+
+
+        )
+
+
+
+        if auth_header.lower().startswith("bearer ") or is_remote_origin:
+
+
+
+            from core.admin_auth_guard import verify_admin_request
+
+
+
+            ok, payload, status = verify_admin_request(
+
+
+
+                self,
+
+
+
+                body=body,
+
+
+
+                action_name=str(getattr(self, "path", "/api/admin")).split("?", 1)[0],
+
+
+
+                db=self.db,
+
+
+
+            )
+
+
+
+            if not ok:
+
+
+
+                self._send_json(payload, status=status)
+
+
+
+                return False
+
+
+
+            self._authenticated_admin = payload
+
+
+
+            return True
+
+
+
         token = (
 
 
@@ -795,14 +878,13 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                 origin=self.headers.get('Origin','')
-
-
-
-                if origin and urllib.parse.urlsplit(origin).netloc.lower()!=self.headers.get('Host','').lower():
-
-
-
-                    raise PermissionError('Use the invitation page served by this PC')
+                host=self.headers.get('Host','').lower()
+                fwd_host=self.headers.get('X-Forwarded-Host','').lower()
+                if origin:
+                    netloc=urllib.parse.urlsplit(origin).netloc.lower()
+                    allowed=(netloc==host or (fwd_host and netloc==fwd_host) or netloc.split(':')[0]==host.split(':')[0] or netloc.endswith('.trycloudflare.com') or netloc.endswith('.strictrecords.com') or host.split(':')[0] in ('localhost', '127.0.0.1'))
+                    if not allowed:
+                        raise PermissionError('Use the invitation page served by this PC')
 
 
 
@@ -867,48 +949,24 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                     camera_gateway = getattr(manager, 'ios_camera_gateway', None)
-
-
-
-                    if role_str == 'IOS':
-
-
-
-                        try:
-
-
-
-                            from windows.cloudflare_tunnel_manager import CloudflareTunnelManager
-
-
-
-                            cf_mgr = CloudflareTunnelManager.get_instance(db=manager.db)
-
-
-
-                            if cf_mgr.public_origin and (not camera_gateway or camera_gateway.origin != cf_mgr.public_origin):
-
-
-
-                                manager.ensure_cloudflare_camera_gateway(force_reattach=True)
-
-
-
-                                camera_gateway = getattr(manager, 'ios_camera_gateway', None)
-
-
-
-                        except Exception:
-
-
-
-                            pass
-
-
-
-
-
-
+                    cf_origin = ''
+                    try:
+                        from windows.cloudflare_tunnel_manager import CloudflareTunnelManager, is_valid_trycloudflare_origin
+                        cf_mgr = CloudflareTunnelManager.get_instance(db=manager.db)
+                        ensure_fn = getattr(cf_mgr, 'ensure_public_origin', None)
+                        cf_origin = (ensure_fn(timeout_sec=10.0) if callable(ensure_fn) else cf_mgr.public_origin) or ''
+                        if getattr(cf_mgr, 'mode', 'QUICK') == 'QUICK' and cf_origin and not is_valid_trycloudflare_origin(cf_origin):
+                            cf_origin = ''
+                        if cf_origin and (not camera_gateway or camera_gateway.origin != cf_origin):
+                            manager.ensure_cloudflare_camera_gateway(force_reattach=True)
+                            camera_gateway = getattr(manager, 'ios_camera_gateway', None)
+                            if camera_gateway and getattr(camera_gateway, 'started', None):
+                                camera_gateway.started.wait(timeout=3.0)
+                                wait_until = time.monotonic() + 5.0
+                                while not getattr(camera_gateway, 'ready', False) and time.monotonic() < wait_until:
+                                    time.sleep(0.15)
+                    except Exception:
+                        pass
 
                     if camera_gateway and camera_gateway.ready and role_str == 'IOS':
 
@@ -918,7 +976,7 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
-                        result = create_join_invitation(manager, account, manager.preparation.current(account)['preparation_id'])
+                        result = create_join_invitation(manager, account, manager.preparation.current(account)['preparation_id'], ttl=3600)
 
 
 
@@ -930,11 +988,16 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
-                        origin = (camera_gateway.origin if camera_gateway and camera_gateway.ready else os.environ.get('STRICTRECORDS_COMPANION_ORIGIN','').strip()) or f'http://{get_local_ip()}:{self.server.server_port}'
+                        origin = (
+                            (camera_gateway.origin if camera_gateway and getattr(camera_gateway, 'ready', False) else '')
+                            or cf_origin
+                            or os.environ.get('STRICTRECORDS_COMPANION_ORIGIN', '').strip()
+                            or f'http://{get_local_ip()}:{self.server.server_port}'
+                        )
 
 
 
-                        result = manager.preparation.invite(account, body.get('role'), origin)
+                        result = manager.preparation.invite(account, body.get('role'), origin, ttl=3600)
 
 
 
@@ -943,38 +1006,18 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                             inv = result.get('invitation', {})
-
-
-
-                            inv['https_verified'] = False
-
-
-
-                            inv['purpose'] = 'IOS_TIMER_ONLY_FALLBACK'
-
-
-
-                            inv['warning'] = 'Local network timer pairing only. HTTPS probe failed. Browser camera access requires verified HTTPS.'
-
-
-
-                            inv['verification_details'] = getattr(camera_gateway, 'verification_details', {}) if camera_gateway else {
-
-
-
-                                'hostname': '', 'dns_resolved': False, 'https_reachable': False,
-
-
-
-                                'companion_route_ok': False, 'wss_signaling_ok': False,
-
-
-
-                                'error': getattr(manager, 'ios_camera_configuration_error', 'Trusted iOS camera HTTPS domain is not configured.')
-
-
-
-                            }
+                            if cf_origin and origin == cf_origin:
+                                inv['https_verified'] = True
+                                inv['purpose'] = 'CLOUDFLARE_TUNNEL_COMPANION'
+                            else:
+                                inv['https_verified'] = False
+                                inv['purpose'] = 'IOS_TIMER_ONLY_FALLBACK'
+                                inv['warning'] = 'Local network timer pairing only. HTTPS probe failed. Browser camera access requires verified HTTPS.'
+                                inv['verification_details'] = getattr(camera_gateway, 'verification_details', {}) if camera_gateway else {
+                                    'hostname': '', 'dns_resolved': False, 'https_reachable': False,
+                                    'companion_route_ok': False, 'wss_signaling_ok': False,
+                                    'error': getattr(manager, 'ios_camera_configuration_error', 'Trusted iOS camera HTTPS domain is not configured.')
+                                }
 
 
 
@@ -1130,7 +1173,7 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
-                    result = create_join_invitation(manager, account, body.get('preparation_id'))
+                    result = create_join_invitation(manager, account, body.get('preparation_id'), ttl=3600)
 
 
 
@@ -2286,9 +2329,68 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_youtube_reward(self,path,body=None,query=None):
 
-
-
         from core.entertainment_reward_engine import EntertainmentRewardEngine
+        from core.youtube_anti_tampering_engine import YouTubeAntiTamperingEngine, now_ist
+
+        body, query = body or {}, query or {}
+        account_id = body.get('account_id') or (query.get('account_id', ['user_lok'])[0] if isinstance(query.get('account_id'), list) else query.get('account_id', 'user_lok'))
+        action = 'activate' if (path.endswith('/start') or path.endswith('/activate')) else 'stop' if path.endswith('/stop') else 'state'
+        reward_id = body.get('reward_id')
+
+        yt_engine = YouTubeAntiTamperingEngine.get_instance(self.db)
+        active_penalties = yt_engine.get_active_penalties()
+
+        # Priority 1: Check if any anti-tampering penalty is active
+        if active_penalties.get("effective_lock_active"):
+            if action in ('activate', 'stop'):
+                self._send_json({
+                    "success": False,
+                    "code": "TAMPERING_PENALTY_ACTIVE",
+                    "error": f"YouTube is locked due to active penalty: {active_penalties.get('effective_lock_reason')}"
+                }, status=403)
+                return
+            elif action == 'state':
+                self._send_json({
+                    "success": True,
+                    "is_active": False,
+                    "penalty_active": True,
+                    "decision": "BLOCK",
+                    "error": f"YouTube is locked due to active penalty: {active_penalties.get('effective_lock_reason')}",
+                    "active_session": None,
+                    "available_rewards": [],
+                    "total_available": 0,
+                    "remaining_seconds": 0,
+                    "penalties": active_penalties,
+                })
+                return
+
+        # Check YouTube Anti-Tampering Engine claims
+        if reward_id and (reward_id.startswith('yt_sched') or reward_id.startswith('yt_points')):
+            if action == 'activate':
+                if reward_id.startswith('yt_sched'):
+                    claim_res = yt_engine.claim_scheduled_reward(account_id=account_id)
+                else:
+                    pts = self.restriction_mgr.get_points_status() if self.restriction_mgr else {"current_score": 0, "required_score": 80}
+                    claim_res = yt_engine.claim_points_based_reward(
+                        account_id=account_id,
+                        current_score=int(pts.get("current_score", 0)),
+                        required_score=int(pts.get("required_score", 80))
+                    )
+                if self.restriction_mgr:
+                    self.restriction_mgr._last_policy_reconcile_attempt['youtube'] = 0
+                    self.restriction_mgr.reconcile_browser_policies_if_needed()
+                status_code = 200 if claim_res.get("success") else 400
+                self._send_json(claim_res, status=status_code)
+                return
+            elif action == 'stop':
+                active_ent = self.db.get_active_youtube_reward_entitlement(account_id, now_ist().isoformat())
+                if active_ent:
+                    self.db.update_youtube_reward_entitlement(active_ent["entitlement_id"], is_consumed=1)
+                if self.restriction_mgr:
+                    self.restriction_mgr._last_policy_reconcile_attempt['youtube'] = 0
+                    self.restriction_mgr.reconcile_browser_policies_if_needed()
+                self._send_json({"success": True, "stopped": True})
+                return
 
 
 
@@ -2523,6 +2625,132 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
+
+    def _handle_youtube_policy(self, path: str, query=None):
+        """GET /api/youtube/reward_policy handler returning authoritative status for Windows EXE, Dashboard & Extension."""
+        from core.youtube_anti_tampering_engine import YouTubeAntiTamperingEngine, now_ist
+        query = query or {}
+        account_id = query.get('account_id', ['user_lok'])[0] if isinstance(query.get('account_id'), list) else query.get('account_id', 'user_lok')
+        
+        yt_engine = YouTubeAntiTamperingEngine.get_instance(self.db)
+        
+        pts = {"current_score": 0, "required_score": 80}
+        if self.restriction_mgr:
+            try:
+                pts = self.restriction_mgr.get_points_status()
+            except Exception:
+                pass
+        current_score = int(pts.get("current_score", 0))
+        required_score = int(pts.get("required_score", 80))
+        
+        now_dt = now_ist()
+        now_iso = now_dt.isoformat()
+        eval_res = yt_engine.evaluate_youtube_access(current_score, required_score, account_id, now_dt)
+        sched = yt_engine.get_or_init_schedule_state(account_id, now_dt)
+        penalties = yt_engine.get_active_penalties(now_dt)
+        ext_integrity = yt_engine.get_extension_integrity_status()
+        incidents = self.db.get_all_youtube_tampering_incidents(limit=25)
+        active_ent = self.db.get_active_youtube_reward_entitlement(account_id, now_iso)
+        
+        data = {
+            "success": True,
+            "decision": eval_res.get("decision", "BLOCK"),
+            "allowed": eval_res.get("allowed", False),
+            "reason": eval_res.get("reason", ""),
+            "statusText": eval_res.get("statusText", ""),
+            "scheduled_access": {
+                "anchor_date": sched.get("anchor_date"),
+                "next_eligible_date": sched.get("next_eligible_date"),
+                "unlock_time": "21:30 (9:30 PM IST)",
+                "is_scheduled_day": sched.get("is_scheduled_day", False),
+                "is_unlocked_now": sched.get("is_unlocked_now", False),
+                "can_claim_scheduled": sched.get("can_claim_scheduled", False),
+                "claimed_today": sched.get("claimed_today", False),
+                "last_claimed_date": sched.get("last_claimed_date"),
+                "last_claimed_timestamp": sched.get("last_claimed_timestamp"),
+            },
+            "points_access": {
+                "current_score": current_score,
+                "required_score": required_score,
+                "remaining_points_needed": max(0, required_score - current_score),
+                "score_eligible": current_score >= required_score,
+                "can_claim_points": (current_score >= required_score) and not penalties.get("effective_lock_active") and not active_ent,
+            },
+            "extension_integrity": ext_integrity,
+            "tampering_penalties": penalties,
+            "active_entitlement": active_ent,
+            "incident_history": incidents,
+        }
+        self._send_json(data)
+
+    def _handle_youtube_anti_tampering_actions(self, path: str, body=None):
+        """POST action handlers for YouTube rewards, claims, anti-tampering reports and overrides."""
+        from core.youtube_anti_tampering_engine import YouTubeAntiTamperingEngine
+        body = body or {}
+        account_id = body.get('account_id', 'user_lok')
+        yt_engine = YouTubeAntiTamperingEngine.get_instance(self.db)
+        
+        if path == "/api/youtube/scheduled_reward/claim":
+            client_id = body.get('client_id', 'ANDROID_APK')
+            claim_request_id = body.get('claim_request_id')
+            res = yt_engine.claim_scheduled_reward(
+                account_id=account_id,
+                client_id=client_id,
+                claim_request_id=claim_request_id,
+            )
+            if res.get("success") and self.restriction_mgr:
+                self.restriction_mgr._last_policy_reconcile_attempt['youtube'] = 0
+                self.restriction_mgr.reconcile_browser_policies_if_needed()
+            status_code = 200 if res.get("success") else 400
+            self._send_json(res, status=status_code)
+            return
+
+        if path == "/api/youtube/points_reward/claim":
+            client_id = body.get('client_id', 'ANDROID_APK')
+            claim_request_id = body.get('claim_request_id')
+            pts = {"current_score": 0, "required_score": 80}
+            if self.restriction_mgr:
+                try:
+                    pts = self.restriction_mgr.get_points_status()
+                except Exception:
+                    pass
+            current_score = int(pts.get("current_score", 0))
+            required_score = int(pts.get("required_score", 80))
+            res = yt_engine.claim_points_based_reward(
+                account_id=account_id,
+                current_score=current_score,
+                required_score=required_score,
+                client_id=client_id,
+                claim_request_id=claim_request_id,
+            )
+            if res.get("success") and self.restriction_mgr:
+                self.restriction_mgr._last_policy_reconcile_attempt['youtube'] = 0
+                self.restriction_mgr.reconcile_browser_policies_if_needed()
+            status_code = 200 if res.get("success") else 400
+            self._send_json(res, status=status_code)
+            return
+
+        if path == "/api/youtube/tampering/report":
+            event_type = body.get("event_type", "EXTENSION_DISABLED")
+            browser = body.get("browser", "chrome.exe")
+            details = body.get("details", "")
+            incident = yt_engine.record_extension_tampering(event_type=event_type, browser=browser, details=details)
+            yt_engine.close_open_youtube_tabs()
+            if self.restriction_mgr:
+                self.restriction_mgr._last_policy_reconcile_attempt['youtube'] = 0
+                self.restriction_mgr.reconcile_browser_policies_if_needed()
+            self._send_json({"success": True, "incident": incident})
+            return
+
+        if path == "/api/youtube/tampering/override":
+            incident_id = body.get("incident_id")
+            override_reason = body.get("override_reason", "Administrative override")
+            success = self.db.override_youtube_tampering_incident(incident_id, override_reason=override_reason)
+            if self.restriction_mgr:
+                self.restriction_mgr._last_policy_reconcile_attempt['youtube'] = 0
+                self.restriction_mgr.reconcile_browser_policies_if_needed()
+            self._send_json({"success": bool(success)})
+            return
 
     def _handle_youtube_educational(self, path: str, body=None, query=None):
 
@@ -4085,10 +4313,9 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                 result = engine.activate_session(body.get('gym_activity_id'), account_id=principal.account_id,
-
-
-
-                    expected_revision=revision,request_id=body.get('request_id'))
+                    expected_revision=revision,request_id=body.get('request_id'),
+                    gym_place_id=str(body.get('gym_place_id') or body.get('verified_place_id') or ''),
+                    location_context=body.get('location_context'))
 
 
 
@@ -4098,31 +4325,21 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
                 result = engine.reconcile_offline_activation(
 
-
-
                     body.get('gym_activity_id'),
-
-
 
                     body.get('activation_time_ms'),
 
-
-
                     body.get('request_id'),
-
-
 
                     session_id=body.get('session_id'),
 
-
-
                     account_id=principal.account_id,
-
-
 
                     timezone=body.get('timezone', 'Asia/Kolkata'),
 
+                    gym_place_id=str(body.get('gym_place_id') or body.get('verified_place_id') or ''),
 
+                    location_context=body.get('location_context'),
 
                 )
 
@@ -4141,6 +4358,80 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                 result = engine.deactivate_early(principal.account_id,session_id=body.get('session_id'))
+
+            elif path == '/api/gym_mode/reconcile':
+                try:
+                    result = engine.state(principal.account_id)
+                except Exception as exc:
+                    result = {'success': False, 'error': str(exc)}
+
+            elif path == '/api/gym_mode/commitment':
+                from core.gym_commitment_manager import GymCommitmentManager
+                comm_mgr = GymCommitmentManager(self.db)
+                date_param = body.get('date')
+                result = dict(success=True, commitment=comm_mgr.get_dashboard_status(principal.account_id, date=date_param))
+
+            elif path == '/api/gym_mode/confirm_commitment':
+                from core.gym_commitment_manager import GymCommitmentManager
+                comm_mgr = GymCommitmentManager(self.db)
+                act_id = body.get('gym_activity_id')
+                if not act_id:
+                    raise GymDecisionError('INVALID_ACTIVATION', 'Supply a valid gym_activity_id', 400)
+                comm = comm_mgr.create_or_activate_commitment(
+                    account_id=principal.account_id,
+                    gym_activity_id=act_id,
+                    scheduled_date=body.get('date'),
+                    device_id=body.get('device_id', 'windows_lok_pc'),
+                    start_time=body.get('start_time'),
+                    end_time=body.get('end_time'),
+                    deadline_iso=body.get('evidence_deadline'),
+                )
+                result = dict(success=True, commitment=comm)
+
+            elif path == '/api/gym_mode/submit_evidence':
+                from core.gym_commitment_manager import GymCommitmentManager
+                comm_mgr = GymCommitmentManager(self.db)
+                cid = body.get('commitment_id') or body.get('gym_activity_id')
+                if not cid:
+                    raise GymDecisionError('INVALID_COMMITMENT', 'Supply commitment_id or gym_activity_id', 400)
+                result = comm_mgr.submit_evidence(
+                    commitment_id_or_activity_id=cid,
+                    account_id=principal.account_id,
+                    evidence_id=body.get('evidence_id'),
+                    file_path=body.get('file_path'),
+                    sha256_hash=body.get('sha256_hash'),
+                    evidence_type=body.get('evidence_type', 'PHOTO'),
+                    wearable_workout_id=body.get('wearable_workout_id'),
+                    device_id=body.get('device_id', 'windows_lok_pc'),
+                    is_offline=bool(body.get('is_offline', False)),
+                    sync_failed=bool(body.get('sync_failed', False)),
+                    ai_pending=bool(body.get('ai_pending', True)),
+                )
+
+            elif path == '/api/gym_mode/cancel_commitment':
+                from core.gym_commitment_manager import GymCommitmentManager
+                comm_mgr = GymCommitmentManager(self.db)
+                cid = body.get('commitment_id') or body.get('gym_activity_id')
+                if not cid:
+                    raise GymDecisionError('INVALID_COMMITMENT', 'Supply commitment_id or gym_activity_id', 400)
+                result = comm_mgr.cancel_commitment_with_authorization(
+                    commitment_id_or_activity_id=cid,
+                    account_id=principal.account_id,
+                    reason=body.get('reason', 'Authorized cancellation'),
+                    actor=body.get('actor', principal.account_id),
+                )
+
+            elif path == '/api/gym_mode/evaluate_deadlines':
+                from core.gym_commitment_manager import GymCommitmentManager
+                comm_mgr = GymCommitmentManager(self.db)
+                eval_res = comm_mgr.evaluate_deadlines(account_id=principal.account_id)
+                result = dict(success=True, evaluated=eval_res)
+
+            elif path == '/api/gym_mode/history':
+                from core.gym_commitment_manager import GymCommitmentManager
+                comm_mgr = GymCommitmentManager(self.db)
+                history = comm_mgr.get_activity_history(account_id=principal.account_id)
+                result = dict(success=True, history=history)
 
 
 
@@ -5230,62 +5521,22 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                         if taufa_failed_technically:
-
-
-
-                            logger.info("Executing authoritative OpenAI Multi-Profile sequential fallback for submission %s", accepted["submission_id"])
-
-
-
-                            from core.openai_fallback_validator import OpenAiMultiProfileManager
-
-
-
-                            fb_res = OpenAiMultiProfileManager.get_instance(db=self.db).validate_with_sequential_fallback(
-
-
-
+                            logger.info("Executing authoritative Multi-Tier AI Fallback Coordinator (OpenAI -> Ollama) for submission %s", accepted["submission_id"])
+                            from core.ai_fallback_coordinator import get_ai_fallback_coordinator
+                            master_outcome = get_ai_fallback_coordinator().validate_submission(
                                 submission_id=accepted["submission_id"],
-
-
-
                                 category=accepted["category"],
-
-
-
                                 description=accepted["description"],
-
-
-
                                 images=images,
-
-
-
                                 image_filenames=image_filenames,
-
-
-
-                                window_start=accepted.get("window_start"),
-
-
-
-                                window_end=accepted.get("window_end"),
-
-
-
-                                submission_timestamp=accepted["accepted_at"],
-
-
-
-                                activity_id=activity_id,
-
-
-
+                                metadata={
+                                    "window_start": accepted.get("window_start"),
+                                    "window_end": accepted.get("window_end"),
+                                    "submission_timestamp": accepted["accepted_at"],
+                                    "activity_id": activity_id,
+                                },
                             )
-
-
-
-                            ai_rev = fb_res.as_review(activity_id, accepted["evidence_id"])
+                            ai_rev = master_outcome.to_review_dict(activity_id, accepted["evidence_id"])
 
 
 
@@ -5383,7 +5634,37 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
                     ai_rev["evidence_id"] = accepted["evidence_id"]
 
-
+                # Global Location Gate for location-dependent evidence when location verification is active
+                task_upper = str(accepted.get("task_type") or "HOURLY").strip().upper()
+                loc_ctx = accepted.get("location_context")
+                req_loc = bool(accepted.get("require_location", False))
+                if (task_upper in ("GYM", "TRAVEL", "COLLEGE", "OFFICE") or req_loc) and (req_loc or loc_ctx is not None):
+                    from core.global_location_engine import evaluate_location_for_activity
+                    exp_cats = (
+                        ["GYM"] if task_upper == "GYM"
+                        else (["TRAVEL"] if task_upper == "TRAVEL"
+                              else (["COLLEGE", "OFFICE"] if task_upper in ("COLLEGE", "OFFICE") else [str(accepted.get("category") or "CUSTOM")]))
+                    )
+                    loc_eval = evaluate_location_for_activity(
+                        self.db,
+                        account_id=accepted.get("account_id") or "user_lok",
+                        activity_type=task_upper,
+                        selected_place_id=str(accepted.get("verified_place_id") or ""),
+                        expected_categories=exp_cats,
+                        gps_fix=loc_ctx if isinstance(loc_ctx, dict) else None,
+                        require_location=True,
+                        device_id=accepted.get("source_device_id") or "android_phone",
+                        activity_id=activity_id,
+                        submission_id=accepted.get("submission_id") or "",
+                        record_event=True,
+                    )
+                    ai_rev["location_verification"] = loc_eval
+                    if not loc_eval.get("verified"):
+                        ai_rev["decision"] = loc_eval.get("status") or "LOCATION_REQUIRED"
+                        ai_rev["approved"] = False
+                        ai_rev["awarded_points"] = 0
+                        ai_rev["proposed_points"] = 0
+                        ai_rev["reasons"] = [loc_eval.get("explanation") or "Location verification required before evaluation."]
 
                 self.db.save_strictbot_ai_review(ai_rev)
 
@@ -5587,15 +5868,13 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
                     elif validation in ("PROVISIONAL_REJECT", "REJECTED"):
 
-
-
                         validation = "REJECTED"
 
+                    elif validation in ("LOCATION_REQUIRED", "OUTSIDE_REGISTERED_GEOFENCE", "GPS_UNAVAILABLE"):
 
+                        validation = str(validation)
 
                     else:
-
-
 
                         validation = "NEEDS_REVIEW"
 
@@ -6537,6 +6816,26 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
+        if payload.get("_submission_type") == "GYM" and accepted.get("success"):
+            try:
+                from core.gym_commitment_manager import GymCommitmentManager
+                act_id = payload.get("activity_id") or payload.get("task_id")
+                ev_id = accepted.get("evidence_id")
+                sha_hash = accepted.get("sha256") or accepted.get("sha256_hash")
+                commit_mgr = GymCommitmentManager(self.db)
+                commit = commit_mgr.get_commitment(act_id or account_id, account_id)
+                if commit:
+                    commit_mgr.submit_evidence(
+                        commit["commitment_id"],
+                        account_id=account_id,
+                        evidence_id=ev_id,
+                        sha256_hash=sha_hash,
+                        evidence_type="PHOTO",
+                        device_id=device_id,
+                        ai_pending=True,
+                    )
+            except Exception as e:
+                logger.debug("Auto-link gym evidence to commitment error: %s", e)
         self._send_json(accepted, status=200 if accepted.get("deduplicated") else 201)
 
 
@@ -7021,7 +7320,7 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
-                error = android_attempt_error(payload) if isinstance(payload, dict) else "INVALID_MEASUREMENTS"
+                error = android_attempt_error(payload, db=self.db, account_id=account_id) if isinstance(payload, dict) else "INVALID_MEASUREMENTS"
 
 
 
@@ -8223,7 +8522,7 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
 
-
+        from datetime import datetime
 
         parsed = urllib.parse.urlparse(self.path)
 
@@ -8235,13 +8534,114 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
         qs = urllib.parse.parse_qs(parsed.query)
 
+        if path.startswith('/api/notification-'):
+            from core.notification_api import dispatch as notification_dispatch
+            if notification_dispatch(self, 'GET', path, qs):
+                return
 
+        if path.startswith('/api/prebooking/'):
+            from core.prebooking_api import dispatch as prebooking_dispatch, read_body as prebooking_body
+            try:
+                attachment_body = prebooking_body(self) if "GET" == "POST" else None
+            except (ValueError, UnicodeDecodeError) as error:
+                self._send_json({'success': False, 'error': str(error)}, status=400)
+                return
+            if prebooking_dispatch(self, "GET", path, qs, attachment_body):
+                return
+
+        # StrictRecords Professional Web Proctoring Portal Endpoints
+        if path.startswith('/api/proctor/local_host/'):
+            from windows.strict_local_proctor_host import handle_local_proctor_host_request
+            if handle_local_proctor_host_request(self, "GET", path, qs):
+                return
+
+        if path.startswith('/api/proctor/'):
+            from core.proctoring_portal_api import dispatch_proctor_api
+            if dispatch_proctor_api(self, "GET", path, qs):
+                return
+
+        if path in ('/proctor', '/proctor/', '/proctor/portal', '/strict-session/portal'):
+            dist_index = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'strictfocus', 'imported-session-ui', 'dist', 'index.html')
+            if os.path.isfile(dist_index):
+                with open(dist_index, 'rb') as f:
+                    raw = f.read()
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('Content-Length', str(len(raw)))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Permissions-Policy', 'camera=(self), microphone=(), display-capture=(self), fullscreen=(self)')
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+        if path in ('/proctor/join', '/proctor/join/'):
+            from core.strict_ios_camera_client import HTML
+            page = HTML.replace('/ios-camera/client.js', '/ios-camera/join.js')
+            raw = page.encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(raw)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Permissions-Policy', 'camera=(self), microphone=(), display-capture=(self), fullscreen=(self)')
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
+        if path.startswith('/assets/') or path.startswith('/proctor/assets/'):
+            asset_rel = path.split('/assets/', 1)[1]
+            dist_asset = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'strictfocus', 'imported-session-ui', 'dist', 'assets', asset_rel)
+            if os.path.isfile(dist_asset):
+                ct = 'application/javascript' if dist_asset.endswith('.js') else                      'text/css' if dist_asset.endswith('.css') else                      'font/woff2' if dist_asset.endswith('.woff2') else                      'font/woff' if dist_asset.endswith('.woff') else                      'image/png' if dist_asset.endswith('.png') else 'application/octet-stream'
+                with open(dist_asset, 'rb') as f:
+                    raw = f.read()
+                self.send_response(200)
+                self.send_header('Content-Type', ct)
+                self.send_header('Content-Length', str(len(raw)))
+                self.send_header('Cache-Control', 'public, max-age=31536000, immutable')
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+        if path.startswith('/api/family_mode/'):
+            from core.family_mode_api import dispatch as family_mode_dispatch
+            if family_mode_dispatch(self, "GET", path, qs):
+                return
+
+        if path.startswith('/api/bath/reschedule'):
+            from core.bath_reschedule_api import dispatch as bath_reschedule_dispatch
+            if bath_reschedule_dispatch(self, "GET", path, qs):
+                return
+
+        if path.startswith('/api/health/'):
+            from core.health_api import dispatch as _health_dispatch
+            if _health_dispatch(self, 'GET', path, qs):
+                return
+
+        if path.startswith('/api/hydration/'):
+            from core.hydration_api import dispatch as _hydration_dispatch
+            if _hydration_dispatch(self, 'GET', path, qs):
+                return
+
+        if path.startswith('/api/face/') or path == '/api/places' or path.startswith('/api/places/'):
+            from core.face_places_api import dispatch as _fp_dispatch
+            if _fp_dispatch(self, 'GET', path, qs):
+                return
+
+        if path.startswith('/api/marketplace/') or path.startswith('/api/coins/'):
+            from core.marketplace_api import dispatch as marketplace_dispatch
+            if marketplace_dispatch(self, 'GET', path, qs):
+                return
+
+        if path.startswith('/api/gemini-help/'):
+            from core.gemini_help_api import dispatch as gemini_help_dispatch
+            if gemini_help_dispatch(self, 'GET', path, qs):
+                return
 
         if path=='/strict-session/companion':
 
 
 
-            if qs.get('preparation_id') or 'preparation_id' in parsed.query:
+            if qs.get('preparation_id') or 'preparation_id' in parsed.query or 'ios' in parsed.query.lower():
 
 
 
@@ -8593,6 +8993,28 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
+        if path == "/api/ai/ollama/config":
+            try:
+                from core.ollama_validator import OllamaManager
+                meta = OllamaManager.get_instance().get_safe_metadata()
+                self._send_json({"success": True, "ollama": meta})
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, status=500)
+            return
+
+        if path == "/api/ocr/status":
+            try:
+                from core.ocr_engine import get_ocr_engine
+                engine = get_ocr_engine()
+                self._send_json({
+                    "success": True,
+                    "active_engine": engine.get_active_provider_name(),
+                    "available": True,
+                })
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, status=500)
+            return
+
         if path in ("/api/ai/config", "/api/ai/profiles"):
 
 
@@ -8610,9 +9032,11 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                 meta = mgr.get_safe_metadata()
-
-
-
+                try:
+                    from core.ollama_validator import OllamaManager
+                    meta["ollama"] = OllamaManager.get_instance().get_safe_metadata()
+                except Exception:
+                    pass
                 self._send_json({"success": True, **meta})
 
 
@@ -9782,8 +10206,8 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
             state = self.engine.get_full_day_state(date, is_dev_mode=dev_mode)
-
-
+            if isinstance(state, dict):
+                state["ledger_generation"] = self.db.get_ledger_generation(is_dev_mode=dev_mode)
 
             self._send_json(state)
 
@@ -11222,6 +11646,78 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
         if path == "/api/admin/verify_session":
+
+
+
+            auth_hdr = str(self.headers.get("Authorization") or self.headers.get("authorization") or "")
+
+
+
+            if auth_hdr.lower().startswith("bearer "):
+
+
+
+                from core.admin_auth_guard import verify_admin_request
+
+
+
+                ok, payload, status = verify_admin_request(
+
+
+
+                    self,
+
+
+
+                    action_name="/api/admin/verify_session",
+
+
+
+                    db=self.db,
+
+
+
+                )
+
+
+
+                if ok:
+
+
+
+                    self._send_json({
+
+
+
+                        "valid": True,
+
+
+
+                        "admin_user": payload.get("email") or payload.get("uid"),
+
+
+
+                        "auth_method": payload.get("auth_method"),
+
+
+
+                        "session": payload,
+
+
+
+                    })
+
+
+
+                else:
+
+
+
+                    self._send_json({"valid": False, **payload}, status=status)
+
+
+
+                return
 
 
 
@@ -13797,6 +14293,28 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
+        if path == "/api/wakeup/submission/status":
+            from core.wakeup_vision_api import dispatch as wakeup_vision_dispatch
+            if wakeup_vision_dispatch(self, "GET", path, qs):
+                return
+
+        if path == "/api/auth/firebase/status":
+            from core.firebase_desktop_auth import FirebaseDesktopAuthManager
+            mgr = FirebaseDesktopAuthManager(db=self.db)
+            mgr.restore_session(online=False)
+            self._send_json(mgr.get_status())
+            return
+
+        if path == "/api/preferences/ui":
+            cli = getattr(self, "firebase_sync_client", None)
+            if cli is not None:
+                prefs = cli.get_ui_preferences()
+            else:
+                from core.firebase_sync_client import WindowsFirebaseSyncClient
+                prefs = WindowsFirebaseSyncClient(db=self.db).get_ui_preferences()
+            self._send_json({"success": True, **prefs})
+            return
+
         # ── Wake-Up State Machine & Visual Checklist GET Route (Sections 3-7) ──
 
 
@@ -13846,13 +14364,11 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
         if path in ("/api/rewards/youtube/status", "/api/rewards/entertainment/status"):
-
-
-
             self._handle_youtube_reward(path, query=qs)
+            return
 
-
-
+        if path in ("/api/youtube/reward_policy", "/api/rewards/youtube/policy", "/api/youtube/policy"):
+            self._handle_youtube_policy(path, query=qs)
             return
 
 
@@ -13913,14 +14429,9 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
-        if path == "/api/gym_mode/status":
-
-
-
-            self._handle_gym_request(path,{})
-
-
-
+        if path in ("/api/gym_mode/status", "/api/gym_mode/commitment", "/api/gym_mode/history"):
+            query_body = {k: (v[0] if isinstance(v, list) and v else v) for k, v in (qs or {}).items()}
+            self._handle_gym_request(path, query_body)
             return
 
 
@@ -13949,7 +14460,9 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
-                self._send_json(dict(success=True,decision=DailyGymDecision(self.db).get(principal.account_id,day)))
+                settings = self.db.get_settings(principal.account_id)
+                self._send_json(dict(success=True,decision=DailyGymDecision(self.db).get(principal.account_id,day),
+                                     gym_missed_penalty=int(settings.gym_missed_penalty)))
 
 
 
@@ -14460,6 +14973,15 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
+
+        if path == "/api/admin/points/reset_audit":
+            if not self._authorize_admin_request(query=qs):
+                return
+            uid = qs.get("account_id", [qs.get("user_id", [None])[0]])[0]
+            limit = int(qs.get("limit", [50])[0])
+            audits = self.db.get_admin_points_reset_audit(account_id=uid, limit=limit)
+            self._send_json({"success": True, "audits": audits, "ledger_generation": self.db.get_ledger_generation(uid or "user_lok")})
+            return
 
         if path in ("/api/transactions", "/api/score/transactions", "/api/ledger/transactions"):
 
@@ -16089,6 +16611,18 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
+            try:
+                mgr = self.strict_session_manager
+                prep = mgr.preparation.current(account)
+                pid = prep['preparation_id']
+                existing_ios_inv = mgr.preparation.links.get((pid, 'IOS'))
+                if existing_ios_inv and not existing_ios_inv.get('https_verified'):
+                    gw = getattr(mgr, 'ios_camera_gateway', None)
+                    if gw and gw.ready:
+                        from core.strict_ios_join import create_join_invitation
+                        create_join_invitation(mgr, account, pid, ttl=3600)
+            except Exception:
+                pass
             self._send_json(self.strict_session_manager.preparation.state(account));return
 
 
@@ -16288,6 +16822,29 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
+
+        if path == "/api/sync/firebase/status":
+            cli = getattr(self, "firebase_sync_client", None) or getattr(self, "supabase_sync_client", None)
+            self._send_json({"success": True, "firebase": cli.get_status() if cli else {"configured": False, "provider": "firebase_firestore"}})
+            return
+
+        if path == "/api/sync/firebase/public_config":
+            cli = getattr(self, "firebase_sync_client", None)
+            cfg = cli.get_public_config() if (cli and hasattr(cli, "get_public_config")) else {"configured": False}
+            self._send_json({"success": True, **cfg})
+            return
+
+        if path == "/api/sync/supabase/status":
+            cli = getattr(self, "firebase_sync_client", None) or getattr(self, "supabase_sync_client", None)
+            self._send_json({"success": True, "supabase": cli.get_status() if cli else {"configured": False}, "firebase": cli.get_status() if cli else {"configured": False}})
+            return
+
+        if path == "/api/system/resources":
+            mon = getattr(self, "resource_monitor", None)
+            snap = mon.get_snapshot() if mon else {}
+            ram_stats = self.ram_optimizer.get_memory_stats() if getattr(self, "ram_optimizer", None) else {}
+            self._send_json({"success": True, "resources": snap, "memory": ram_stats})
+            return
 
         if path == "/api/system/memory":
 
@@ -16632,6 +17189,96 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
+
+        if path == "/api/strict_session/notepad/active":
+            try:
+                query_params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                req_sess = query_params.get("session_id", [None])[0]
+                req_user = query_params.get("user_id", ["user_lok"])[0]
+
+                active_sess = None
+                if self.strict_session_manager and self.strict_session_manager.session_id:
+                    active_sess = self.strict_session_manager.session_id
+                else:
+                    db_sess = self.db.get_active_strict_session()
+                    if db_sess:
+                        active_sess = db_sess.get("session_id")
+                effective_session = req_sess or active_sess or "session_default"
+
+                now_dt = datetime.now()
+                curr_hour = now_dt.hour
+                hourly_slot_id = f"slot_{curr_hour:02d}:00-{(curr_hour+1)%24:02d}:00"
+
+                note = self.db.get_active_session_note(session_id=effective_session, user_id=req_user)
+                if not note:
+                    note_id = f"note_{uuid.uuid4().hex[:12]}"
+                    now_ts = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+                    note = self.db.save_session_note({
+                        "note_id": note_id,
+                        "user_id": req_user,
+                        "session_id": effective_session,
+                        "device_id": "windows_pc",
+                        "subject": "General Study",
+                        "title": "Study Notes",
+                        "content_md": "# Study Session Notes\n\n- Key concepts:\n- Progress:\n",
+                        "hourly_slot_id": hourly_slot_id,
+                        "sync_status": "SAVED_LOCALLY",
+                        "include_in_evidence": 1,
+                        "created_at": now_ts,
+                        "updated_at": now_ts,
+                    })
+                content = note.get("content_md", "")
+                word_count = len(re.findall(r"\b\w+\b", content))
+                char_count = len(content)
+                sha256_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+                self._send_json({
+                    "success": True,
+                    "note": note,
+                    "session_id": effective_session,
+                    "hourly_slot_id": hourly_slot_id,
+                    "word_count": word_count,
+                    "char_count": char_count,
+                    "sha256_hash": sha256_hash,
+                })
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                self._send_json({"success": False, "error": str(e)}, status=500)
+            return
+
+        if path == "/api/strict_session/notepad/list":
+            try:
+                query_params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                req_sess = query_params.get("session_id", [None])[0]
+                req_user = query_params.get("user_id", [None])[0]
+                notes = self.db.list_session_notes(session_id=req_sess, user_id=req_user)
+                self._send_json({"success": True, "notes": notes})
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                self._send_json({"success": False, "error": str(e)}, status=500)
+            return
+
+        if path == "/api/strict_session/notepad/snapshots":
+            try:
+                query_params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                req_sess = query_params.get("session_id", [None])[0]
+                req_slot = query_params.get("hourly_slot_id", [None])[0]
+                req_note = query_params.get("note_id", [None])[0]
+                req_ev = query_params.get("evidence_id", [None])[0]
+                snapshots = self.db.list_note_snapshots(
+                    session_id=req_sess,
+                    hourly_slot_id=req_slot,
+                    note_id=req_note,
+                    evidence_id=req_ev,
+                )
+                self._send_json({"success": True, "snapshots": snapshots})
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                self._send_json({"success": False, "error": str(e)}, status=500)
+            return
 
         self._send_json({"success": False, "error": f"Endpoint not found: {path}"}, status=404)
 
@@ -17487,7 +18134,234 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
         qs = urllib.parse.parse_qs(parsed.query)
 
+        if path.startswith('/api/notification-'):
+            from core.notification_api import dispatch as notification_dispatch
+            if notification_dispatch(self, 'POST', path, qs):
+                return
 
+        if path.startswith('/api/prebooking/'):
+            from core.prebooking_api import dispatch as prebooking_dispatch, read_body as prebooking_body
+            try:
+                attachment_body = prebooking_body(self) if "POST" == "POST" else None
+            except (ValueError, UnicodeDecodeError) as error:
+                self._send_json({'success': False, 'error': str(error)}, status=400)
+                return
+            if prebooking_dispatch(self, "POST", path, qs, attachment_body):
+                return
+
+        if path.startswith('/api/gemini-help/'):
+            from core.gemini_help_api import dispatch as gemini_help_dispatch
+            if gemini_help_dispatch(self, "POST", path, qs):
+                return
+
+        if path in ('/api/wakeup/vision/upload', '/api/wakeup/vision/analyze', '/api/wakeup/points/reconcile'):
+            from core.wakeup_vision_api import dispatch as wakeup_vision_dispatch
+            if wakeup_vision_dispatch(self, "POST", path, qs):
+                return
+
+        if path in ('/api/auth/firebase/restore', '/api/auth/firebase/sign_in', '/api/auth/firebase/sign_out', '/api/auth/firebase/import_google_client'):
+            from core.firebase_desktop_auth import FirebaseDesktopAuthManager
+            mgr = FirebaseDesktopAuthManager(db=self.db)
+            if path.endswith('/sign_out'):
+                res = mgr.sign_out()
+                self._send_json(res)
+            elif path.endswith('/import_google_client'):
+                try:
+                    body_len = int(self.headers.get("Content-Length", "0") or 0)
+                    raw = self.rfile.read(body_len).decode("utf-8") if body_len > 0 else "{}"
+                    payload = json.loads(raw or "{}")
+                except Exception as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+                    return
+                res = mgr.import_google_desktop_client_config(
+                    str(payload.get("config") or payload.get("client_id") or ""),
+                    str(payload.get("client_secret") or ""),
+                )
+                self._send_json(res, status=200 if res.get("success") else 400)
+            elif path.endswith('/restore'):
+                res = mgr.restore_session(online=True)
+                cli = getattr(self, "firebase_sync_client", None)
+                if res.get("authenticated") and cli:
+                    threading.Thread(target=cli.sync_once, daemon=True).start()
+                self._send_json(res)
+            else:
+                if not mgr.google_client_id:
+                    self._send_json(
+                        {
+                            "login_state": "Login failed",
+                            "authenticated": False,
+                            "needs_google_client_config": True,
+                            "last_error": "Desktop Google OAuth client is not configured yet. Import your Google Cloud Desktop OAuth JSON first.",
+                        },
+                        status=400,
+                    )
+                    return
+                try:
+                    res = mgr.start_system_browser_login(timeout_seconds=90, open_browser=True)
+                    cli = getattr(self, "firebase_sync_client", None)
+                    if res.get("authenticated") and cli:
+                        threading.Thread(target=cli.sync_once, daemon=True).start()
+                    self._send_json(res, status=200 if res.get("authenticated") else 400)
+                except Exception as exc:
+                    self._send_json({"login_state": "Login failed", "authenticated": False, "last_error": str(exc)}, status=400)
+            return
+
+        if path == "/api/preferences/ui":
+            try:
+                body_len = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(body_len).decode("utf-8") if body_len > 0 else "{}"
+                payload = json.loads(raw or "{}")
+            except Exception as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+            theme_mode = str(payload.get("theme_mode") or "dark").strip().lower()
+            if theme_mode not in ("light", "dark"):
+                self._send_json({"success": False, "error": "theme_mode must be 'light' or 'dark'"}, status=400)
+                return
+            cli = getattr(self, "firebase_sync_client", None)
+            if cli is None:
+                from core.firebase_sync_client import WindowsFirebaseSyncClient
+                cli = WindowsFirebaseSyncClient(db=self.db)
+            res = cli.set_ui_preferences(theme_mode, push_cloud=True)
+            self._send_json(res)
+            return
+
+        # StrictRecords Professional Web Proctoring Portal Endpoints
+        if path.startswith('/api/proctor/local_host/'):
+            from windows.strict_local_proctor_host import handle_local_proctor_host_request
+            if handle_local_proctor_host_request(self, "POST", path, qs):
+                return
+
+        if path.startswith('/api/proctor/'):
+            from core.proctoring_portal_api import dispatch_proctor_api
+            if dispatch_proctor_api(self, "POST", path, qs):
+                return
+
+        if path.startswith('/api/family_mode/'):
+            from core.family_mode_api import dispatch as family_mode_dispatch
+            if family_mode_dispatch(self, "POST", path, qs):
+                cli = getattr(self, "firebase_sync_client", None)
+                if cli and cli.is_configured():
+                    threading.Thread(target=cli.push_workspace_records, daemon=True).start()
+                return
+
+        if path.startswith('/api/bath/reschedule'):
+            from core.bath_reschedule_api import dispatch as bath_reschedule_dispatch
+            if bath_reschedule_dispatch(self, "POST", path, qs):
+                return
+
+        if path.startswith('/api/marketplace/') or path.startswith('/api/coins/'):
+            from core.marketplace_api import dispatch as marketplace_dispatch
+            if marketplace_dispatch(self, "POST", path, qs):
+                return
+
+        if path == "/api/sync/firebase/configure":
+            cli = getattr(self, "firebase_sync_client", None)
+            if not cli:
+                self._send_json({"success": False, "error": "Firebase sync client unavailable"}, status=503)
+                return
+            try:
+                body_len = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(body_len).decode("utf-8") if body_len > 0 else "{}"
+                payload = json.loads(raw or "{}")
+            except Exception as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+            res = cli.configure(
+                project_id=str(payload.get("project_id") or ""),
+                api_key=str(payload.get("api_key") or ""),
+                app_id=str(payload.get("app_id") or ""),
+                workspace_id=str(payload.get("workspace_id") or "user_lok"),
+                email=str(payload.get("email") or ""),
+                password=str(payload.get("password") or ""),
+            )
+            self._send_json(res, status=200 if res.get("success") else 400)
+            return
+
+        if path == "/api/sync/firebase/sync_now" or path == "/api/sync/supabase/sync_now":
+            cli = getattr(self, "firebase_sync_client", None) or getattr(self, "supabase_sync_client", None)
+            res = cli.sync_once() if cli else {"success": False, "configured": False}
+            self._send_json(res)
+            return
+
+        if path in (
+            "/api/sync/firebase/sign_in",
+            "/api/sync/firebase/sign_in_anonymous",
+            "/api/sync/firebase/send_password_reset",
+            "/api/sync/firebase/sign_out",
+            "/api/sync/firebase/pair_code",
+            "/api/sync/firebase/register_member",
+        ):
+            cli = getattr(self, "firebase_sync_client", None)
+            if not cli:
+                self._send_json({"success": False, "error": "Firebase sync client unavailable"}, status=503)
+                return
+            try:
+                body_len = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(body_len).decode("utf-8") if body_len > 0 else "{}"
+                payload = json.loads(raw or "{}")
+            except Exception as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+            cli.seed_from_bundled_config()
+            if path == "/api/sync/firebase/sign_in":
+                res = cli.sign_in_with_password(
+                    str(payload.get("email") or ""),
+                    str(payload.get("password") or ""),
+                    create_if_missing=bool(payload.get("create_if_missing", True)),
+                )
+            elif path == "/api/sync/firebase/sign_in_anonymous":
+                res = cli.sign_in_anonymously()
+            elif path == "/api/sync/firebase/send_password_reset":
+                res = cli.send_password_reset(str(payload.get("email") or ""))
+            elif path == "/api/sync/firebase/sign_out":
+                res = cli.sign_out()
+            elif path == "/api/sync/firebase/pair_code":
+                res = cli.create_cloud_pair_code(ttl_minutes=int(payload.get("ttl_minutes") or 15))
+            else:
+                uid_val = str(payload.get("uid") or payload.get("firebase_uid") or "").strip()
+                ok = cli.register_member_uid(uid_val, device_name=str(payload.get("device_name") or "Android Companion")) if uid_val else False
+                res = {"success": ok, "uid": uid_val, **cli.get_public_config()}
+            if res.get("success") and path in ("/api/sync/firebase/sign_in", "/api/sync/firebase/sign_in_anonymous"):
+                threading.Thread(target=cli.sync_once, daemon=True).start()
+            self._send_json(res, status=200 if res.get("success") else 400)
+            return
+
+        if path.startswith('/api/health/'):
+            from core.health_api import dispatch as _health_dispatch, read_json_body as _health_body
+            try:
+                _hb = _health_body(self)
+            except (ValueError, UnicodeDecodeError) as _he:
+                self._send_json({'success': False, 'error': str(_he)}, status=400)
+                return
+            if _health_dispatch(self, 'POST', path, qs, _hb):
+                return
+
+        if path.startswith('/api/hydration/'):
+            from core.hydration_api import dispatch as _hydration_dispatch, read_json_body as _hydration_body
+            try:
+                _hb = _hydration_body(self)
+            except (ValueError, UnicodeDecodeError) as _he:
+                self._send_json({'success': False, 'error': str(_he)}, status=400)
+                return
+            if _hydration_dispatch(self, 'POST', path, qs, _hb):
+                cli = getattr(self, "firebase_sync_client", None)
+                if cli and cli.is_configured():
+                    threading.Thread(target=cli.push_workspace_records, daemon=True).start()
+                return
+
+        if path.startswith('/api/face/') or path == '/api/places' or path.startswith('/api/places/'):
+            from core.face_places_api import dispatch as _fp_dispatch, read_json_body as _fp_body
+            try:
+                _fpb = _fp_body(self)
+            except (ValueError, UnicodeDecodeError) as _fpe:
+                self._send_json({'success': False, 'error': str(_fpe)}, status=400)
+                return
+            if _fp_dispatch(self, 'POST', path, qs, _fpb):
+                cli = getattr(self, "firebase_sync_client", None)
+                if cli and cli.is_configured():
+                    threading.Thread(target=cli.push_workspace_records, daemon=True).start()
+                return
 
         if path.startswith('/api/client/'):
 
@@ -18130,6 +19004,66 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
+        if path == "/api/ai/ollama/config":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length)) if 0 < length <= 65536 else {}
+                from core.ollama_validator import OllamaManager
+                mgr = OllamaManager.get_instance()
+                test_flag = bool(body.get("test_connection", True))
+                cfg = mgr.save_config(body, test_connection=test_flag)
+                self._send_json({"success": True, "ollama": cfg.to_safe_dict()})
+            except Exception as e:
+                logger.exception("Failed to update /api/ai/ollama/config: %s", e)
+                self._send_json({"success": False, "error": str(e)}, status=500)
+            return
+
+        if path == "/api/ai/ollama/test":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length)) if 0 < length <= 65536 else {}
+                from core.ollama_validator import OllamaManager, OllamaCapabilityDetector
+                mgr = OllamaManager.get_instance()
+                cfg = mgr.get_config()
+                base_url = str(body.get("base_url") or cfg.base_url)
+                model_name = str(body.get("model_name") or cfg.model_name)
+                api_key = body.get("api_key") or (cfg.api_key if cfg.is_cloud() else None)
+                cap, diag, latency = OllamaCapabilityDetector.detect_capabilities(
+                    base_url=base_url,
+                    model_name=model_name,
+                    api_key=api_key,
+                    timeout=12.0
+                )
+                self._send_json({
+                    "success": True,
+                    "vision_support": cap,
+                    "diagnostic": diag,
+                    "latency_ms": latency,
+                    "is_connected": cap in ("VISION_SUPPORTED", "TEXT_ONLY"),
+                })
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, status=500)
+            return
+
+        if path == "/api/ocr/extract":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length)) if 0 < length <= 15 * 1024 * 1024 else {}
+                img_b64 = body.get("image_base64", "")
+                if not img_b64:
+                    self._send_json({"success": False, "error": "No image_base64 provided"}, status=400)
+                    return
+                import base64
+                img_bytes = base64.b64decode(img_b64)
+                from core.ocr_engine import get_ocr_engine
+                engine = get_ocr_engine()
+                sub_id = body.get("submission_id", "")
+                ocr_res = engine.extract_text_and_structure(img_bytes, submission_id=sub_id)
+                self._send_json({"success": True, "ocr": ocr_res.to_dict()})
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, status=500)
+            return
+
         if path == "/api/ai/probe_profiles":
 
 
@@ -18463,6 +19397,26 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                     )
+
+
+
+                    try:
+
+
+
+                        from core.reconcile_submissions import sync_resumable_upload_ledger_states
+
+
+
+                        sync_resumable_upload_ledger_states(self.db, resumable_upload_service)
+
+
+
+                    except Exception:
+
+
+
+                        pass
 
 
 
@@ -19023,29 +19977,12 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
             if path.endswith('/dismiss'):
-
-
-
                 result = spp.dismiss_persistent_alert(
-
-
-
                     admin_override=bool(body.get('admin_override', False)),
-
-
-
                     reason=str(body.get('reason') or ''),
-
-
-
+                    user_dismiss=bool(body.get('user_dismiss', False)),
                 )
-
-
-
                 self._send_json(result)
-
-
-
                 return
 
 
@@ -19406,7 +20343,7 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
-        if path in ('/api/planning/college','/api/gym/decision','/api/gym_mode/activate','/api/gym_mode/reconcile_offline','/api/gym_mode/deactivate','/api/gym_mode/reconcile'):
+        if path in ('/api/planning/college','/api/gym/decision','/api/gym_mode/activate','/api/gym_mode/reconcile_offline','/api/gym_mode/deactivate','/api/gym_mode/reconcile','/api/gym_mode/commitment','/api/gym_mode/confirm_commitment','/api/gym_mode/submit_evidence','/api/gym_mode/cancel_commitment','/api/gym_mode/evaluate_deadlines','/api/gym_mode/history'):
 
 
 
@@ -19419,13 +20356,16 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
         if path in ('/api/rewards/youtube/select','/api/rewards/youtube/start','/api/rewards/youtube/stop','/api/rewards/youtube/expire','/api/rewards/youtube/transfer', '/api/rewards/entertainment/start', '/api/rewards/entertainment/stop', '/api/rewards/entertainment/activate'):
-
-
-
             self._handle_youtube_reward(path, body)
+            return
 
-
-
+        if path in (
+            "/api/youtube/scheduled_reward/claim",
+            "/api/youtube/points_reward/claim",
+            "/api/youtube/tampering/report",
+            "/api/youtube/tampering/override",
+        ):
+            self._handle_youtube_anti_tampering_actions(path, body)
             return
 
 
@@ -20907,9 +21847,10 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                     head_movement_ok=body.get("head_movement_ok"),
-
-
-
+                    identity_verified=body.get("identity_verified"),
+                    face_count=body.get("face_count"),
+                    template_id=body.get("template_id") or body.get("registered_template_id"),
+                    user_id=body.get("user_id") or body.get("identity_user_id") or body.get("account_id"),
                     liveness_status=body.get("liveness_status"),
 
 
@@ -21591,30 +22532,23 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
             elif path == "/api/bath/cancel":
-
-
-
                 from core.daily_college_decision import DailyCollegeDecision
-
-
-
                 dcd = DailyCollegeDecision(self.db)
-
-
-
                 account = body.get("account_id") or "user_lok"
-
-
-
                 act_id = body.get("activity_id")
-
-
-
                 res = dcd.cancel_bath(account=account, date=date, activity_id=act_id)
-
-
-
                 self._send_json(res)
+
+            elif path in ("/api/schedule/bath/pc_usage_detected", "/api/bath/false_activity"):
+                from core.daily_college_decision import DailyCollegeDecision
+                dcd = DailyCollegeDecision(self.db)
+                account = body.get("account_id") or "user_lok"
+                date_val = body.get("date") or date or now_ist().date().isoformat()
+                act_id = body.get("activity_id")
+                detection = body.get("detection_info") or body
+                res = dcd.record_bath2_false_activity(account=account, date=date_val, activity_id=act_id, detection_info=detection)
+                status_code = 200 if res.get("success") else 400
+                self._send_json(res, status=status_code)
 
 
 
@@ -22388,84 +23322,35 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
             elif path == "/api/schedule/confirm":
 
-
-
                 from core.time_window_engine import TimeWindowEngine
-
-
-
                 from core.strictbot import StrictBot
-
-
+                req_arrival = now_ist()
+                req_id = str(body.get("request_id") or f"req_sched_{int(req_arrival.timestamp()*1000)}")
 
                 twe = TimeWindowEngine(self.db)
-
-
-
                 uid = body.get("account_id") or body.get("user_id") or "user_lok"
 
-
-
                 res = twe.confirm_next_day_schedule(
-
-
-
                     payload=body,
-
-
-
                     account_id=uid,
-
-
-
                     actor=body.get("actor", "USER"),
-
-
-
                     device_id=device_id,
-
-
-
+                    request_id=req_id,
+                    request_received_at=req_arrival,
                 )
 
-
-
                 if not res.get("success"):
-
-
-
                     status_code = 403 if res.get("is_locked") else 400
-
-
-
+                    res["request_id"] = req_id
                     self._send_json(res, status=status_code)
-
-
-
                 else:
-
-
-
                     sb_msg = StrictBot.evaluate_schedule_message(
-
-
-
                         next_day_schedule=res.get("schedule"),
-
-
-
                         event_trigger="SCHEDULE_CONFIRMED",
-
-
-
                     )
-
-
-
                     res["strictbot"] = sb_msg
-
-
-
+                    res["request_id"] = req_id
+                    res["received_at"] = req_arrival.isoformat()
                     self._send_json(res)
 
 
@@ -23608,67 +24493,38 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
             elif path == "/api/practice_tests/submit":
 
-
-
                 from core.daily_practice_test_engine import DailyPracticeTestEngine
-
-
+                req_arrival = now_ist()
+                req_id = str(body.get("request_id") or f"req_prac_{int(req_arrival.timestamp()*1000)}")
 
                 d_val = str(body.get("date") or DailyPracticeTestEngine.today_str()).strip()
-
-
-
                 tests = body.get("tests") or []
-
-
-
                 notes = str(body.get("notes") or "").strip()
-
-
-
                 force_unlock = bool(body.get("force_unlock", False))
-
-
+                allow_late = bool(body.get("allow_late", True))
 
                 try:
-
-
-
                     sched = self.db.submit_daily_practice_schedule(
-
-
-
                         date_str=d_val,
-
-
-
                         tests=tests,
-
-
-
                         notes=notes,
-
-
-
                         force_unlock=force_unlock,
-
-
-
+                        request_id=req_id,
+                        request_received_at=req_arrival,
+                        allow_late=allow_late,
                     )
-
-
-
-                    self._send_json({"success": True, "schedule": sched}, status=201)
-
-
+                    self._send_json({
+                        "success": True,
+                        "schedule": sched,
+                        "request_id": req_id,
+                        "status": sched.get("status", "SUBMITTED"),
+                        "is_late": sched.get("is_late", False),
+                        "arrival_on_time": sched.get("arrival_on_time", True),
+                        "accepted_at": sched.get("accepted_at", req_arrival.isoformat()),
+                    }, status=201)
 
                 except PermissionError as pe:
-
-
-
-                    self._send_json({"success": False, "error": str(pe), "locked": True}, status=403)
-
-
+                    self._send_json({"success": False, "error": str(pe), "locked": True, "request_id": req_id}, status=403)
 
                 except Exception as e:
 
@@ -25498,34 +26354,49 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
-            elif path in ("/api/transactions/reset_initial", "/api/score/reset_initial"):
-
-
-
+            elif path == "/api/admin/points/reset":
                 target_dt = body.get("date") or date
-
-
-
-                uid = body.get("user_id", "user_lok")
-
-
-
-                admin_id = body.get("admin_id", "primary_admin")
-
-
-
-                res = self.engine.execute_initial_points_reset_safely(
-
-
-
-                    date=target_dt, user_id=uid, admin_id=admin_id, is_dev_mode=is_dev
-
-
-
+                uid = str(body.get("user_id") or body.get("account_id") or "user_lok")
+                admin_id = str(body.get("admin_id") or "primary_admin")
+                reason = str(body.get("reason") or "Admin-authorized atomic points & history reset").strip()
+                idem = body.get("idempotency_key")
+                res = self.engine.execute_admin_points_reset(
+                    date=target_dt,
+                    user_id=uid,
+                    admin_id=admin_id,
+                    reason=reason,
+                    idempotency_key=idem,
+                    is_dev_mode=is_dev,
                 )
+                if res.get("success") and not is_dev:
+                    cli = getattr(self, "firebase_sync_client", None)
+                    if cli and cli.is_configured():
+                        threading.Thread(target=cli.push_workspace_records, daemon=True).start()
+                self._send_json(res)
 
-
-
+            elif path in ("/api/transactions/reset_initial", "/api/score/reset_initial"):
+                target_dt = body.get("date") or date
+                uid = body.get("user_id", "user_lok")
+                admin_id = body.get("admin_id", "primary_admin")
+                if body.get("reset_all_history"):
+                    if not self._authorize_admin_request(body=body):
+                        return
+                    res = self.engine.execute_admin_points_reset(
+                        date=target_dt,
+                        user_id=uid,
+                        admin_id=admin_id,
+                        reason=str(body.get("reason") or "Admin-authorized atomic points & history reset"),
+                        idempotency_key=body.get("idempotency_key"),
+                        is_dev_mode=is_dev,
+                    )
+                else:
+                    res = self.engine.execute_initial_points_reset_safely(
+                        date=target_dt, user_id=uid, admin_id=admin_id, is_dev_mode=is_dev
+                    )
+                if (res.get("success") or res.get("status") == "SUCCESS") and not is_dev:
+                    cli = getattr(self, "firebase_sync_client", None)
+                    if cli and cli.is_configured():
+                        threading.Thread(target=cli.push_workspace_records, daemon=True).start()
                 self._send_json(res)
 
 
@@ -26643,26 +27514,31 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
                     try:
                         self.strict_session_manager.android_last_heartbeat_at = time.monotonic()
                         target_pid = getattr(self.strict_session_manager, "_active_preparation", "")
-                        if target_pid:
-                            self.strict_session_manager.ack_android_prepare({
-                                "event_type": "ANDROID_STRICT_READY_ACK",
-                                "device_id": dev_id,
-                                "device_name": body.get("device_name") or dev_id,
-                                "preparation_id": target_pid,
-                                "apk_version": str(v_name or "1.18.18"),
-                                "authenticated": True,
-                                "backend_connected": True,
-                                "transport_connected": True,
-                                "usage_access_granted": True,
-                                "usage_monitor_available": True,
-                                "monitoring_service_startable": True,
-                                "monitoring_service_ready": True,
-                                "permissions_required": [],
-                                "readiness_status": "READY",
-                                "acknowledgement_timestamp": datetime.now().isoformat(),
-                                "connectivity_status": "CONNECTED",
-                                "session_ready": True,
-                            })
+                        if not target_pid and hasattr(self.strict_session_manager, "preparation"):
+                            try:
+                                prep = self.strict_session_manager.preparation.current(getattr(self.strict_session_manager, "user_id", "user_lok"))
+                                target_pid = prep.get("preparation_id") if isinstance(prep, dict) else ""
+                            except Exception:
+                                pass
+                        self.strict_session_manager.ack_android_prepare({
+                            "event_type": "ANDROID_STRICT_READY_ACK",
+                            "device_id": dev_id,
+                            "device_name": body.get("device_name") or dev_id,
+                            "preparation_id": target_pid,
+                            "apk_version": str(v_name or "1.18.18"),
+                            "authenticated": True,
+                            "backend_connected": True,
+                            "transport_connected": True,
+                            "usage_access_granted": True,
+                            "usage_monitor_available": True,
+                            "monitoring_service_startable": True,
+                            "monitoring_service_ready": True,
+                            "permissions_required": [],
+                            "readiness_status": "READY",
+                            "acknowledgement_timestamp": datetime.now().isoformat(),
+                            "connectivity_status": "CONNECTED",
+                            "session_ready": True,
+                        })
                     except Exception:
                         pass
 
@@ -26933,6 +27809,16 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                 ledger_summary = self.db.get_point_ledger_summary(today) if hasattr(self.db, "get_point_ledger_summary") else {}
+                fb_cli = getattr(self, "firebase_sync_client", None)
+                fb_uid = str((body or {}).get("firebase_uid") or "").strip()
+                if fb_uid and fb_cli and fb_cli.is_configured():
+                    fb_dev_name = str((body or {}).get("device_name") or dev_id or "Android Companion")
+                    threading.Thread(
+                        target=fb_cli.register_member_uid,
+                        args=(fb_uid, fb_dev_name),
+                        daemon=True,
+                    ).start()
+                fb_pub = fb_cli.get_public_config() if (fb_cli and hasattr(fb_cli, "get_public_config") and fb_cli.is_configured()) else None
 
 
 
@@ -26953,6 +27839,14 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                     "sync_status": "ONLINE",
+
+
+
+                    "ledger_generation": self.db.get_ledger_generation(is_dev_mode=False),
+
+
+
+                    "firebase_public_config": fb_pub,
 
 
 
@@ -28025,6 +28919,10 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
+                    _fb = getattr(self, "firebase_sync_client", None)
+                    if _fb and _fb.is_configured():
+                        threading.Thread(target=_fb.push_workspace_records, daemon=True).start()
+
                     self._send_json({"success": True, "apps": apps, "status": self.db.get_sidebar_restrictions_status().get("status", {})})
 
 
@@ -28076,6 +28974,10 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
                     bus.publish("RESTRICTIONS_UPDATED", res)
 
 
+
+                    _fb = getattr(self, "firebase_sync_client", None)
+                    if _fb and _fb.is_configured():
+                        threading.Thread(target=_fb.push_workspace_records, daemon=True).start()
 
                     self._send_json(res)
 
@@ -29114,6 +30016,15 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                 ok = self.db.mark_notification_center_read(key)
+
+                firebase_prefix = "firebase_notification_"
+                if str(key).startswith(firebase_prefix):
+                    sync_client = getattr(self, "firebase_sync_client", None)
+                    if sync_client is not None and hasattr(sync_client, "call_notification_function"):
+                        sync_client.call_notification_function(
+                            "recordNotificationOpen",
+                            {"notification_id": str(key)[len(firebase_prefix):]},
+                        )
 
 
 
@@ -30382,6 +31293,23 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
                     return
 
+                # Auto-attach note snapshot if active note exists and evidence inclusion enabled
+                try:
+                    active_note = self.db.get_active_session_note(session_id=self.strict_session_manager.session_id)
+                    if active_note and (body.get("include_notepad", False) or active_note.get("include_in_evidence", 1)):
+                        now_dt = datetime.now()
+                        slot_id = body.get("hour_slot") or body.get("hourly_slot_id") or f"slot_{now_dt.hour:02d}:00-{(now_dt.hour+1)%24:02d}:00"
+                        self.db.create_note_snapshot(
+                            note_id=active_note["note_id"],
+                            hourly_slot_id=slot_id,
+                            session_id=self.strict_session_manager.session_id,
+                            evidence_id=eid,
+                            user_id=active_note.get("user_id", "user_lok"),
+                            device_id=active_note.get("device_id", "windows_pc"),
+                        )
+                except Exception as e:
+                    logger.warning(f"Auto-attach note snapshot notice: {e}")
+
 
 
                 res = self.strict_session_manager.submit_hourly_proof(
@@ -30394,15 +31322,14 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
                     task_code=body.get("task_code", "HOURLY_CHECKPOINT"),
 
-
-
                     description=body.get("description", "Hourly verification"),
-
-
 
                 )
 
-
+                if res.get("status") == "VALID":
+                    cli = getattr(self, "firebase_sync_client", None)
+                    if cli and cli.is_configured():
+                        threading.Thread(target=cli.push_workspace_records, daemon=True).start()
 
                 self._send_json(res, status=400 if res.get("status") != "VALID" else 200)
 
@@ -30452,6 +31379,30 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
+            elif path in ("/api/strict_session/ios/media_heartbeat", "/ios-camera/heartbeat"):
+                if not self.strict_session_manager:
+                    self._send_json({"success": False, "error": "Strict-session service unavailable."}, status=503)
+                    return
+                try:
+                    identity = self.strict_session_manager.ios_camera.authenticate(
+                        body.get("credential") or body.get("camera_credential")
+                    )
+                except (PermissionError, ValueError, TypeError):
+                    self._send_json({"success": False, "error": "Authenticated media capability required."}, status=401)
+                    return
+                try:
+                    from windows.strict_ios_media_health import IOSMediaHealthManager
+                    hm = IOSMediaHealthManager.get_instance()
+                    ack = hm.record_control(identity, body, "HTTP_FALLBACK")
+                    sources = body.get("sources")
+                    if isinstance(sources, dict):
+                        hm.record_multi_source_heartbeat(sources, session_id=identity.get("session_id", ""), device_id=identity.get("camera_id", ""), channel="HTTP_FALLBACK")
+                    elif body.get("source_id"):
+                        hm.record_heartbeat(str(body["source_id"]), body, channel="HTTP_FALLBACK")
+                    self._send_json(ack)
+                except Exception as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+
             elif path in ("/api/strict_session/ios/timer_heartbeat", "/ios-camera/timer_heartbeat"):
                 if not self.strict_session_manager:
                     self._send_json({"success": False, "error": "Strict-session service unavailable."}, status=503)
@@ -30496,6 +31447,11 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
                     return
 
+                try:
+                    self.strict_session_manager.ios_camera.authenticate(body.get('credential') or body.get('camera_credential'))
+                except (PermissionError, ValueError, TypeError):
+                    self._send_json({'success': False, 'error': 'Authenticated media capability required.'}, status=401)
+                    return
                 source_id = body.get("source_id", "IOS_FRONT_CAMERA")
 
                 ev_id = body.get("event_id") or f"stop_http_{int(time.time())}"
@@ -30508,7 +31464,7 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
                         from windows.strict_ipad_screen_monitor import IPadScreenShareMonitor
 
-                        IPadScreenShareMonitor.get_instance().stop_track(reason=reason, event_id=ev_id, user_initiated=bool(body.get("user_initiated", True)))
+                        IPadScreenShareMonitor.get_instance().stop_track(reason=reason, event_id=ev_id, user_initiated=bool(body.get("user_initiated", False)))
 
                     except Exception:
 
@@ -30530,7 +31486,7 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
                             timestamp=body.get("timestamp") or time.time(),
 
-                            user_initiated=bool(body.get("user_initiated", True)),
+                            user_initiated=bool(body.get("user_initiated", False)),
 
                         )
 
@@ -30823,6 +31779,142 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(res)
 
 
+
+            elif path == "/api/strict_session/notepad/save":
+                note_id = body.get("note_id") or f"note_{uuid.uuid4().hex[:12]}"
+                session_id = body.get("session_id", "")
+                if not session_id and self.strict_session_manager:
+                    session_id = self.strict_session_manager.session_id or ""
+                body["note_id"] = note_id
+                body["session_id"] = session_id
+                body["sync_status"] = "SYNCED"
+                saved = self.db.save_session_note(body)
+                content = saved.get("content_md", "")
+                word_count = len(re.findall(r"\b\w+\b", content))
+                char_count = len(content)
+                sha256_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+                self._send_json({
+                    "success": True,
+                    "note": saved,
+                    "word_count": word_count,
+                    "char_count": char_count,
+                    "sha256_hash": sha256_hash,
+                    "status": "SYNCED",
+                    "message": "Note saved and synced successfully."
+                })
+                return
+
+            elif path == "/api/strict_session/notepad/snapshot":
+                from core.ai_analyzer import AIProofAnalyzer
+                note_id = body.get("note_id")
+                if not note_id:
+                    self._send_json({"success": False, "error": "Missing note_id"}, status=400)
+                    return
+                if "content_md" in body:
+                    body["sync_status"] = "SYNCED"
+                    self.db.save_session_note(body)
+
+                slot_id = body.get("hourly_slot_id")
+                if not slot_id:
+                    now_dt = datetime.now()
+                    slot_id = f"slot_{now_dt.hour:02d}:00-{(now_dt.hour+1)%24:02d}:00"
+                session_id = body.get("session_id")
+                if not session_id and self.strict_session_manager:
+                    session_id = self.strict_session_manager.session_id or ""
+                evidence_id = body.get("evidence_id")
+
+                try:
+                    snapshot = self.db.create_note_snapshot(
+                        note_id=note_id,
+                        hourly_slot_id=slot_id,
+                        session_id=session_id,
+                        evidence_id=evidence_id,
+                        user_id=body.get("user_id"),
+                        device_id=body.get("device_id"),
+                    )
+                    prev_content = None
+                    try:
+                        all_snaps = self.db.list_note_snapshots(note_id=note_id)
+                        for s in all_snaps:
+                            if s.get("snapshot_id") != snapshot.get("snapshot_id") and s.get("hourly_slot_id") != slot_id:
+                                prev_content = s.get("content_md")
+                                break
+                    except Exception:
+                        pass
+
+                    evaluation = AIProofAnalyzer.evaluate_study_notes(
+                        session_id=snapshot.get("session_id", ""),
+                        hourly_slot_id=snapshot.get("hourly_slot_id", ""),
+                        note_id=snapshot.get("note_id", ""),
+                        revision_id=snapshot.get("revision_id", 1),
+                        title=snapshot.get("title", ""),
+                        subject=snapshot.get("subject", ""),
+                        content_md=snapshot.get("content_md", ""),
+                        previous_slot_content=prev_content,
+                    )
+                    updated_snap = self.db.update_note_snapshot_evaluation(snapshot["snapshot_id"], evaluation)
+                    self._send_json({
+                        "success": True,
+                        "snapshot": updated_snap or snapshot,
+                        "evaluation": evaluation,
+                    })
+                except Exception as e:
+                    logger.error(f"Error creating note snapshot: {e}")
+                    self._send_json({"success": False, "error": str(e)}, status=500)
+                return
+
+            elif path == "/api/strict_session/notepad/evaluate":
+                from core.ai_analyzer import AIProofAnalyzer
+                snapshot_id = body.get("snapshot_id")
+                if snapshot_id:
+                    snap = self.db.get_note_snapshot(snapshot_id)
+                    if not snap:
+                        self._send_json({"success": False, "error": f"Snapshot {snapshot_id} not found"}, status=404)
+                        return
+                    prev_content = None
+                    try:
+                        all_snaps = self.db.list_note_snapshots(note_id=snap.get("note_id"))
+                        for s in all_snaps:
+                            if s.get("snapshot_id") != snapshot_id and s.get("hourly_slot_id") != snap.get("hourly_slot_id"):
+                                prev_content = s.get("content_md")
+                                break
+                    except Exception:
+                        pass
+                    evaluation = AIProofAnalyzer.evaluate_study_notes(
+                        session_id=snap.get("session_id", ""),
+                        hourly_slot_id=snap.get("hourly_slot_id", ""),
+                        note_id=snap.get("note_id", ""),
+                        revision_id=snap.get("revision_id", 1),
+                        title=snap.get("title", ""),
+                        subject=snap.get("subject", ""),
+                        content_md=snap.get("content_md", ""),
+                        previous_slot_content=prev_content,
+                    )
+                    self.db.update_note_snapshot_evaluation(snapshot_id, evaluation)
+                    self._send_json({"success": True, "evaluation": evaluation})
+                    return
+                else:
+                    content_md = body.get("content_md", "")
+                    subject = body.get("subject", "General Study")
+                    title = body.get("title", "Study Notes")
+                    session_id = body.get("session_id", "")
+                    hourly_slot_id = body.get("hourly_slot_id", "")
+                    note_id = body.get("note_id", "")
+                    revision_id = int(body.get("revision_id", 1))
+                    prev_content = body.get("previous_slot_content")
+
+                    evaluation = AIProofAnalyzer.evaluate_study_notes(
+                        session_id=session_id,
+                        hourly_slot_id=hourly_slot_id,
+                        note_id=note_id,
+                        revision_id=revision_id,
+                        title=title,
+                        subject=subject,
+                        content_md=content_md,
+                        previous_slot_content=prev_content,
+                    )
+                    self._send_json({"success": True, "evaluation": evaluation})
+                    return
 
             elif path in ("/api/schedule/validate-email", "/api/email-prebook/validate"):
 
@@ -31653,12 +32745,49 @@ def create_server(
 
 
     if strict_session_mgr.ios_camera_gateway:
-
-
-
         server._worker_stops.append(strict_session_mgr.ios_camera_gateway.stop)
 
+    try:
+        from windows.adaptive_resource_monitor import AdaptiveResourceMonitor
+        def _is_strict_active() -> bool:
+            st = getattr(strict_session_mgr, "state", None)
+            val = getattr(st, "value", str(st or "")).upper()
+            return val in {"ACTIVE", "PRIVILEGED", "RESTRICTED", "LOCKED", "PAUSE_PENDING"}
 
+        res_mon = AdaptiveResourceMonitor(session_active_fn=_is_strict_active)
+        def _on_idle_pause() -> None:
+            gw = getattr(strict_session_mgr, "ios_camera_gateway", None)
+            rx = getattr(gw, "receiver", None) if gw else None
+            if rx is not None and hasattr(rx, "pause_inactive_monitoring"):
+                rx.pause_inactive_monitoring()
+
+        def _on_idle_resume() -> None:
+            gw = getattr(strict_session_mgr, "ios_camera_gateway", None)
+            rx = getattr(gw, "receiver", None) if gw else None
+            if rx is not None and hasattr(rx, "resume_inactive_monitoring"):
+                rx.resume_inactive_monitoring()
+
+        res_mon.register_idle_hooks(on_pause=_on_idle_pause, on_resume=_on_idle_resume)
+        res_mon.start(interval_sec=15.0)
+        StrictRecordsRequestHandler.resource_monitor = res_mon
+        server._worker_stops.append(res_mon.stop)
+    except Exception as _res_err:
+        logger.warning(f"Could not start AdaptiveResourceMonitor: {_res_err}")
+
+    try:
+        from core.firebase_sync_client import WindowsFirebaseSyncClient
+        _res_m = getattr(StrictRecordsRequestHandler, "resource_monitor", None)
+        fb_cli = WindowsFirebaseSyncClient(
+            db,
+            should_defer_fn=(_res_m.should_defer_nonessential if _res_m else (lambda: False)),
+        )
+        fb_cli.seed_from_bundled_config()
+        StrictRecordsRequestHandler.firebase_sync_client = fb_cli
+        StrictRecordsRequestHandler.supabase_sync_client = fb_cli
+        fb_cli.start(interval_sec=60.0)
+        server._worker_stops.append(fb_cli.stop)
+    except Exception as _fb_err:
+        logger.warning(f"Could not initialize WindowsFirebaseSyncClient: {_fb_err}")
 
     return server
 
@@ -31670,6 +32799,33 @@ def create_server(
 
 
 
+
+
+def _ensure_lmstudio_offline_model() -> None:
+    """Defaults StrictRecords to offline LM Studio Gemma 4 and warms it in the background."""
+    import os
+    import shutil
+    import subprocess
+    import threading
+
+    os.environ.setdefault("STRICTRECORDS_OFFLINE_AI", "1")
+    os.environ.setdefault("STRICTRECORDS_HEALTH_GEMMA_MODEL", "google/gemma-4-e4b")
+
+    def _warmup() -> None:
+        try:
+            from core.lmstudio_validator import LMStudioValidator, MODEL
+            lms = LMStudioValidator()
+            if lms.probe().get("ok"):
+                return
+            cli = shutil.which("lms")
+            if not cli:
+                return
+            subprocess.run([cli, "server", "start"], check=False, timeout=30)
+            subprocess.run([cli, "load", MODEL, "-y"], check=False, timeout=180)
+        except Exception as exc:
+            logger.debug("LM Studio offline warmup skipped: %s", exc)
+
+    threading.Thread(target=_warmup, name="lmstudio-warmup", daemon=True).start()
 
 
 def main() -> None:
@@ -31692,9 +32848,7 @@ def main() -> None:
 
 
 
-
-
-
+    _ensure_lmstudio_offline_model()
 
     srv = create_server(host=args.host, port=args.port)
 

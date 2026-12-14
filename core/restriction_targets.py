@@ -166,7 +166,7 @@ DEFAULT_TARGETS = {
         "domains": ["twitter.com", "x.com"],
         "thresholdSetting": "reward_threshold",
         "defaultThreshold": 80,
-        "enabled": True,
+        "enabled": False,
     },
     "tiktok": {
         "name": "TikTok",

@@ -29,8 +29,9 @@ def _key(account, date, dev=False):
 
 def _read(conn, account, date, dev=False):
     try:
-        row = conn.execute('SELECT value FROM system_config WHERE key=?', (_key(account, date, dev),)).fetchone()
-        return json.loads(row[0]) if row else None
+        from core.database import read_system_config
+        val = read_system_config(conn, _key(account, date, dev))
+        return json.loads(val) if val else None
     except Exception:
         return None
 
@@ -123,6 +124,19 @@ def reconcile(db, envelope, device_id, account_id='user_lok', *, minimized_trans
         received = datetime.now(timezone.utc).isoformat()
         with db._connect() as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS system_config (key TEXT PRIMARY KEY,value TEXT,updated_at TEXT)')
+            from core.database import read_system_config
+            raw_gen = read_system_config(conn, f'ledger_generation:{account_id}:{int(dev)}')
+            current_gen = max(1, int(raw_gen)) if raw_gen is not None else 1
+            incoming_gen = int(payload.get('ledger_generation') or 1)
+            if incoming_gen < current_gen:
+                return {
+                    'accepted': False,
+                    'authority': 'ANDROID',
+                    'code': 'STALE_LEDGER_GENERATION',
+                    'error': f'Offline ledger generation {incoming_gen} was invalidated by server reset generation {current_gen}.',
+                    'ledger_generation': current_gen,
+                    'confirmed_balance': 0,
+                }
             prior = _read(conn, account_id, date, dev)
             if prior and prior['device_id'] != device_id:
                 raise ValueError('A different Android authority already owns this reporting period')
@@ -155,21 +169,21 @@ def reconcile(db, envelope, device_id, account_id='user_lok', *, minimized_trans
                         event.get('related_task_id') or None, json.dumps(audit)))
             receipt = {'accepted': True, 'authority': 'ANDROID', 'account_id': account_id, 'device_id': device_id,
                        'date': date, 'timezone': payload['timezone'], 'is_dev_mode': dev,
+                       'ledger_generation': current_gen,
                        'revision': revision, 'sha256': digest, 'event_count': len(events),
                        'sha256_aliases': aliases if prior and revision==prior['revision'] else [],
                        'confirmed_balance': balance, 'raw_verified_points': raw_score, 'received_at': received,
                        'new_event_count': inserted_count,
                        'event_ids': sorted(ids), 'eligible_points': eligible,
                        'transactions': events}
-            conn.execute('INSERT OR REPLACE INTO system_config(key,value,updated_at) VALUES(?,?,?)',
-                         (_key(account_id, date, dev), json.dumps(receipt), received))
+            from core.database import write_system_config
+            write_system_config(conn, _key(account_id, date, dev), json.dumps(receipt), received)
         return receipt
     except (KeyError, ValueError, TypeError, OverflowError) as error:
         with db._connect() as conn:
-            conn.execute('CREATE TABLE IF NOT EXISTS system_config (key TEXT PRIMARY KEY,value TEXT,updated_at TEXT)')
+            from core.database import write_system_config
             failed = datetime.now(timezone.utc).isoformat()
-            conn.execute('INSERT OR REPLACE INTO system_config(key,value,updated_at) VALUES(?,?,?)',
-                         ('android_ledger_error:' + account_id, json.dumps({'at': failed, 'error': str(error)}), failed))
+            write_system_config(conn, 'android_ledger_error:' + account_id, json.dumps({'at': failed, 'error': str(error)}), failed)
         return {'accepted': False, 'authority': 'ANDROID', 'error': str(error), 'code': 'LEDGER_RECONCILIATION_REQUIRED'}
 
 
@@ -185,8 +199,9 @@ def checkpoint(db, date, account_id='user_lok', dev=False, now=None):
             stored = rows.get(event['event_id'])
             if not stored or (stored['event_type'], stored['points']) != (event['event_type'], event['points']):
                 return None
-        error_row = conn.execute('SELECT value FROM system_config WHERE key=?', ('android_ledger_error:' + account_id,)).fetchone()
-        failure = json.loads(error_row[0]) if error_row else {}
+        from core.database import read_system_config
+        err_raw = read_system_config(conn, 'android_ledger_error:' + account_id)
+        failure = json.loads(err_raw) if err_raw else {}
     moment = now or datetime.now(timezone.utc)
     age = (moment - datetime.fromisoformat(receipt['received_at'])).total_seconds()
     last_error = failure.get('error') if failure.get('at', '') >= receipt['received_at'] else None
@@ -199,8 +214,13 @@ def projection(db, date, account_id='user_lok', dev=False):
     receipt = checkpoint(db, date, account_id, dev)
     if not receipt:
         return None
+    transactions = receipt.get('transactions') or []
+    amounts = [int(row.get('points') or 0) for row in transactions if isinstance(row, dict)]
     return {'date': date, 'verified_points': receipt['confirmed_balance'],
             'raw_verified_points': receipt['raw_verified_points'], 'provisional_points': 0,
+            'verified_earned_points': sum(points for points in amounts if points > 0),
+            'verified_deducted_points': -sum(points for points in amounts if points < 0),
+            'pending_transactions': 0,
             'rejected_or_revoked_points': 0, 'unverified_points': 0, 'total_events': receipt['event_count'],
             'authority': 'ANDROID', 'ledger_revision': receipt['revision'], 'ledger_checkpoint': receipt['sha256'],
             'sync_status': receipt['sync_status'], 'last_sync_at': receipt['received_at']}
@@ -209,7 +229,9 @@ def projection(db, date, account_id='user_lok', dev=False):
 def reporting_timezone(db, account_id='user_lok'):
     with db._connect() as conn:
         try:
-            row = conn.execute('SELECT value FROM system_config WHERE key LIKE ? ORDER BY updated_at DESC LIMIT 1',
+            from core.database import system_config_columns
+            kcol, vcol = system_config_columns(conn)
+            row = conn.execute(f'SELECT {vcol} FROM system_config WHERE {kcol} LIKE ? ORDER BY updated_at DESC LIMIT 1',
                                (PREFIX + account_id + ':%',)).fetchone()
             saved = json.loads(row[0]) if row else {}
             return saved.get('timezone', 'Asia/Kolkata') if saved.get('account_id') == account_id else 'Asia/Kolkata'

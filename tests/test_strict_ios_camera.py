@@ -206,7 +206,7 @@ def test_signaling_or_client_report_cannot_claim_actual_streaming(rig):
     assert status['last_frame_at'] == now[0]
     with pytest.raises(ValueError):
         store.receiver_frame(secret, 1)
-    now[0] += 8
+    now[0] += 16
     stalled = store.status('account', 'prep_test')
     assert stalled['state'] == 'IOS_CAMERA_INTERRUPTED' and not stalled['streaming']
     store.receiver_frame(secret, 2)

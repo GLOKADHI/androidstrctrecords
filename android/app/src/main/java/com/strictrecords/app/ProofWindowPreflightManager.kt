@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.AlarmManager
@@ -82,7 +84,8 @@ object ProofWindowPreflightManager {
     ) {
         val isTaufaConnected: Boolean get() = taufaStatus == "CONNECTED"
         val isOpenAiConnected: Boolean get() = openaiStatus == "CONNECTED"
-        val isAnyProviderAvailable: Boolean get() = isTaufaConnected || isOpenAiConnected
+        val isAnyProviderAvailable: Boolean get() = isTaufaConnected || isOpenAiConnected ||
+            selectedValidationProvider in setOf("LM_STUDIO_FALLBACK", "OLLAMA_FALLBACK", LocalAiFallbackPolicy.PROVIDER)
 
         fun toJson(): JSONObject = JSONObject().apply {
             put("preflight_id", preflightId)
@@ -387,7 +390,13 @@ object ProofWindowPreflightManager {
                         val raw = conn.inputStream.bufferedReader().use { it.readText() }
                         val json = JSONObject(raw)
                         val preflightJson = json.optJSONObject("preflight") ?: json
-                        val record = PreflightRecord.fromJson(preflightJson)
+                        var record = PreflightRecord.fromJson(preflightJson)
+                        if (record.selectedValidationProvider in setOf("PENDING_VALIDATION", "UNAVAILABLE", "NONE") && OnDeviceAiFallback.verifiedAt(app) > 0L) {
+                            record = record.copy(selectedValidationProvider = LocalAiFallbackPolicy.PROVIDER,
+                                backupProvider = LocalAiFallbackPolicy.PROVIDER, preflightStatus = "COMPLETED",
+                                displayTitle = "OFFLINE AI READY",
+                                displayLines = record.displayLines + "• Gemma on this phone: real image inference verified")
+                        }
                         savePreflightRecord(app, record)
                         postReadinessNotification(app, record)
                         return record
@@ -399,18 +408,21 @@ object ProofWindowPreflightManager {
 
             // 2. Standalone fallback: evaluate local connectivity via paired PC bridge
             val bridge = TaufaPcBridge.checkStatus(app)
-            val taufaSt = if (bridge.ready) "CONNECTED" else "UNAVAILABLE"
-            val openaiSt = if (bridge.activeProvider == "OPENAI_FALLBACK" || bridge.ready) "CONNECTED" else "UNAVAILABLE"
+            val taufaSt = if (bridge.ready && bridge.activeProvider == "TAUFA_AI") "CONNECTED" else "UNAVAILABLE"
+            val openaiSt = if (bridge.ready && bridge.activeProvider == "OPENAI_FALLBACK") "CONNECTED" else "UNAVAILABLE"
 
             val selected = when {
                 taufaSt == "CONNECTED" -> "TAUFA_AI"
                 openaiSt == "CONNECTED" -> "OPENAI_FALLBACK"
+                bridge.ready && bridge.activeProvider in setOf("LM_STUDIO_FALLBACK", "OLLAMA_FALLBACK") -> bridge.activeProvider
+                OnDeviceAiFallback.verifiedAt(app) > 0L -> LocalAiFallbackPolicy.PROVIDER
                 else -> "PENDING_VALIDATION"
             }
 
             val title = when (selected) {
                 "TAUFA_AI" -> "AI PRE-SUBMISSION CHECK"
                 "OPENAI_FALLBACK" -> "AI FALLBACK READY"
+                LocalAiFallbackPolicy.PROVIDER -> "OFFLINE AI READY"
                 else -> "AI VALIDATION SERVICES UNAVAILABLE"
             }
 
@@ -418,6 +430,7 @@ object ProofWindowPreflightManager {
                 add("• Taufa AI: $taufaSt")
                 add("• OpenAI: $openaiSt")
                 add("• Active provider: ${if (selected != "PENDING_VALIDATION") selected else "Pending"}")
+                if (selected == LocalAiFallbackPolicy.PROVIDER) add("• Runs on this phone; real image inference verified")
             }
 
             val record = PreflightRecord(
@@ -432,7 +445,7 @@ object ProofWindowPreflightManager {
                 openaiLatency = bridge.responseLatencyMs,
                 selectedValidationProvider = selected,
                 primaryProvider = if (taufaSt == "CONNECTED") "TAUFA_AI" else "NONE",
-                backupProvider = if (openaiSt == "CONNECTED") "OPENAI_FALLBACK" else "NONE",
+                backupProvider = if (selected == LocalAiFallbackPolicy.PROVIDER) selected else if (openaiSt == "CONNECTED") "OPENAI_FALLBACK" else "NONE",
                 preflightCompletedAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).format(Date(nowMs)),
                 retryCount = retryAttempt,
                 preflightStatus = if (selected != "PENDING_VALIDATION") "COMPLETED" else "FAILED",

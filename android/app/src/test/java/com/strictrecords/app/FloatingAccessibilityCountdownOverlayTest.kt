@@ -198,4 +198,117 @@ class FloatingAccessibilityCountdownOverlayTest {
         assertFalse(FloatingAccessibilityCountdownOverlay.isPackageEligible(null, "com.google.android.emergency"))
         assertFalse(FloatingAccessibilityCountdownOverlay.isPackageEligible(null, "com.google.android.dialer"))
     }
+
+    @Test
+    fun testOutOfAppFlashCardEligibilityAndPenaltyTimerHeadline() {
+        // Out of app on launcher or Chrome while Accessibility is not detected -> shows flash card
+        assertTrue(
+            FloatingAccessibilityFlashCardOverlay.shouldDisplayForState(
+                canDrawOverlays = true,
+                isExamOrFamilySuspended = false,
+                screenInteractive = true,
+                isA11yEnabledAndConnected = false,
+                isMissingAccessInterrupted = true,
+                foregroundPackage = "com.android.chrome",
+                ownPackageName = "com.strictrecords.app",
+                isPackageEligible = true,
+                nowUptimeMs = 5_000L,
+                snoozedUntilMs = 0L
+            )
+        )
+
+        // Inside StrictRecords app itself -> suppressed cleanly
+        assertFalse(
+            FloatingAccessibilityFlashCardOverlay.shouldDisplayForState(
+                canDrawOverlays = true,
+                isExamOrFamilySuspended = false,
+                screenInteractive = true,
+                isA11yEnabledAndConnected = false,
+                isMissingAccessInterrupted = true,
+                foregroundPackage = "com.strictrecords.app",
+                ownPackageName = "com.strictrecords.app",
+                isPackageEligible = true,
+                nowUptimeMs = 5_000L,
+                snoozedUntilMs = 0L
+            )
+        )
+
+        // Accessibility active & connected without interruption -> suppressed
+        assertFalse(
+            FloatingAccessibilityFlashCardOverlay.shouldDisplayForState(
+                canDrawOverlays = true,
+                isExamOrFamilySuspended = false,
+                screenInteractive = true,
+                isA11yEnabledAndConnected = true,
+                isMissingAccessInterrupted = false,
+                foregroundPackage = "com.android.chrome",
+                ownPackageName = "com.strictrecords.app",
+                isPackageEligible = true,
+                nowUptimeMs = 5_000L,
+                snoozedUntilMs = 0L
+            )
+        )
+
+        // Snoozed within window -> hidden until snooze expires
+        assertFalse(
+            FloatingAccessibilityFlashCardOverlay.shouldDisplayForState(
+                canDrawOverlays = true,
+                isExamOrFamilySuspended = false,
+                screenInteractive = true,
+                isA11yEnabledAndConnected = false,
+                isMissingAccessInterrupted = true,
+                foregroundPackage = "com.android.chrome",
+                ownPackageName = "com.strictrecords.app",
+                isPackageEligible = true,
+                nowUptimeMs = 5_000L,
+                snoozedUntilMs = 20_000L
+            )
+        )
+
+        assertEquals("Penalty starts in 04:45", FloatingAccessibilityFlashCardOverlay.formatPenaltyHeadline(285_000L, 0))
+        assertEquals("PENALTY OVERDUE -01:10 · -2 pt(s) deducted", FloatingAccessibilityFlashCardOverlay.formatPenaltyHeadline(-70_000L, 2))
+    }
+
+    @Test
+    fun testOverlayBoundsClampRespectsStatusBarNavBarAndEdges() {
+        // Dragging above status bar / past left edge clamps cleanly
+        val topLeft = FloatingAccessibilityCountdownOverlay.clampOverlayPosition(
+            x = -50,
+            y = 10,
+            viewWidth = 500,
+            viewHeight = 300,
+            screenWidth = 1080,
+            screenHeight = 2340,
+            statusBarHeight = 90,
+            navBarHeight = 140,
+            marginPx = 24
+        )
+        assertEquals(24, topLeft.first)
+        assertEquals(114, topLeft.second)
+
+        // Dragging past right edge / below navigation bar clamps cleanly
+        val bottomRight = FloatingAccessibilityCountdownOverlay.clampOverlayPosition(
+            x = 1200,
+            y = 2500,
+            viewWidth = 500,
+            viewHeight = 300,
+            screenWidth = 1080,
+            screenHeight = 2340,
+            statusBarHeight = 90,
+            navBarHeight = 140,
+            marginPx = 24
+        )
+        assertEquals(1080 - 500 - 24, bottomRight.first)
+        assertEquals(2340 - 300 - 140 - 24, bottomRight.second)
+    }
+
+    @Test
+    fun testMinimizeToggleAndForegroundRestorePreservesStateCleanly() {
+        FloatingAccessibilityCountdownOverlay.hide()
+        FloatingAccessibilityCountdownOverlay.setMinimizedState(true)
+        assertTrue(FloatingAccessibilityCountdownOverlay.isMinimized())
+
+        FloatingAccessibilityCountdownOverlay.onAppReturnedToForeground(null)
+        assertFalse(FloatingAccessibilityCountdownOverlay.isMinimized())
+    }
 }

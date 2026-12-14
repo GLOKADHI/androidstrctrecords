@@ -70,6 +70,19 @@ SUNNXT_ANDROID_PACKAGES: Set[str] = {
     "com.sunsnxt.app",
 }
 
+XTWITTER_DOMAINS: Set[str] = {
+    "twitter.com",
+    "www.twitter.com",
+    "x.com",
+    "www.x.com",
+    "t.co",
+}
+
+XTWITTER_ANDROID_PACKAGES: Set[str] = {
+    "com.twitter.android",
+    "com.twitter.android.lite",
+}
+
 # Essential / System audio / Alarms / Emergency packages and processes
 ESSENTIAL_SYSTEM_TARGETS: Set[str] = {
     "system",
@@ -180,6 +193,26 @@ RESTRICTED_LOCAL_PLAYER_PROCESSES: Set[str] = {
 def now_ist() -> datetime:
     """Return the current datetime localized to Asia/Kolkata (IST)."""
     return datetime.now(IST)
+
+
+def is_xtwitter_target(target: str) -> bool:
+    """Check if the given application, package, domain or URL matches X (Twitter)."""
+    if not target or not isinstance(target, str):
+        return False
+    clean = target.strip().lower()
+    if clean in XTWITTER_ANDROID_PACKAGES or clean in XTWITTER_DOMAINS:
+        return True
+    if "://" in clean:
+        try:
+            clean = urlsplit(clean).netloc.lower()
+        except Exception:
+            pass
+    for d in XTWITTER_DOMAINS:
+        if clean == d or clean.endswith("." + d):
+            return True
+    if "twitter" in clean or clean == "x.com" or clean.endswith(".x.com"):
+        return True
+    return False
 
 
 def is_sunnxt_target(target: str) -> bool:
@@ -537,22 +570,54 @@ class CentralizedMediaPolicyEngine:
             }
 
         # 2b. Check Daily Authorized Unblock (e.g. VLC unblocked for today alone)
+
         if clean_target in {"vlc.exe", "vlc", "org.videolan.vlc"}:
+
             today_ist = eval_now.strftime("%Y-%m-%d")
+
             if today_ist == "2026-11-08":
+
                 end_of_day = eval_now.replace(hour=23, minute=59, second=59, microsecond=999999)
+
                 rem_sec = max(0, int((end_of_day - eval_now).total_seconds()))
+
                 return {
+
                     "decision": MEDIA_ALLOWED,
+
                     "is_permitted": True,
+
                     "message": f"VLC Media Player authorized for today alone ({today_ist}).",
+
                     "reason": f"Administrative daily unblock override active for {today_ist}.",
+
                     "remaining_seconds": rem_sec,
+
                     "authorized_target": clean_target,
+
                     "target": clean_target,
+
                     "timestamp": eval_now.isoformat(),
+
                     "policy_version": "sr_media_policy_v3.0",
+
                 }
+
+
+
+        # X (Twitter) Exception - Explicitly permitted under user policy
+        if is_xtwitter_target(clean_target):
+            return {
+                "decision": MEDIA_ALLOWED,
+                "is_permitted": True,
+                "message": "X (Twitter) is explicitly whitelisted from restriction.",
+                "reason": "X (Twitter) domain exception.",
+                "remaining_seconds": 86400,
+                "authorized_target": "X_TWITTER",
+                "target": clean_target,
+                "timestamp": eval_now.isoformat(),
+                "policy_version": "sr_media_policy_v3.0",
+            }
 
         # 3. Scheduled SUN NXT Window (8:25 PM to 9:35 PM Asia/Kolkata)
         is_sunnxt = is_sunnxt_target(clean_target)

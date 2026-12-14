@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.Activity
@@ -164,7 +166,7 @@ class AppUpdateManager private constructor(private val appContext: Context) {
         if (discovered.isNotEmpty() && !discovered.contains("127.0.0.1") && !discovered.contains("localhost")) {
             return discovered
         }
-        return if (savedEp.isNotEmpty()) savedEp else "http://192.168.29.9:8765"
+        return if (savedEp.isNotEmpty()) savedEp else "http://100.93.80.125:8765"
     }
 
     /**

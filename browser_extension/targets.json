@@ -206,7 +206,7 @@
     ],
     "thresholdSetting": "reward_threshold",
     "defaultThreshold": 80,
-    "enabled": true
+    "enabled": false
   },
   "tiktok": {
     "name": "TikTok",

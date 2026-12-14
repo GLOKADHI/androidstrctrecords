@@ -33,14 +33,23 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 class WakeUpState(str, Enum):
     NOT_STARTED = "NOT_STARTED"
+    SAVED_LOCALLY = "SAVED_LOCALLY"
+    UPLOADING = "UPLOADING"
+    AWAITING_ACK = "AWAITING_ACK"
+    ANALYZING_AI = "ANALYZING_AI"
     PROOF_SUBMITTED = "PROOF_SUBMITTED"
     VALIDATING = "VALIDATING"
     HEADSET_CHECK = "HEADSET_CHECK"
     PLAYBACK_REQUIRED = "PLAYBACK_REQUIRED"
     PLAYBACK_VALIDATION = "PLAYBACK_VALIDATION"
+    APPROVED_POINTS_CREDITED = "APPROVED_POINTS_CREDITED"
+    APPROVED_POINTS_CREDIT_ERROR = "APPROVED_POINTS_CREDIT_ERROR"
+    POINTS_CREDIT_RECONCILIATION_ERROR = "POINTS_CREDIT_RECONCILIATION_ERROR"
     COMPLETED = "COMPLETED"
 
     # Failure / Termination States
+    REJECTED = "REJECTED"
+    RETRY_PENDING = "RETRY_PENDING"
     INVALID_PROOF = "INVALID_PROOF"
     DUPLICATE_PROOF = "DUPLICATE_PROOF"
     HEADSET_DISCONNECTED = "HEADSET_DISCONNECTED"
@@ -188,28 +197,52 @@ class WakeUpStateMachine:
         self.date_str = date_str or datetime.now(IST).strftime("%Y-%m-%d")
         self.reference_now = reference_now
 
+    def effective_window_end_hm(self, account_id: str = "user_lok") -> str:
+        from core.window_state import resolve_wakeup_window_end
+        return resolve_wakeup_window_end(self.db, self.date_str, account_id)
+
     @classmethod
-    def is_within_wakeup_window(cls, now_dt: Optional[datetime] = None) -> Tuple[bool, str]:
+    def is_within_wakeup_window(
+        cls,
+        now_dt: Optional[datetime] = None,
+        attends_college: Optional[bool] = None,
+        db: Any = None,
+        date_str: Optional[str] = None,
+        account_id: str = "user_lok",
+    ) -> Tuple[bool, str]:
         """
-        Validates if current time is within 07:00 AM <= time < 10:00 AM IST.
+        Validates if current time is within 07:00 AM <= time < 09:00 AM (holiday) or 11:00 AM (college) IST.
         Early completion from 07:00 AM is explicitly permitted.
         """
+        from core.window_state import (
+            resolve_wakeup_window_end,
+            wakeup_window_end_display,
+            wakeup_window_end_for_college,
+        )
         now = now_dt or datetime.now(IST)
+        target_date = date_str or now.strftime("%Y-%m-%d")
+        end_hm = (
+            wakeup_window_end_for_college(attends_college)
+            if attends_college is not None
+            else resolve_wakeup_window_end(db, target_date, account_id)
+        )
         hm = now.strftime("%H:%M")
         if hm < cls.WINDOW_START_HM:
             return False, f"Wake-up window opens at {cls.WINDOW_START_HM} AM. Current time is {hm}."
-        if hm >= cls.WINDOW_END_HM:
-            return False, f"Wake-up window closed at {cls.WINDOW_END_HM} AM. Current time is {hm}."
+        if hm >= end_hm:
+            return False, f"Wake-up window closed at {wakeup_window_end_display(end_hm)}. Current time is {hm}."
         return True, "Within allowed wake-up submission window."
 
     def get_checklist_state(self, reference_now: Optional[datetime] = None) -> Dict[str, Any]:
         """
         Returns visual checklist item states for UI display (Section 7).
         """
+        from core.window_state import wakeup_window_end_display
         session = self._load_session_record()
         now = reference_now or self.reference_now or datetime.now(IST)
         hm = now.strftime("%H:%M")
-        is_past_deadline = hm >= self.WINDOW_END_HM
+        window_end_hm = self.effective_window_end_hm()
+        is_past_deadline = hm >= window_end_hm
 
         camera_verified = bool(session.get("camera_verified"))
         bluetooth_verified = bool(session.get("bluetooth_verified"))
@@ -244,14 +277,26 @@ class WakeUpStateMachine:
         )
 
         # Current state determination
-        if c7_all_satisfied:
+        if checklist_state in (
+            WakeUpState.POINTS_CREDIT_RECONCILIATION_ERROR.value,
+            WakeUpState.APPROVED_POINTS_CREDIT_ERROR.value,
+        ):
+            current_state = checklist_state
+        elif c7_all_satisfied:
             current_state = WakeUpState.COMPLETED.value
         elif checklist_state in [
+            WakeUpState.SAVED_LOCALLY.value,
+            WakeUpState.UPLOADING.value,
+            WakeUpState.AWAITING_ACK.value,
+            WakeUpState.ANALYZING_AI.value,
             WakeUpState.PROOF_SUBMITTED.value,
             WakeUpState.VALIDATING.value,
             WakeUpState.HEADSET_CHECK.value,
             WakeUpState.PLAYBACK_REQUIRED.value,
             WakeUpState.PLAYBACK_VALIDATION.value,
+            WakeUpState.APPROVED_POINTS_CREDITED.value,
+            WakeUpState.REJECTED.value,
+            WakeUpState.RETRY_PENDING.value,
             WakeUpState.INVALID_PROOF.value,
             WakeUpState.DUPLICATE_PROOF.value,
             WakeUpState.HEADSET_DISCONNECTED.value,
@@ -267,13 +312,14 @@ class WakeUpStateMachine:
         else:
             current_state = WakeUpState.NOT_STARTED.value
 
+        window_end_disp = wakeup_window_end_display(window_end_hm)
         checklist_items = [
             {
                 "id": "proof_window",
-                "label": "Submission in Window (07:00–09:30 AM)",
+                "label": f"Submission in Window (07:00 AM–{window_end_disp})",
                 "passed": c1_proof_submitted,
                 "status": "COMPLETED" if c1_proof_submitted else ("MISSED" if is_past_deadline else "PENDING"),
-                "detail": f"Submitted at {session.get('camera_completed_at', 'Pending')}" if c1_proof_submitted else "Open 7:00 AM - 9:30 AM",
+                "detail": f"Submitted at {session.get('camera_completed_at', 'Pending')}" if c1_proof_submitted else f"Open 7:00 AM - {window_end_disp}",
             },
             {
                 "id": "image_checks",

@@ -1,25 +1,23 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.Activity
 import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
 
 /** OS-delivered scheduled alarm surface. It never dismisses authentication itself. */
 class StrictBotReminderActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private var bot: StrictBotAnnouncementView? = null
+    private var reminderCard: StrictBotReminderCardView? = null
     private var eventKey = ""
     private var expires = 0L
     override fun onCreate(state: Bundle?) { super.onCreate(state); present(intent) }
@@ -29,6 +27,7 @@ class StrictBotReminderActivity : Activity() {
     }
 
     private fun present(source: Intent) {
+        if (ExamProtectionManager.isSuspended(this) || FamilyModeManager.isFamilyModeActive(this)) { finish(); return }
         main.removeCallbacksAndMessages(null)
         bot?.releaseSpeech()
         val created = source.getLongExtra("CREATED_ELAPSED", -1L)
@@ -55,31 +54,18 @@ class StrictBotReminderActivity : Activity() {
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         eventKey = source.getStringExtra("EVENT_KEY").orEmpty()
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = GradientDrawable().apply { setColor(Color.parseColor("#10212A")); cornerRadius = dp(18).toFloat() }
-        }
-        card.addView(TextView(this).apply {
-            text = source.getStringExtra("TITLE") ?: "StrictRoutines reminder"
-            textSize = 17f; setTextColor(Color.WHITE); setPadding(0, 0, 0, dp(12))
-        })
-        val character = StrictBotAnnouncementView(this,
-            source.getStringExtra("MESSAGE") ?: "A scheduled activity needs your attention.", eventKey,
-            allowWhileLocked = true)
-        bot = character
-        card.addView(character, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        card.addView(TextView(this).apply {
-            text = "Unlock to open your task. This reminder closes automatically."
-            textSize = 12f; setTextColor(Color.parseColor("#B1C7D3")); setPadding(0, dp(10), 0, dp(6))
-        })
-        card.addView(Button(this).apply {
-            text = "Open task"; isAllCaps = false
-            setOnClickListener { openAfterUnlock(source) }
-        })
-        card.addView(Button(this).apply {
-            text = "Dismiss reminder"; isAllCaps = false
-            setOnClickListener { finish() }
-        })
+        val card = StrictBotReminderCardView(
+            context = this,
+            message = source.getStringExtra("MESSAGE") ?: "A scheduled activity needs your attention.",
+            eventKey = eventKey,
+            schedule = ReminderScheduleReader.read(this, id, mode),
+            now = { db.authoritativeNowMs() },
+            allowWhileLocked = true,
+            onOpen = { openAfterUnlock(source) },
+            onDismiss = { finish() }
+        )
+        reminderCard = card
+        bot = card.announcement
         setContentView(RestrictionPopupSurface(this, card))
         main.postDelayed({ finish() }, (expires - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
     }
@@ -99,12 +85,16 @@ class StrictBotReminderActivity : Activity() {
         }
         if (!keyguard.isKeyguardLocked) open()
         else if (Build.VERSION.SDK_INT >= 26) keyguard.requestDismissKeyguard(this,
-            object : KeyguardManager.KeyguardDismissCallback() { override fun onDismissSucceeded() { open() } })
+            object : KeyguardManager.KeyguardDismissCallback() {
+                override fun onDismissSucceeded() { open() }
+                override fun onDismissCancelled() { reminderCard?.resetOpenPending() }
+                override fun onDismissError() { reminderCard?.resetOpenPending() }
+            })
+        else reminderCard?.resetOpenPending()
         // On API 24–25 the normal lock-screen notification remains available
         // after the user unlocks; no deprecated keyguard-disabling API is used.
     }
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     override fun onPause() { bot?.pauseSpeech(); bot?.bot?.stopAnimation(); super.onPause() }
-    override fun onResume() { super.onResume(); if (SystemClock.elapsedRealtime() >= expires) finish() else bot?.bot?.startAnimation() }
+    override fun onResume() { super.onResume(); if (SystemClock.elapsedRealtime() >= expires) finish() else bot?.bot?.stopAnimation() }
     override fun onDestroy() { main.removeCallbacksAndMessages(null); bot?.releaseSpeech(); super.onDestroy() }
 }

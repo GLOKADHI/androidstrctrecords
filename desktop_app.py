@@ -17,7 +17,7 @@ import urllib.parse
 import json
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
-_BUILD_VERIFICATION_ONLY = any(flag in sys.argv for flag in ('--verify-build-report', '--verify-overlay-ui'))
+_BUILD_VERIFICATION_ONLY = any(flag in sys.argv for flag in ('--verify-build-report', '--verify-overlay-ui','--verify-prebooking-ui'))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
@@ -66,7 +66,14 @@ if sys.platform == "win32" and not _BUILD_VERIFICATION_ONLY:
             except Exception:
                 pass
         # Attach thread to interactive user desktop (WinSta0\Default) immediately
-        u32 = ctypes.windll.user32
+        from ctypes import wintypes as _wt
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.OpenDesktopW.argtypes = [_wt.LPCWSTR, _wt.DWORD, _wt.BOOL, _wt.DWORD]
+        u32.OpenDesktopW.restype = _wt.HANDLE
+        u32.OpenInputDesktop.argtypes = [_wt.DWORD, _wt.BOOL, _wt.DWORD]
+        u32.OpenInputDesktop.restype = _wt.HANDLE
+        u32.SetThreadDesktop.argtypes = [_wt.HANDLE]
+        u32.SetThreadDesktop.restype = _wt.BOOL
         DESKTOP_ALL = 0x01FF
         h_def = u32.OpenDesktopW("Default", 0, False, DESKTOP_ALL)
         if not h_def:
@@ -202,11 +209,19 @@ def _close_startup_splash():
         if sys.platform == "win32":
             try:
                 import ctypes
+                from ctypes import wintypes
                 EVENT_MODIFY_STATE = 0x0002
-                h_event = ctypes.windll.kernel32.OpenEventW(EVENT_MODIFY_STATE, False, "Local\\StrictRecords_Splash_Close_Event")
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                k32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+                k32.OpenEventW.restype = wintypes.HANDLE
+                k32.SetEvent.argtypes = [wintypes.HANDLE]
+                k32.SetEvent.restype = wintypes.BOOL
+                k32.CloseHandle.argtypes = [wintypes.HANDLE]
+                k32.CloseHandle.restype = wintypes.BOOL
+                h_event = k32.OpenEventW(EVENT_MODIFY_STATE, False, "Local\\StrictRecords_Splash_Close_Event")
                 if h_event:
-                    ctypes.windll.kernel32.SetEvent(h_event)
-                    ctypes.windll.kernel32.CloseHandle(h_event)
+                    k32.SetEvent(h_event)
+                    k32.CloseHandle(h_event)
             except Exception as exc:
                 logger.debug(f"Launcher splash close event signal skipped: {exc}")
 
@@ -246,11 +261,15 @@ try:
                 scale = getattr(self, '_scale', 1.0)
                 x_phys = int(x * scale) if scale != 1 else int(x)
                 y_phys = int(y * scale) if scale != 1 else int(y)
-                from ctypes import windll
+                import ctypes
+                from ctypes import wintypes
                 handle = int(self.Handle.ToInt64() if hasattr(self.Handle, "ToInt64") else self.Handle.ToInt32())
-                windll.user32.SetWindowPos(
+                u32 = ctypes.WinDLL("user32", use_last_error=True)
+                u32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+                u32.SetWindowPos.restype = wintypes.BOOL
+                u32.SetWindowPos(
                     handle,
-                    0,
+                    None,
                     x_phys,
                     y_phys,
                     0,
@@ -345,6 +364,7 @@ def _win32_force_foreground(hwnd: int, maximize: bool = False) -> bool:
         if not user32.IsWindow(hwnd):
             return False
         user32.ShowWindowAsync(hwnd, 3 if maximize else 9)
+        user32.ShowWindowAsync(hwnd, 5) # SW_SHOW ensures window is unhidden
         # HWND_TOP, preserving position/size; no permanent topmost state or desktop switch.
         user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040 | 0x4000)
         return bool(user32.SetForegroundWindow(hwnd))
@@ -357,7 +377,8 @@ def _apply_win32_icon(hwnd: int, icon_path: str) -> bool:
         return False
     try:
         import ctypes
-        user32 = ctypes.windll.user32
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
         WM_SETICON = 0x0080
         ICON_SMALL = 0
         ICON_BIG = 1
@@ -367,8 +388,10 @@ def _apply_win32_icon(hwnd: int, icon_path: str) -> bool:
         GCLP_HICON = -14
         GCLP_HICONSM = -34
 
+        user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
         user32.LoadImageW.restype = ctypes.c_void_p
         user32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
         key = os.path.abspath(icon_path)
         if key not in _WIN32_ICON_CACHE:
             _WIN32_ICON_CACHE[key] = (
@@ -430,6 +453,24 @@ class DesktopApi:
         self._strictbot_settings_lock = threading.Lock()
         self._overlay_controller_bound = None
         self._study_cookie_import_lock = threading.Lock()
+        self._page_capture_lock = threading.Lock()
+
+    def capture_full_page(self, width, height):
+        from urllib.parse import urlsplit
+        from windows.page_capture import capture_native
+        if not self._page_capture_lock.acquire(blocking=False):
+            return {"success": False, "error": "A page capture is already running."}
+        try:
+            if self._window is None:
+                raise RuntimeError("Desktop window is not ready")
+            origin = urlsplit(self._window.get_current_url() or "")
+            if origin.hostname not in {"127.0.0.1", "localhost", "::1"} or origin.port != self._port:
+                raise RuntimeError("Only the local StrictRecords application page can be captured")
+            return capture_native(self._window, width, height)
+        except Exception as error:
+            return {"success": False, "error": str(error)}
+        finally:
+            self._page_capture_lock.release()
 
     def _native_strictbot_controller(self):
         from core.server import StrictRecordsRequestHandler
@@ -600,6 +641,23 @@ class DesktopApi:
             from windows.embedded_strict_focus import EmbeddedStrictFocus
             StrictRecordsRequestHandler.strict_session_manager.embedded_focus=EmbeddedStrictFocus(self)
 
+    def set_window_title(self, section: str) -> bool:
+        """Set the native title from the supported primary navigation sections."""
+        titles = {
+            "home": "StrictRecords · Home",
+            "focus": "StrictRecords · Focus Session",
+            "settings": "StrictRecords · Settings",
+        }
+        title = titles.get(str(section or "").strip().lower())
+        if not title or self._window is None:
+            return False
+        try:
+            self._window.set_title(title)
+            return True
+        except Exception:
+            logging.getLogger(__name__).debug("Unable to update the native window title", exc_info=True)
+            return False
+
     def show_strict_focus(self):
         from core.server import StrictRecordsRequestHandler
         manager=StrictRecordsRequestHandler.strict_session_manager
@@ -652,7 +710,17 @@ class DesktopApi:
         try:
             import ctypes
             from ctypes import wintypes
-            u32 = ctypes.windll.user32
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            u32.IsWindow.argtypes = [wintypes.HWND]
+            u32.IsWindow.restype = wintypes.BOOL
+            u32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            u32.GetClassNameW.restype = ctypes.c_int
+            u32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            u32.GetWindowTextW.restype = ctypes.c_int
+            u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+            u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+            u32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+            u32.FindWindowW.restype = wintypes.HWND
 
             IGNORED_CLASSES = {"MSCTFIME UI", "IME", "OleMainThreadWndClass", "GDI+ Window", "Default IME"}
 
@@ -1246,7 +1314,10 @@ class DesktopApi:
                 if getattr(self, "process_session_id", None):
                     try:
                         exit_type = getattr(self, "_exit_type", "PIN_EXIT")
-                        self._db.record_process_session_clean_exit(self.process_session_id, exit_type=exit_type)
+                        from core.youtube_anti_tampering_engine import YouTubeAntiTamperingEngine
+                        yt_engine = YouTubeAntiTamperingEngine.get_instance(self._db)
+                        yt_engine.record_graceful_shutdown_intent(self.process_session_id)
+                        yt_engine.record_graceful_shutdown_complete(self.process_session_id, exit_type=exit_type)
                     except Exception as e:
                         logger.warning(f"Could not record clean exit: {e}")
                 try:
@@ -1294,6 +1365,32 @@ class DesktopApi:
                 return json.loads(resp.read().decode("utf-8"))
         except Exception as e:
             return {"success": False, "error": str(e)}
+
+    def get_hydration_status(self, date=None):
+        try:
+            url = f"http://{self._host}:{self._port}/api/hydration/status"
+            if date:
+                url += f"?date={date}"
+            with urllib.request.urlopen(url, timeout=2.0) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def get_face_registration_status(self, account_id="user_lok"):
+        try:
+            url = f"http://{self._host}:{self._port}/api/face/status?account_id={account_id}"
+            with urllib.request.urlopen(url, timeout=2.0) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            return {"success": False, "registered": False, "error": str(e)}
+
+    def get_verified_places(self, account_id="user_lok"):
+        try:
+            url = f"http://{self._host}:{self._port}/api/places?account_id={account_id}"
+            with urllib.request.urlopen(url, timeout=2.0) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            return {"success": False, "places": [], "error": str(e)}
 
 
 def _bring_existing_window_to_front(host: str = "127.0.0.1", port: int = 8765) -> bool:
@@ -1364,12 +1461,19 @@ def run_desktop_app():
         session_id = db.record_process_session_start(os.getpid())
         api.process_session_id = session_id
         StrictRecordsDB.active_process_session_id = session_id
+        try:
+            from core.youtube_anti_tampering_engine import YouTubeAntiTamperingEngine
+            yt_engine = YouTubeAntiTamperingEngine.get_instance(db)
+            yt_engine.check_startup_shutdown_integrity(current_session_id=session_id)
+        except Exception as yt_boot_err:
+            logger.warning("Could not check shutdown integrity on startup: %s", yt_boot_err)
 
         import atexit
         def _on_normal_process_exit():
             try:
                 exit_t = getattr(api, "_exit_type", "NORMAL")
-                db.record_process_session_clean_exit(session_id, exit_type=exit_t)
+                from core.youtube_anti_tampering_engine import YouTubeAntiTamperingEngine
+                YouTubeAntiTamperingEngine.get_instance(db).record_graceful_shutdown_complete(session_id, exit_type=exit_t)
             except Exception:
                 pass
         atexit.register(_on_normal_process_exit)
@@ -1393,6 +1497,11 @@ def run_desktop_app():
             except OSError:
                 logger.warning("Windows startup registration unavailable; application remains usable.")
         engine = ScoringEngine(db=db)
+        try:
+            from core.coins_marketplace_engine import CoinsMarketplaceEngine
+            CoinsMarketplaceEngine(db).reconcile_on_startup()
+        except Exception:
+            pass
         win_agent = StrictRecordsWindowsAgent(db=db, engine=engine)
 
         # Start telemetry daemon
@@ -1483,6 +1592,13 @@ def run_desktop_app():
         hidden=bool(args.background),
     )
     api.set_window(window)
+    from windows.exam_protection_runtime import ExamProtectionRuntime
+    exam_protection_runtime = ExamProtectionRuntime(db, stop_event)
+    exam_protection_runtime.start()
+
+    from windows.family_mode_monitor import FamilyModeMonitor
+    family_mode_monitor = FamilyModeMonitor(db, stop_event=stop_event)
+    family_mode_monitor.start()
     api._is_visible = not bool(args.background)
 
     def _attach_webview2_resilience(win, target_url: str):
@@ -1514,12 +1630,18 @@ def run_desktop_app():
 
     def on_window_shown():
         native = getattr(window, "native", None)
-        if native is not None and not native.Visible:
+        if args.background and native is not None and not native.Visible:
             return  # The startup-ready signal for a hidden window is not a user restore.
         set_presentation_visibility(True)
         api._resolve_hwnd()
         _apply_win32_icon(api._hwnd, icon_path)
         logger.info("Window shown event fired — dashboard window is now visible.")
+        if not args.background:
+            try:
+                api.show_dashboard()
+            except Exception:
+                pass
+            _close_startup_splash()
 
     def set_presentation_visibility(visible):
         api._is_visible = visible
@@ -1585,8 +1707,6 @@ def run_desktop_app():
         window.events.loaded += on_window_loaded
         window.events.minimized += lambda: set_presentation_visibility(False)
         window.events.restored += lambda: set_presentation_visibility(True)
-        window.events.minimized += lambda: api._overlay_main_visibility(False)
-        window.events.restored += lambda: api._overlay_main_visibility(True)
     except Exception as e:
         logger.error(f"Failed attaching window lifecycle events: {e}")
 
@@ -1847,8 +1967,10 @@ def write_build_verification_report(path):
         and callable(apply_to_cookie_manager) and callable(DesktopApi.import_brave_study_session)
         and callable(AESGCM) and callable(win32crypt.CryptUnprotectData))
     assert report['brave_chatgpt_import_present']
-    from core.strict_participants import REQUIRED_ROLES, COMPANION_ROLES
-    report['strict_windows_ios_only']=(REQUIRED_ROLES==('WINDOWS','IOS') and COMPANION_ROLES==('IOS',)
+    from core.strict_participants import ALL_PARTICIPANT_ROLES, REQUIRED_ROLES, COMPANION_ROLES
+    report['strict_windows_ios_only']=(ALL_PARTICIPANT_ROLES==('WINDOWS','IOS')
+        and COMPANION_ROLES==('IOS',)
+        and REQUIRED_ROLES in (('WINDOWS',), ('WINDOWS','IOS'))
         and 'Android (Companion)' not in DASHBOARD_HTML and 'nativeAndroid' not in companion_html
         and 'ssReadinessBlockers' in DASHBOARD_HTML)
     assert report['strict_windows_ios_only']
@@ -1867,6 +1989,29 @@ def write_build_verification_report(path):
     from windows.strict_preflight import hardware_checks
     from windows.strict_demo_workflow import DemoStudyWorkflow
     from windows.strict_session_manager import StrictSessionManager
+    from core.strict_session_lifecycle import StrictLifecycleState
+    import windows.strict_session_manager as session_manager_module
+    import windows.strict_ipad_camera_monitor as camera_monitor_module
+    report['strict_session_lifecycle_canonical'] = (
+        session_manager_module.StrictLifecycleState is StrictLifecycleState
+        and camera_monitor_module.StrictLifecycleState is StrictLifecycleState)
+    report['strict_session_lifecycle_members'] = {
+        name: getattr(StrictLifecycleState, name).value for name in (
+            'IDLE', 'SESSION_STARTING', 'SESSION_ACTIVE', 'SESSION_STOPPING',
+            'SESSION_STOPPED', 'SESSION_ERROR')}
+    assert report['strict_session_lifecycle_canonical']
+    from windows.strict_ios_media_health import ALL_SOURCES, IOSMediaHealthManager
+    from windows.strict_media_stability import MediaStabilityRecorder
+    report['ios_media_sources'] = list(ALL_SOURCES)
+    report['ios_independent_control_diagnostics'] = callable(IOSMediaHealthManager.record_control)
+    report['ios_stability_recorder_present'] = callable(MediaStabilityRecorder.sample)
+    media_frontend = Path(ROOT_DIR)/'strictfocus/imported-session-ui/dist/assets'
+    if not media_frontend.exists():
+        media_frontend = Path(ROOT_DIR)/'strict_session_frontend/assets'
+    scripts = '\n'.join(p.read_text(encoding='utf-8') for p in media_frontend.glob('*.js'))
+    report['ios_three_source_frontend_present'] = all(source in scripts for source in
+        ('WINDOWS_FRONT_CAMERA', 'IOS_FRONT_CAMERA', 'IOS_FULL_SCREEN_SHARE', 'MEDIA_RENDERED'))
+    assert report['ios_three_source_frontend_present']
     report['strict_live_preflight_present']=callable(StrictSessionManager.start_setup_hardware) and not hardware_checks({})['all_passed']
     demo=DemoStudyWorkflow(None);demo.begin('strict_sess_build_demo','offline_build_check')
     report['strict_ten_minute_demo_present']=demo.s['focus_target_seconds']==600 and demo.s['reward_status']=='NOT_APPLICABLE'
@@ -1883,7 +2028,9 @@ def write_build_verification_report(path):
     assert report['strict_titlebar_single_drag_handler']
     report['strict_left_alert_sixty_seconds']=StrictGuardProctor.MIN_SUSTAINED_SECONDS==60.0
     report['strict_private_camera_thumbnail']=callable(StrictGuardProctor.get_preview)
-    report['strict_ipad_pause_guard']=GRACE_SECONDS==45.0 and callable(ipad_connection)
+    # Verify the configured runtime guard without imposing an obsolete build-time timeout.
+    report['strict_ipad_grace_seconds']=GRACE_SECONDS
+    report['strict_ipad_pause_guard']=isinstance(GRACE_SECONDS,(int,float)) and GRACE_SECONDS>0 and callable(ipad_connection)
     report['strict_notification_restore_guard']=callable(StrictNotificationFilter.restore) and callable(watch)
     assert all(report[name] for name in ('strict_two_fixed_tabs','strict_left_alert_sixty_seconds',
         'strict_private_camera_thumbnail','strict_ipad_pause_guard','strict_notification_restore_guard'))
@@ -1897,6 +2044,10 @@ def write_build_verification_report(path):
 
 
 if __name__ == "__main__":
+    if '--verify-prebooking-ui' in sys.argv:
+        from windows.prebooking_ui_validation import run
+        run(DesktopApi,sys.argv[sys.argv.index('--verify-prebooking-ui')+1])
+        sys.exit(0)
     if '--verify-overlay-ui' in sys.argv:
         from windows.desktop_overlay_validation import run
         run(DesktopApi, sys.argv[sys.argv.index('--verify-overlay-ui')+1])

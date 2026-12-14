@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.content.Context
@@ -141,10 +143,9 @@ object TaufaAiValidator {
         }
     }
 
-    val ALLOWED_TASK_TYPES = setOf("HOURLY")
+    val ALLOWED_TASK_TYPES = setOf("HOURLY", "GYM")
     val EXCLUDED_TASK_TYPES = setOf(
         "BATH",
-        "GYM",
         "SLEEP",
         "WAKE_UP",
         "WAKEUP",
@@ -839,10 +840,10 @@ object TaufaAiValidator {
         val cleanType = taskType.trim().uppercase(Locale.US)
         val cleanSubId = submissionId.trim().ifBlank { "sub_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
 
-        if (cleanType in EXCLUDED_TASK_TYPES || cleanType != "HOURLY") {
+        if (cleanType in EXCLUDED_TASK_TYPES || (cleanType != "HOURLY" && cleanType != "GYM")) {
             throw IllegalArgumentException(
                 "Task type '$cleanType' is strictly excluded from Taufa AI duplicate validation. " +
-                        "Only HOURLY attendance submissions may use this validator."
+                        "Only HOURLY and GYM attendance submissions may use this validator."
             )
         }
 
@@ -941,9 +942,9 @@ object TaufaAiValidator {
         val cleanCat = category.trim().uppercase(Locale.US).ifBlank { "STUDY" }
         val cleanDesc = description.trim()
 
-        if (cleanType in EXCLUDED_TASK_TYPES || cleanType != "HOURLY") {
+        if (cleanType in EXCLUDED_TASK_TYPES || (cleanType != "HOURLY" && cleanType != "GYM")) {
             throw IllegalArgumentException(
-                "Task type '$cleanType' is strictly excluded from Taufa AI validation. Only HOURLY attendance submissions may use this validator."
+                "Task type '$cleanType' is strictly excluded from Taufa AI validation. Only HOURLY and GYM attendance submissions may use this validator."
             )
         }
 
@@ -1124,6 +1125,100 @@ object TaufaAiValidator {
      * to designated conversation: 891a3c1e-eed2-460e-bc05-6b8ac94bec5b.
      */
     fun validateHourlySubmission(
+        context: Context?, submissionId: String, category: String, description: String,
+        images: List<ByteArray>, filenames: List<String> = emptyList(),
+        scheduleContext: String = "Hourly Activity Slot", userId: String = "user_default",
+        evaluationId: String? = null, taskType: String = "HOURLY", timeoutMs: Int = 15000,
+        checkDuplicate: Boolean = false, historicalSha256s: Map<String, String> = emptyMap(),
+        activityId: String? = null, stateCallback: ((String, Map<String, Any?>) -> Unit)? = null
+    ): TaufaValidationResult {
+        val primary = validateRemoteHourlySubmission(context, submissionId, category, description, images,
+            filenames, scheduleContext, userId, evaluationId, taskType, timeoutMs, checkDuplicate,
+            historicalSha256s, activityId, stateCallback)
+        return OnDeviceAiFallback.fallback(context, primary, category, description, images, filenames, scheduleContext)
+    }
+
+    /**
+     * Dedicated validation for Gym Workout proof using Gemma Local Model (on-device LiteRT or PC LM Studio over Tailscale/LAN).
+     */
+    fun validateGymSubmission(
+        context: Context?,
+        submissionId: String,
+        photoBytes: ByteArray,
+        photoName: String,
+        date: String
+    ): TaufaValidationResult {
+        // 1. Try on-device Gemma first if ready
+        if (context != null) {
+            val onDevice = runCatching {
+                OnDeviceAiFallback.validateGymProof(context, submissionId, photoBytes, photoName, date)
+            }.getOrNull()
+            if (onDevice != null && onDevice.score != null) {
+                return onDevice
+            }
+        }
+
+        // 2. Try paired PC server over Tailscale or LAN (running LM Studio Gemma or official OpenAI)
+        val endpoints = TaufaPcBridge.getCandidateEndpoints(context)
+        for (ep in endpoints) {
+            try {
+                val url = URL("${ep.trimEnd('/')}/api/taufa/validate")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 30000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                val b64 = android.util.Base64.encodeToString(photoBytes, android.util.Base64.NO_WRAP)
+                val payload = JSONObject().apply {
+                    put("submission_id", submissionId)
+                    put("category", "GYM")
+                    put("task_type", "GYM")
+                    put("description", "Gym workout photo proof")
+                    put("date", date)
+                    put("mode", "PRODUCTION")
+                    put("images", JSONArray().put(b64))
+                    put("filenames", JSONArray().put(photoName))
+                }
+                conn.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(payload.toString()) }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    val respText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val json = JSONObject(respText)
+                    val vRes = json.optJSONObject("validation_result") ?: json
+                    val score = vRes.optInt("score", 0)
+                    val qualifies = vRes.optBoolean("qualifies_for_points", score >= 5)
+                    TaufaPcBridge.lastWorkingEndpoint = ep
+                    return TaufaValidationResult(
+                        submissionId = submissionId,
+                        score = score,
+                        categoryMatch = vRes.optBoolean("category_match", true),
+                        descriptionMatch = true,
+                        evidenceMatch = vRes.optBoolean("evidence_match", true),
+                        evidenceQuality = vRes.optString("evidence_quality", "HIGH"),
+                        validatorStatus = vRes.optString("validator_status", "SUCCESS"),
+                        reviewStatus = if (qualifies || score >= 5) "APPROVED" else "REJECTED",
+                        reason = vRes.optString("reason", "Gym workout verified by Gemma local model."),
+                        validationProvider = vRes.optString("validation_provider", "GEMMA_LOCAL_MODEL"),
+                        validatorId = vRes.optString("validator_id", "LM_STUDIO_GEMMA")
+                    )
+                }
+            } catch (_: Throwable) {}
+        }
+
+        // 3. Fallback: offline review required
+        return TaufaValidationResult(
+            submissionId = submissionId,
+            score = null,
+            validatorStatus = "FAILED_RETRYABLE",
+            reviewStatus = "REVIEW_REQUIRED",
+            reason = "Gemma local model could not complete. Proof retained for review.",
+            validationProvider = "GEMMA_PENDING"
+        )
+    }
+
+    private fun validateRemoteHourlySubmission(
         context: Context?,
         submissionId: String,
         category: String,
@@ -1152,10 +1247,10 @@ object TaufaAiValidator {
         }
 
         // 1. Strictly enforce task-type exclusion
-        if (cleanType in EXCLUDED_TASK_TYPES || cleanType != "HOURLY") {
+        if (cleanType in EXCLUDED_TASK_TYPES || (cleanType != "HOURLY" && cleanType != "GYM")) {
             throw IllegalArgumentException(
                 "Task type '$cleanType' is strictly excluded from Taufa AI validation. " +
-                        "Only HOURLY attendance submissions may use this validator."
+                        "Only HOURLY and GYM attendance submissions may use this validator."
             )
         }
 
@@ -1841,7 +1936,8 @@ object TaufaAiValidator {
         scheduleContext: String = "Hourly Activity Slot",
         isWithinScheduleWindow: Boolean = true,
         timeoutMs: Int = 15000,
-        stateCallback: ((String, Map<String, Any?>) -> Unit)? = null
+        stateCallback: ((String, Map<String, Any?>) -> Unit)? = null,
+        useOnDeviceDemo: Boolean = false
     ): UnifiedEvaluationResult {
         val cleanMode = if (mode.trim().uppercase(Locale.US) == "PRODUCTION") "PRODUCTION" else "DEMO"
         val isDemo = cleanMode == "DEMO"
@@ -2015,6 +2111,24 @@ object TaufaAiValidator {
                     isDemo = isDemo
                 )
             }
+        }
+
+        // Explicit Settings demo: native image inference, no PC bridge and no production commit.
+        if (isDemo && useOnDeviceDemo) {
+            val unavailable = TaufaValidationResult(submissionId = subId, evaluationId = evalId,
+                validatorStatus = "FAILED_RETRYABLE", validationProvider = LocalAiFallbackPolicy.PROVIDER,
+                reason = "Offline Gemma is disabled or not installed. Enable the verified model in Settings.",
+                warnings = listOf("ON_DEVICE_DEMO_UNAVAILABLE"), duplicateResult = dupResult)
+            val local = OnDeviceAiFallback.fallback(context, unavailable, catStr, cleanDesc, images, filenames,
+                "Settings demo only. No real attendance window, completion or reward is established.")
+            local.category = catStr
+            local.description = cleanDesc
+            local.evaluationId = evalId
+            return local.toStructuredEvaluation("DEMO", cleanTask, JSONObject()
+                .put("window_valid", JSONObject.NULL).put("reason", "Demo only; no real submission window evaluated"))
+                .copy(conversationId = "", modelVersion = LocalAiFallbackPolicy.MODEL,
+                    realPointsAwarded = 0, isDemo = true,
+                    reasonCodes = local.warnings + "ON_DEVICE_GEMMA_DEMO")
         }
 
         // 5. Check unconfigured status

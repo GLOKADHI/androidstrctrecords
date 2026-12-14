@@ -28,12 +28,12 @@ class BathScheduleRecordTest {
     }
     @Test fun proofOpeningNeverClaimsToBeBathStart() {
         val record=saved(window("14:10"))
-        assertEquals("Photo submission opens at 3:40 PM · Proof due by 4:00 PM",record.proofStatus(false))
-        assertEquals("Photo submission is open · Proof due by 4:00 PM",record.proofStatus(true))
+        assertEquals("Scheduled activity · No proof required",record.proofStatus(false))
+        assertEquals("Scheduled activity · No proof required",record.proofStatus(true))
         for(event in listOf("OPENING","OPENED","WARN1M","CLOSED")) {
             val text=record.reminderMessage(event)
             assertFalse(text.contains("Bath session starts"))
-            assertTrue(text.contains("4:00 PM"))
+            assertTrue(text.contains("No proof required"))
         }
     }
     @Test fun currentAssignmentsFollowTheHourContainingPlannedStart() {

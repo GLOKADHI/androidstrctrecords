@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.Notification
@@ -171,6 +173,7 @@ class WakeUpPlaybackService : Service() {
             }
             ACTION_PAUSE -> {
                 activeSession?.pause("Playback paused by user")
+                releaseWakeLock()
                 updateNotification(
                     activeSession?.lastStatusMessage ?: "Playback paused",
                     isPlaying = false,

@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.Activity
@@ -45,33 +47,35 @@ internal class ProofApprovalReceiptDialog private constructor(
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "ProofReceiptRead").apply { isDaemon = true } }
     private val body = column()
     private var viewer: Dialog? = null
-    private val foreground = Color.rgb(238, 240, 247)
-    private val muted = Color.rgb(170, 177, 194)
-    private val green = Color.rgb(60, 215, 139)
-    private val amber = Color.rgb(255, 196, 80)
+    private val p = EverydayTropicalTheme.palette(host)
+    private val foreground = Color.parseColor(p.textPrimary)
+    private val muted = Color.parseColor(p.textSecondary)
+    private val green = Color.parseColor(p.green)
+    private val amber = Color.parseColor(p.amber)
     private fun dp(n: Int) = (n * host.resources.displayMetrics.density).toInt()
     private fun column() = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
     private fun surface(color: Int) = GradientDrawable().apply {
-        setColor(color); cornerRadius = dp(16).toFloat(); setStroke(dp(1), Color.rgb(66, 71, 89))
+        setColor(color); cornerRadius = dp(16).toFloat(); setStroke(dp(1), Color.parseColor(p.border))
     }
-    private fun text(value: String, size: Float = 14f, color: Int = foreground, bold: Boolean = false) =
+    private fun text(value: String, size: Float = 14.5f, color: Int = foreground, bold: Boolean = false) =
         TextView(host).apply {
             text = value; textSize = size; setTextColor(color)
-            if (bold) setTypeface(typeface, Typeface.BOLD)
+            typeface = if (bold) EverydayTropicalTheme.sansBold(host) else EverydayTropicalTheme.sansRegular(host)
             setPadding(0, dp(3), 0, dp(3)); setTextIsSelectable(true)
         }
     private fun button(label: String, action: () -> Unit) = TextView(host).apply {
-        text = label; textSize = 14f; setTextColor(this@ProofApprovalReceiptDialog.foreground); gravity = Gravity.CENTER
-        minHeight = dp(48); setPadding(dp(12), dp(8), dp(12), dp(8))
-        background = surface(Color.rgb(84, 49, 194))
+        text = label; textSize = 14.5f; setTextColor(Color.parseColor(p.onAccent)); gravity = Gravity.CENTER
+        typeface = EverydayTropicalTheme.sansBold(host)
+        minHeight = dp(48); setPadding(dp(14), dp(10), dp(14), dp(10))
+        background = TropicalDesignComponents.cardDrawable(host, fillHex = p.green, strokeHex = p.green, cornerDp = 12f, strokeWidthDp = 0f)
         isClickable = true; isFocusable = true; contentDescription = label
         setOnClickListener { action() }
     }
     private fun card(title: String, target: LinearLayout = body): LinearLayout = column().apply {
-        setPadding(dp(14), dp(10), dp(14), dp(12))
-        background = surface(Color.rgb(29, 32, 44))
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        background = surface(Color.parseColor(p.surfaceSolid))
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
-        addView(text(title, 16f, bold = true)); target.addView(this)
+        addView(text(title, 17f, bold = true)); target.addView(this)
     }
     private fun copy(label: String, value: String) {
         val copied = runCatching {
@@ -83,13 +87,15 @@ internal class ProofApprovalReceiptDialog private constructor(
     }
     private fun show() {
         val root = column().apply {
-            setPadding(dp(14), dp(12), dp(14), dp(12)); background = surface(Color.rgb(16, 19, 29))
+            setPadding(dp(16), dp(14), dp(16), dp(14)); background = surface(Color.parseColor(p.bg))
         }
-        val top = LinearLayout(host).apply { gravity = Gravity.CENTER_VERTICAL }
-        top.addView(text("Proof receipt", 19f, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
-        top.addView(button("Close ×") { dialog.dismiss() }); root.addView(top)
+        val top = LinearLayout(host).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(10)) }
+        top.addView(text("Proof Receipt", 20f, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(button("Close") { dialog.dismiss() }); root.addView(top)
         root.addView(ScrollView(host).apply { isFillViewport = true; addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(button("Close") { dialog.dismiss() }, LinearLayout.LayoutParams(-1, dp(48)))
+        root.addView(button("Close") { dialog.dismiss() }.apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(10) }
+        })
         body.addView(text("Loading approval, evidence metadata and points ledger…", color = muted))
         dialog.setContentView(root)
         dialog.setOnDismissListener {
@@ -119,11 +125,11 @@ internal class ProofApprovalReceiptDialog private constructor(
         val event = data.event
         val rejected = event.optString("event_type").contains("REJECT")
         body.addView(text(when {
-            data.approved -> "✓  PROOF APPROVED"
-            !data.authoritative -> "Receipt unavailable"
-            rejected -> "Proof rejected"
-            else -> "Proof review pending"
-        }, 21f, if (data.approved) green else amber, true))
+            data.approved -> "✓ Proof Approved"
+            !data.authoritative -> "Receipt Unavailable"
+            rejected -> "Proof Rejected"
+            else -> "Proof Review Pending"
+        }, 22f, if (data.approved) green else amber, true))
         body.addView(text(when {
             data.approved -> "Your submission has been reviewed and approved."
             rejected -> "Your submission was rejected. Review the recorded findings below."
@@ -133,7 +139,7 @@ internal class ProofApprovalReceiptDialog private constructor(
             val points = event.opt("points")?.takeUnless { it == JSONObject.NULL }
             addView(text(if (points == null) "Amount unavailable" else
                 (if (event.optInt("points") > 0) "+" else "") + points + " points",
-                22f, if (data.credited) amber else muted, true))
+                24f, if (data.credited) amber else muted, true))
             addView(text(data.ledgerMessage, color = if (data.credited) green else amber))
         }
         val split = LinearLayout(host).apply {
@@ -154,18 +160,18 @@ internal class ProofApprovalReceiptDialog private constructor(
         for ((label, key) in listOf("Evidence ID" to "evidence_id", "Submission ID" to "submission_id", "Activity ID" to "activity_id")) {
             val id = value(key)
             val row = LinearLayout(host).apply { gravity = Gravity.CENTER_VERTICAL }
-            row.addView(text(label + "\n" + id.ifBlank { "Unavailable" }, 12f),
+            row.addView(text(label + "\n" + id.ifBlank { "Unavailable" }, 13f),
                 LinearLayout.LayoutParams(0, -2, 1f))
             if (id.isNotBlank()) row.addView(button("Copy") { copy(label, id) }.apply {
                 contentDescription = "Copy " + label
-            }, LinearLayout.LayoutParams(dp(64), dp(48)).apply { leftMargin = dp(8) })
+            }, LinearLayout.LayoutParams(dp(72), dp(48)).apply { leftMargin = dp(8) })
             details.addView(row)
         }
-        details.addView(text("Task Code: " + value("task_code").ifBlank { "Unavailable" }, 12f))
-        details.addView(text("Category: " + value("category").ifBlank { "Unavailable" }, 12f))
-        details.addView(text("Device: " + data.value("Device", "device", "source_device_name").ifBlank { "Unavailable" }, 12f))
+        details.addView(text("Task Code: " + value("task_code").ifBlank { "Unavailable" }, 13f))
+        details.addView(text("Category: " + value("category").ifBlank { "Unavailable" }, 13f))
+        details.addView(text("Device: " + data.value("Device", "device", "source_device_name").ifBlank { "Unavailable" }, 13f))
         val timestamp = event.optString("timestamp").ifBlank { data.value("Timestamp") }
-        details.addView(text("Timestamp: " + displayTime(timestamp, data.timezone) + "\nTimezone: " + data.timezone, 12f))
+        details.addView(text("Timestamp: " + displayTime(timestamp, data.timezone) + "\nTimezone: " + data.timezone, 13f))
         val activityDetails = runCatching { JSONObject(data.activity?.optString("details_json", "{}") ?: "{}") }.getOrNull()
         activityDetails?.optString("description")?.takeIf { it.isNotBlank() }?.let {
             card("Activity description").addView(text(it))

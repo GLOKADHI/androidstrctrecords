@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 // ============================================================
@@ -68,6 +70,8 @@ import android.content.res.ColorStateList
 import android.graphics.drawable.ColorDrawable
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.Spinner
+import android.widget.ArrayAdapter
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -88,6 +92,10 @@ import android.os.SystemClock
 import android.util.Base64
 
 class MainActivity : Activity() {
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(EverydayTropicalTheme.compactDisplayContext(newBase))
+    }
 
     private val spaceGroteskTypeface: Typeface by lazy(LazyThreadSafetyMode.NONE) {
         loadFrontendTypeface(R.font.space_grotesk, Typeface.DEFAULT_BOLD)
@@ -110,41 +118,21 @@ class MainActivity : Activity() {
             runCatching { resources.getFont(fontId) }.getOrDefault(fallback)
         } else fallback
 
-    /** Reuse StrictFocus's display/body/telemetry type system on the production screens. */
+    /** Apply EverydayIsUseful tropical typography (Playfair Display + Manrope + JetBrains Mono) and Light/Dark contrast safety. */
     private fun applyFrontendTypography(root: ViewGroup) {
-        val count = root.childCount
-        for (index in 0 until count) {
-            val child = root.getChildAt(index)
-            if (child is TextView) {
-                val original = child.typeface ?: Typeface.DEFAULT
-                val isBold = original.isBold
-                val isMono = child.tag == "telemetry_type"
-                val target = when {
-                    isMono -> if (isBold) jetBrainsMonoBold else jetBrainsMonoNormal
-                    isBold || child.textSize / resources.displayMetrics.scaledDensity >= 16f -> if (isBold) spaceGroteskBold else spaceGroteskNormal
-                    else -> manropeNormal
-                }
-                if (child.typeface !== target) {
-                    child.typeface = target
-                }
-                if (child.includeFontPadding) {
-                    child.includeFontPadding = false
-                }
-            } else if (child is ViewGroup) {
-                applyFrontendTypography(child)
-            }
-        }
+        EverydayTropicalTheme.applyThemeTypographyAndContrast(this, root)
     }
 
     // ─── State ───────────────────────────────────────────────
-    private lateinit var db: StrictRecordsLocalDb
-    private var isDevMode = false
+    internal lateinit var db: StrictRecordsLocalDb
+    internal var isDevMode = false
     private var isSchedulePendingRestricted = false
     private var currentScheduleDeadlineState = ScheduleDeadlineRules.ScheduleDeadlineState.ON_TIME_CONFIRMED
     private var isSubmittingScheduleCompletion = false
     private var scheduleConfirmationState = ScheduleDeadlineRules.ScheduleConfirmationState.DRAFT
     private var scheduleConfirmationTimeoutRunnable: Runnable? = null
     private var scheduleRestrictionReceiver: BroadcastReceiver? = null
+    private var firebaseSyncAppliedReceiver: BroadcastReceiver? = null
     private var schedulePendingCollegeChoice: String? = null
     private var schedulePendingCollegeStart: String = "09:00"
     private var schedulePendingCollegeEnd: String = "15:15"
@@ -161,9 +149,11 @@ class MainActivity : Activity() {
     private var schedulePendingGymEnabled: Boolean = true
     private var schedulePendingErrorMessage: String? = null
     private var schedulePendingDraftInitialized: Boolean = false
-    private var activeTab = "HOME"
-    private var isAdminMode = false
-    private var adminSubTab = "OVERVIEW"
+    internal var activeTab = "HOME"
+    internal var isAdminMode = false
+    internal var adminSubTab = "OVERVIEW"
+    internal var appOwnerRegistered: Boolean = false
+    private val requestAdminOwnerSetup = 9416
     private var activeFilter = "ALL"
     private var showAllHourlyCheckpoints = true
     private var dailyReportFilter = "ALL"
@@ -186,10 +176,36 @@ class MainActivity : Activity() {
     private var gymDialogRef: AlertDialog? = null
     private var gymSubmissionInProgress = false
     private var bathDialogRef: AlertDialog? = null
+    private var homeLastLocationFix: VerifiedPlacesManager.ActivityLocationFix? = null
+    private var homeLocationChecking = false
+    private var homeLastGpsCheckMs = 0L
+    private var selectedGymPlaceId: String = ""
+    private var selectedGymLocationFix: VerifiedPlacesManager.ActivityLocationFix? = null
+    private var selectedTravelDestPlaceId: String = ""
+    private var selectedTravelOriginPlaceId: String = ""
+    private var selectedTravelLocationFix: VerifiedPlacesManager.ActivityLocationFix? = null
+    private var pendingCollegeClaimMode: String = "NORMAL"
+    private var pendingCollegeClaimStart: String = "09:00"
+    private var pendingCollegeClaimEnd: String = "15:15"
+    private var pendingCollegeClaimDate: String = ""
+    private var pendingCollegeClaimRetro: Boolean = false
+    private var pendingCollegeClaimReason: String = ""
+    private var pendingCollegePlaceId: String = ""
+    private var pendingCollegePlaceCategory: String = "COLLEGE"
+    private var pendingCollegeLocationFix: VerifiedPlacesManager.ActivityLocationFix? = null
+    private var pendingCollegeAnnouncementBytes: ByteArray? = null
+    private var pendingCollegeAnnouncementName: String = ""
+    private var pendingCollegeAnnouncementText: String = ""
+    private var pendingCollegeAnnouncementReading = false
+    private var collegeClaimSubmitting = false
+    private var gymSkipPenaltyLookupActive = false
+    private var collegeAnnouncementStatusView: TextView? = null
     private var hourlyHasPhoto = false
     private var lastCapturedHourlyPhotoBytes: ByteArray? = null
     private var lastCapturedHourlyPhotoName = "evidence.jpg"
     private var pendingCameraCaptureFile: File? = null
+    private var pendingDishId: String? = null
+    private var pendingDishViewAngle: String? = null
     private var hourlySubmissionInProgress = false
     private var hourlyPendingSubmissionId: String? = null
     private var hourlyPendingSyncEventId: String? = null
@@ -197,23 +213,26 @@ class MainActivity : Activity() {
     private var hourlyAttachmentButton: LinearLayout? = null
     private var hourlyPreviewsContainer: LinearLayout? = null
     private var hourlyPreviewsScrollView: HorizontalScrollView? = null
+    private var hourlyReplaceAttachmentIndex: Int? = null
+    private var activeHourlyCheckInUiCallback: (() -> Unit)? = null
+    private var hourlyLastDuplicateWarning: String? = null
+    private var hourlyLastSubmissionError: String? = null
     private val taufaDemoAttachments = mutableListOf<AttachedProof>()
-    private var taufaDemoPreviewsContainer: LinearLayout? = null
-    private var taufaDemoPreviewsScrollView: HorizontalScrollView? = null
-    private var taufaDemoStatusView: TextView? = null
+    private var activeTaufaDemoController: TaufaAiDemoUi.SheetController? = null
     private val taufaDemoRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     private var lastScore = -1
     private var strictBotState = "IDLE"   // IDLE THINKING SUCCESS WARNING CELEBRATING SYNCING
 
     private var mediaPlayer: MediaPlayer? = null
-    private val uiHandler = Handler(Looper.getMainLooper())
+    internal val uiHandler = Handler(Looper.getMainLooper())
+    private var initialCreateRenderedAtMs = 0L
     private var trackStartedAt = ""
     private var clockRunnable: Runnable? = null
     private var botBreathRunnable: Runnable? = null
     private var heartbeatRunnable: Runnable? = null
     private var lastPromptedNightlySummaryDate: String? = null
-    private var screenResumed = false
-    private val liveStateWorker = Executors.newSingleThreadExecutor { task ->
+    internal var screenResumed = false
+    internal val liveStateWorker = Executors.newSingleThreadExecutor { task ->
         Thread(task, "StrictRecords-Visible-State").apply { priority = Thread.NORM_PRIORITY - 1 }
     }
     private val heartbeatInFlight = AtomicBoolean(false)
@@ -228,19 +247,23 @@ class MainActivity : Activity() {
     private var liveGymQaState = "UPCOMING"
     private var liveTravelQaState = "UPCOMING"
     private var isUpdatingCountdownViews = false
+    private var lastCountdownRenderKey = ""
+    private var cachedAuditExportName = ""
     private var refreshRequested = false
     private var refreshPosted = false
     private var updateListener: AppUpdateManager.UpdateListener? = null
     private var proofEvaluationListener: ((ProofSubmissionRules.EvaluationEvent) -> Unit)? = null
+    private var accessibilityReminderListener: AccessibilityPermissionReminderManager.StateChangeListener? = null
 
     // ─── Root views ──────────────────────────────────────────
-    private lateinit var rootFrame: FrameLayout
+    internal lateinit var rootFrame: FrameLayout
     private lateinit var contentScroll: ScrollView
-    private lateinit var contentContainer: LinearLayout
+    internal lateinit var contentContainer: LinearLayout
     private lateinit var splashOverlay: FrameLayout
     private lateinit var navIndicator: View
     private lateinit var navPillBox: LinearLayout
     private lateinit var floatingBotOrb: TextView
+    private var geminiFloatingHelpButton: GeminiFloatingHelpButton? = null
     private lateinit var headerScoreCapsule: TextView
     private lateinit var headerSyncDot: View
     private lateinit var scoreArcView: ScoreArcView
@@ -276,6 +299,13 @@ class MainActivity : Activity() {
     private var homeWindowOpensInLabel: TextView? = null
     private var homeWindowCountdownLabel: TextView? = null
     private var homeWindowActionBtn: TextView? = null
+    private var homeStrictSessionTimerTv: TextView? = null
+    private var observedStrictSessionId: String = ""
+    private var observedStrictSessionStartElapsedMs: Long = 0L
+    private var homeRestrictionsExpanded: Boolean = false
+    private var lastHomeWalletRefreshMs: Long = 0L
+    private var headerBellBtn: FrameLayout? = null
+    private var headerBellIcon: StrictRoutinesSetupUi.SetupVectorIconView? = null
     private var selectedKineticsMode: String = "IDLE"
     private var currentMascotView: View? = null
     private var currentBotStatusLabel: TextView? = null
@@ -284,8 +314,10 @@ class MainActivity : Activity() {
     private var activeHourlyReviewLabel: TextView? = null
     private var lastSyncedHash: String = ""
     private var onSleepScreenshotsPicked: ((List<Uri>) -> Unit)? = null
+    private var onAssistantImagePicked: ((Uri?) -> Unit)? = null
     private var onExamImagesPicked: ((List<Uri>) -> Unit)? = null
     private var onGymScreenshotsPicked: ((List<Uri>) -> Unit)? = null
+    private var onHealthScreenshotsPicked: ((List<Uri>) -> Unit)? = null
     private var onMovieTicketPicked: ((Uri?) -> Unit)? = null
     private var youtubeCountdownRunnable: Runnable? = null
     private var gymModeCountdownRunnable: Runnable? = null
@@ -422,10 +454,24 @@ class MainActivity : Activity() {
     private var navIndicatorX = 0f
     private var topHeaderView: LinearLayout? = null
     private var bottomNavView: FrameLayout? = null
+    private var mainVertView: LinearLayout? = null
+    private var bottomNavDividerView: View? = null
+    private var bottomNavBaseHeightPx: Int = 0
+    private var setupOverlayHost: FrameLayout? = null
+    private var isSetupBottomNavBlurred = false
+    private var isSetupOverlayMandatory = false
+    private var onSetupDismissedByNav: (() -> Unit)? = null
+    private var tropicalBackdrop: TropicalDesignComponents.TropicalBackdropView? = null
+    private var headerThemeBtn: TextView? = null
+    private var headerBottomDivider: View? = null
 
     companion object {
         private const val REQ_CAMERA_CAPTURE = 501
-        private const val REQ_HOURLY_EVIDENCE_PICK = 502
+        private const val REQ_DISH_CAMERA = EvidenceActivityRequestCodes.DISH_CAMERA_CAPTURE
+        private const val REQ_DISH_GALLERY = EvidenceActivityRequestCodes.DISH_GALLERY_PICK
+        private const val REQ_COLLEGE_ANNOUNCEMENT_PICK = EvidenceActivityRequestCodes.COLLEGE_ANNOUNCEMENT_PICK
+        private const val REQ_COLLEGE_RETROSPECTIVE_PHOTO_PICK = EvidenceActivityRequestCodes.COLLEGE_RETROSPECTIVE_PHOTO_PICK
+        private const val REQ_HOURLY_EVIDENCE_PICK = EvidenceActivityRequestCodes.HOURLY_EVIDENCE_PICK
         private const val REQ_HOURLY_EVIDENCE_DOCUMENT = 503
         private const val REQ_IMAGE_ANALYSIS_DIAGNOSTIC = 504
         private const val REQ_SLEEP_SCREENSHOT_PICK = 505
@@ -434,36 +480,39 @@ class MainActivity : Activity() {
         private const val REQ_GYM_SCREENSHOT_PICK = 508
         private const val REQ_EXAM_EVIDENCE_PICK = 515
         private const val REQ_EXAM_EVIDENCE_CAMERA = 516
+        private const val REQ_HYDRATION_CAMERA = 517
+        private const val REQ_GEMINI_HELP_IMAGE_PICK = 518
+        private const val REQ_HEALTH_SCREENSHOT_PICK = 519
 
-        // ── Design tokens (Reference Image B Dark Navy / Mint / Cyan Spec) ─────
-        const val CLR_BG          = "#0A0D10"
-        const val CLR_SURFACE_LOW = "#101419"
-        const val CLR_SURFACE     = "#161C24"
-        const val CLR_SURFACE_ALT = "#1A222D"
-        const val CLR_ELEVATED    = "#1F2633"
-        const val CLR_FLOATING    = "#262A30"
-        const val CLR_MODAL       = "#101419"
-        const val CLR_BORDER      = "#243042"
-        const val CLR_BORDER_FOCUS= "#00E599"
+        // ── Live Tropical Design Tokens (Summer Day Light & Tropical Monsoon Dark) ──
+        val CLR_BG: String get() = EverydayTropicalTheme.palette().bg
+        val CLR_SURFACE_LOW: String get() = EverydayTropicalTheme.palette().surfaceLow
+        val CLR_SURFACE: String get() = EverydayTropicalTheme.palette().surface
+        val CLR_SURFACE_ALT: String get() = EverydayTropicalTheme.palette().surfaceAlt
+        val CLR_ELEVATED: String get() = EverydayTropicalTheme.palette().elevated
+        val CLR_FLOATING: String get() = EverydayTropicalTheme.palette().floating
+        val CLR_MODAL: String get() = EverydayTropicalTheme.palette().modal
+        val CLR_BORDER: String get() = EverydayTropicalTheme.palette().border
+        val CLR_BORDER_FOCUS: String get() = EverydayTropicalTheme.palette().borderFocus
 
-        // Accent palette (Stitch Neon Mint & Cyan Tokens)
-        const val CLR_ACCENT      = "#00E599"
-        const val CLR_GREEN       = "#00E599"
-        const val CLR_CYAN        = "#00D2FF"
-        const val CLR_BLUE        = "#00D2FF"
-        const val CLR_BLUE_DEEP   = "#003543"
-        const val CLR_INDIGO      = "#00D2FF"
-        const val CLR_VIOLET      = "#00E599"
-        const val CLR_AMBER       = "#F59E0B"
-        const val CLR_AMBER_LIGHT = "#FBBF24"
-        const val CLR_RED         = "#EF4444"
-        const val CLR_PINK        = "#EC4899"
-        const val CLR_PURPLE      = "#A855F7"
+        // Accent palette (Botanical Forest, Lagoon Teal, Antique Gold, Muted Terracotta)
+        val CLR_ACCENT: String get() = EverydayTropicalTheme.palette().accentGold
+        val CLR_GREEN: String get() = EverydayTropicalTheme.palette().green
+        val CLR_CYAN: String get() = EverydayTropicalTheme.palette().teal
+        val CLR_BLUE: String get() = EverydayTropicalTheme.palette().teal
+        val CLR_BLUE_DEEP: String get() = EverydayTropicalTheme.palette().surfaceForest
+        val CLR_INDIGO: String get() = EverydayTropicalTheme.palette().accentGold
+        val CLR_VIOLET: String get() = EverydayTropicalTheme.palette().green
+        val CLR_AMBER: String get() = EverydayTropicalTheme.palette().amber
+        val CLR_AMBER_LIGHT: String get() = EverydayTropicalTheme.palette().accentGold
+        val CLR_RED: String get() = EverydayTropicalTheme.palette().error
+        val CLR_PINK: String get() = EverydayTropicalTheme.palette().accentGold
+        val CLR_PURPLE: String get() = EverydayTropicalTheme.palette().accentGold
 
         // Text
-        const val CLR_TEXT_PRIMARY   = "#F8FAFC"
-        const val CLR_TEXT_SECONDARY = "#94A3B8"
-        const val CLR_TEXT_DIM       = "#64748B"
+        val CLR_TEXT_PRIMARY: String get() = EverydayTropicalTheme.palette().textPrimary
+        val CLR_TEXT_SECONDARY: String get() = EverydayTropicalTheme.palette().textSecondary
+        val CLR_TEXT_DIM: String get() = EverydayTropicalTheme.palette().textDim
 
         // Motion durations (ms)
         const val DUR_FAST   = 120L
@@ -480,7 +529,7 @@ class MainActivity : Activity() {
 
 
 
-    private fun cleanUserFacingText(raw: String?): String {
+    internal fun cleanUserFacingText(raw: String?): String {
 
         if (raw.isNullOrBlank()) return ""
 
@@ -509,6 +558,16 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         db = StrictRecordsLocalDb.getInstance(this)
+        if (db.getConfigValue("one_time_full_stats_reset_20261209_v1", "") != "done") {
+            val rProd = db.executeAtomicFullPointsReset(maxOf(db.getLocalLedgerGeneration(false) + 1, 3), false, "User-requested full reset to 0 points history")
+            val rDev = db.executeAtomicFullPointsReset(maxOf(db.getLocalLedgerGeneration(true) + 1, 3), true, "User-requested dev reset to 0 points history")
+            if (rProd.optBoolean("success", false) && rDev.optBoolean("success", false)) {
+                db.setConfigValue("one_time_full_stats_reset_20261209_v1", "done", syncToCloud = false)
+            }
+        }
+        EverydayTropicalTheme.ensureInitialized(this, db)
+        TropicalDesignComponents.TropicalBackdropView.prewarmDefaultSceneAsync(this)
+        applySystemBarTheme()
         try {
             val schedFilter = IntentFilter(ACTION_SCHEDULE_RESTRICTION_TRIGGER).apply {
                 addAction(MorningWakeUpManager.ACTION_START_MORNING_FLOW)
@@ -538,6 +597,24 @@ class MainActivity : Activity() {
                 registerReceiver(scheduleRestrictionReceiver, schedFilter)
             }
         } catch (_: Exception) {}
+        try {
+            val cloudSyncFilter = IntentFilter(FirebaseFirestoreSyncEngine.ACTION_CLOUD_SYNC_APPLIED)
+            firebaseSyncAppliedReceiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    uiHandler.post {
+                        if (!isFinishing && !isDestroyed) {
+                            liveSnapshotAt = 0L
+                            refreshUi()
+                        }
+                    }
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(firebaseSyncAppliedReceiver, cloudSyncFilter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(firebaseSyncAppliedReceiver, cloudSyncFilter)
+            }
+        } catch (_: Exception) {}
         scoreArcView = ScoreArcView(this)
         scoreBigLabel = TextView(this)
         scoreStateLabel = TextView(this)
@@ -563,14 +640,11 @@ class MainActivity : Activity() {
         )
         buildShell()
         handleIncomingIntent(intent)
+        appOwnerRegistered = AdminOwnerBootstrapManager.isOwnerRegisteredLocally(this)
         refreshUi()
-        // The permission gate is never bypassed by developer mode or exported
-        // activity extras.
-        if (!DisciplinePermissionManager.isPermissionGatePassed(this)) {
-            DisciplinePermissionManager.showMandatoryOnboardingWizard(this) {
-                refreshUi()
-            }
-        }
+        checkAdminOwnerRegistration(showPrompt = false)
+        initialCreateRenderedAtMs = SystemClock.uptimeMillis()
+        // Setup remains accessible manually from Settings / Device Setup instead of auto-blocking app launch.
         splashOverlay.visibility = View.GONE
 
         // In-App APK Updater Registration (Requirements 1, 4, 6)
@@ -624,9 +698,30 @@ class MainActivity : Activity() {
             }
         }
         proofEvaluationListener?.let { ProofEvaluationManager.addListener(it) }
-        ProofEvaluationManager.resumePendingEvaluations(this, db)
-        AiServiceHealthManager.initializeAndSchedulePeriodicCheck(this)
-        PersistentUploadQueueManager.triggerQueueProcessingAsync(this)
+        accessibilityReminderListener = AccessibilityPermissionReminderManager.StateChangeListener { decision ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    AccessibilityPermissionFlashCardUi.syncFlashCard(this, decision) {
+                        if (!isFinishing && !isDestroyed) refreshUi()
+                    }
+                    refreshUi()
+                }
+            }
+        }
+        accessibilityReminderListener?.let { AccessibilityPermissionReminderManager.addListener(it) }
+        val appCtx = applicationContext
+        Thread({
+            runCatching { ExamProtectionManager.reconcile(appCtx, "activity_recreated") }
+            runCatching { FamilyModeManager.reconcile(appCtx, "activity_created") }
+            runCatching { db.reconcileDuplicateProofAwards(db.nowDate()) }
+            runCatching { ProofEvaluationManager.resumePendingEvaluations(appCtx, db) }
+            runCatching { AiServiceHealthManager.initializeAndSchedulePeriodicCheck(appCtx) }
+            runCatching { PersistentUploadQueueManager.triggerQueueProcessingAsync(appCtx) }
+            runCatching { EvidenceProcessingManager.reconcilePending(appCtx) }
+            runCatching { DailyMiFitnessReportManager.scheduleDaily830PmReminder(appCtx) }
+            runCatching { AccessibilityLifecycleCoordinator.onAppStartAsync(appCtx) }
+            runCatching { FirebaseAuthManager.restoreSessionOnStartup(appCtx) }
+        }, "StrictStartupWorker").start()
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -644,13 +739,27 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         if (intent != null) { setIntent(intent); handleIncomingIntent(intent); refreshUi() }
+        if (!FirebaseAuthManager.isSignedIn(this)) {
+            GoogleSignInCoordinator.checkPendingAuthResult(this) { ok, _ ->
+                if (ok) refreshUi()
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        if (!FirebaseAuthManager.isSignedIn(this)) {
+            GoogleSignInCoordinator.checkPendingAuthResult(this) { ok, _ ->
+                if (ok) refreshUi()
+            }
+        }
+        LivingEnvironmentAnimator.invalidatePolicyCache()
+        appOwnerRegistered = AdminOwnerBootstrapManager.isOwnerRegisteredLocally(this)
+        tropicalBackdrop?.onHostResume()
         StrictAccessibilityService.activeInstance?.onOwnActivityResumed()
-        StrictRecordsPowerManager.onDeviceUnlocked(this)
-        AiServiceHealthManager.synchronizeConfigWithBackend(this, force = false)
+        try {
+            HydrationReminderManager.scheduleTodayReminders(this)
+        } catch (_: Exception) {}
         val deadlineStatus = ScheduleDeadlineManager.evaluateScheduleStatus(this, db)
         if (deadlineStatus == ScheduleDeadlineRules.ScheduleDeadlineState.OVERDUE_UNCONFIRMED ||
             deadlineStatus == ScheduleDeadlineRules.ScheduleDeadlineState.COMPLETION_REQUIRED) {
@@ -665,6 +774,11 @@ class MainActivity : Activity() {
             }
         }
         screenResumed = true
+        FloatingAccessibilityFlashCardOverlay.hide()
+        FloatingAccessibilityCountdownOverlay.onAppReturnedToForeground(applicationContext)
+        FirebaseRealtimeSyncClient.setForegroundActive(this, true)
+        FirebaseRecoverySyncWorker.schedulePeriodicRecovery(this)
+        FirebaseFirestoreSyncEngine.triggerDebouncedSync(this, "activity_resume", delayMs = 500L)
         if (db.isWakeUpVerificationCompleted(db.nowDate())) {
             activeWakeUpPrerequisiteDialog?.dismiss()
             activeWakeUpPrerequisiteDialog = null
@@ -677,11 +791,15 @@ class MainActivity : Activity() {
         TargetAppMonitoringPolicy.invalidateInstalledPackages()
         // Optional Usage Access revocation pauses target monitoring. Returning
         // to the app refreshes the real state without a repair dialog or redirect.
+        val skipInitialDuplicateRender = (SystemClock.uptimeMillis() - initialCreateRenderedAtMs) in 0L..450L
+        var refreshedInResume = false
         DisciplinePermissionManager.handleResumeCheck(this) {
-            refreshUi()
+            if (!skipInitialDuplicateRender && !refreshedInResume) {
+                refreshedInResume = true
+                refreshUi()
+            }
         }
         StrictAccessibilityService.activeInstance?.refreshPackageFilter()
-        AccessibilityGraceManager.checkAccessibilityState(this)
         checkForegroundRestriction()
         startHeartbeatLoop()
         AppUpdateManager.getInstance(this).checkForUpdates()
@@ -692,15 +810,32 @@ class MainActivity : Activity() {
         startBotBreath()
         if (resumeWorkInFlight.compareAndSet(false, true)) Thread {
             try {
+                StrictRecordsPowerManager.onDeviceUnlocked(applicationContext)
+                AiServiceHealthManager.synchronizeConfigWithBackend(applicationContext, force = false)
+                AccessibilityGraceManager.checkAccessibilityState(applicationContext, forceRescheduleAlarm = true)
                 UsageAccessMonitor.reconcile(applicationContext)
                 db.reconcileValidatedSubmissions(db.nowDate())
                 PersistentUploadQueueManager.triggerQueueProcessingAsync(applicationContext)
+                runCatching { WakeUpSubmissionCoordinator.retryPendingEvidenceUploads(applicationContext) }
                 AiServiceHealthManager.refreshIfStaleAsync(applicationContext, "activity_on_resume")
             } catch (error: Exception) {
                 Log.w("StrictRecords", "Resume reconciliation: ${error.javaClass.simpleName}")
             } finally { resumeWorkInFlight.set(false) }
         }.start()
-        refreshUi()
+        AccessibilityLifecycleCoordinator.onAppResumeRecheckAsync(this) {
+            if (!isFinishing && !isDestroyed) refreshUi()
+        }
+        if (!skipInitialDuplicateRender && !refreshedInResume) {
+            refreshUi()
+        }
+        updateGeminiHelpOverlayState()
+        if (activeHourlyDialog?.isShowing == true) {
+            activeHourlyCountdownRunnable?.let {
+                uiHandler.removeCallbacks(it)
+                uiHandler.post(it)
+            }
+            activeHourlyCheckInUiCallback?.invoke()
+        }
         uiHandler.post { if (screenResumed) checkAutoPromptOnLaunch() }
     }
 
@@ -712,91 +847,99 @@ class MainActivity : Activity() {
     private fun checkAutoPromptOnLaunch() {
         if (!screenResumed || isFinishing || isDestroyed) return
         if (isSchedulePendingRestricted) return
-        val today = db.nowDate()
-        val countdown = db.getCurrentCountdownState(today)
-        val isWakeUp = countdown.title?.contains("Wake", ignoreCase = true) == true
-        val isWakeUpActive = countdown.hasActiveWindow && isWakeUp
-        val isCriticalDialogActive = WakeUpVerificationController.isVerificationDialogActive()
+        Thread {
+            try {
+                if (!screenResumed || isFinishing || isDestroyed) return@Thread
+                if (isSchedulePendingRestricted) return@Thread
+                val today = db.nowDate()
+                val countdown = db.getCurrentCountdownState(today)
+                val isWakeUp = countdown.title?.contains("Wake", ignoreCase = true) == true
+                val isWakeUpActive = countdown.hasActiveWindow && isWakeUp
+                val isCriticalDialogActive = WakeUpVerificationController.isVerificationDialogActive()
 
-        val isWakeUpDone = db.isWakeUpVerificationCompleted(today, isDevMode)
-        val isConfirmed = db.isBathScheduleConfirmed(today)
-        val isMorningCompleted = isConfirmed || db.getConfigValue("morning_setup_completed_$today", "false") == "true"
-        val alreadyAutoOpenedToday = db.hasMorningInAppAutoOpened(today)
-        val calNow = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone(db.scheduleTimezone())).apply { timeInMillis = db.authoritativeNowMs() }
-        val currentHour = calNow.get(java.util.Calendar.HOUR_OF_DAY)
-        val isBeforeMorningCutoff = currentHour < 10
-        val isMorningEligible = isBeforeMorningCutoff && !isMorningCompleted && (MorningWakeUpManager.isMorningFlowEligible(db, db.authoritativeNowMs()) ||
-            (db.hasMorningFlowPromptBeenShown(today) && (!isWakeUpDone || !isConfirmed)))
-        if (isMorningEligible && !alreadyAutoOpenedToday && !hasAutoPromptedOnLaunch && !isCriticalDialogActive) {
-            hasAutoPromptedOnLaunch = true
-            db.markMorningInAppAutoOpened(today)
-            if (!isWakeUpDone) {
-                if (!isConfirmed) {
+                val isWakeUpDone = db.isWakeUpVerificationCompleted(today, isDevMode)
+                val isConfirmed = db.isBathScheduleConfirmed(today)
+                val isMorningCompleted = isConfirmed || db.getConfigValue("morning_setup_completed_$today", "false") == "true"
+                val alreadyAutoOpenedToday = db.hasMorningInAppAutoOpened(today)
+                val calNow = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone(db.scheduleTimezone())).apply { timeInMillis = db.authoritativeNowMs() }
+                val currentHour = calNow.get(java.util.Calendar.HOUR_OF_DAY)
+                val isBeforeMorningCutoff = currentHour < 10
+                val isMorningEligible = isBeforeMorningCutoff && !isMorningCompleted && (MorningWakeUpManager.isMorningFlowEligible(db, db.authoritativeNowMs()) ||
+                    (db.hasMorningFlowPromptBeenShown(today) && (!isWakeUpDone || !isConfirmed)))
+                if (isMorningEligible && !alreadyAutoOpenedToday && !hasAutoPromptedOnLaunch && !isCriticalDialogActive) {
+                    hasAutoPromptedOnLaunch = true
+                    db.markMorningInAppAutoOpened(today)
+                    if (!isWakeUpDone) {
+                        if (!isConfirmed) {
+                            isBathPopupQueued = true
+                        }
+                        window?.decorView?.post {
+                            if (!screenResumed || isFinishing || isDestroyed) return@post
+                            showWakeUpVerificationDialog()
+                        }
+                        return@Thread
+                    } else if (!isConfirmed && !isBathPopupShowing) {
+                        bathPopupShownDate = today
+                        window?.decorView?.post {
+                            if (!screenResumed || isFinishing || isDestroyed) return@post
+                            showBathScheduleConfirmationDialog(isEditing = false)
+                        }
+                        return@Thread
+                    }
+                }
+
+                val triggerResult = BathScheduleMorningPopupRules.shouldShowFirstMorningPopup(
+                    date = today,
+                    isConfirmed = isConfirmed,
+                    popupShownDate = bathPopupShownDate,
+                    isCriticalDialogActive = isCriticalDialogActive,
+                    clockMs = db.authoritativeNowMs(),
+                    timezone = db.scheduleTimezone()
+                )
+
+                if (isWakeUpActive && countdown.submissionEligible && !isWakeUpDone && !hasAutoPromptedOnLaunch) {
+                    hasAutoPromptedOnLaunch = true
+                    if (!isConfirmed) {
+                        isBathPopupQueued = true
+                    }
+                    window?.decorView?.post {
+                        if (!screenResumed || isFinishing || isDestroyed) return@post
+                        showWakeUpVerificationDialog()
+                    }
+                    return@Thread
+                }
+
+                if (triggerResult.shouldQueue) {
                     isBathPopupQueued = true
+                    return@Thread
                 }
-                window?.decorView?.post {
-                    if (!screenResumed || isFinishing || isDestroyed) return@post
-                    showWakeUpVerificationDialog()
+
+                if (triggerResult.shouldShow && !isBathPopupShowing && !isMorningCompleted) {
+                    val isPromptAllowed = isBeforeMorningCutoff || (triggerResult.reason == "RECOVERY_FALLBACK" && !db.hasMorningFlowPromptBeenShown(today) && bathPopupShownDate != today)
+                    if (isPromptAllowed) {
+                        bathPopupShownDate = today
+                        db.markMorningFlowPromptShown(today)
+                        window?.decorView?.post {
+                            if (!screenResumed || isFinishing || isDestroyed) return@post
+                            showBathScheduleConfirmationDialog(isEditing = false)
+                        }
+                        return@Thread
+                    }
                 }
-                return
-            } else if (!isConfirmed && !isBathPopupShowing) {
-                bathPopupShownDate = today
-                window?.decorView?.post {
-                    if (!screenResumed || isFinishing || isDestroyed) return@post
-                    showBathScheduleConfirmationDialog(isEditing = false)
+
+                val hourlyAct = db.getActiveOrTargetHourlyActivity(today)
+                val isAlreadySubmitted = hourlyAct?.status in listOf("SUBMITTED", "VALIDATING", "VERIFIED", "COMPLETED", "EXCUSED", "CANCELLED", "MISSED", "CLOSED")
+                if (countdown.hasActiveWindow && countdown.submissionEligible && countdown.state == "OPEN" && !isAlreadySubmitted && !hasAutoPromptedOnLaunch) {
+                    hasAutoPromptedOnLaunch = true
+                    window?.decorView?.post {
+                        if (!screenResumed || isFinishing || isDestroyed) return@post
+                        showHourlySubmissionDialog()
+                    }
                 }
-                return
+            } catch (t: Throwable) {
+                Log.w("MainActivity", "checkAutoPromptOnLaunch background check error: ${t.message}")
             }
-        }
-
-        val triggerResult = BathScheduleMorningPopupRules.shouldShowFirstMorningPopup(
-            date = today,
-            isConfirmed = isConfirmed,
-            popupShownDate = bathPopupShownDate,
-            isCriticalDialogActive = isCriticalDialogActive,
-            clockMs = db.authoritativeNowMs(),
-            timezone = db.scheduleTimezone()
-        )
-
-        if (isWakeUpActive && countdown.submissionEligible && !isWakeUpDone && !hasAutoPromptedOnLaunch) {
-            hasAutoPromptedOnLaunch = true
-            if (!isConfirmed) {
-                isBathPopupQueued = true
-            }
-            window?.decorView?.post {
-                if (!screenResumed || isFinishing || isDestroyed) return@post
-                showWakeUpVerificationDialog()
-            }
-            return
-        }
-
-        if (triggerResult.shouldQueue) {
-            isBathPopupQueued = true
-            return
-        }
-
-        if (triggerResult.shouldShow && !isBathPopupShowing && !isMorningCompleted) {
-            val isPromptAllowed = isBeforeMorningCutoff || (triggerResult.reason == "RECOVERY_FALLBACK" && !db.hasMorningFlowPromptBeenShown(today) && bathPopupShownDate != today)
-            if (isPromptAllowed) {
-                bathPopupShownDate = today
-                db.markMorningFlowPromptShown(today)
-                window?.decorView?.post {
-                    if (!screenResumed || isFinishing || isDestroyed) return@post
-                    showBathScheduleConfirmationDialog(isEditing = false)
-                }
-                return
-            }
-        }
-
-        val hourlyAct = db.getActiveOrTargetHourlyActivity(today)
-        val isAlreadySubmitted = hourlyAct?.status in listOf("SUBMITTED", "VALIDATING", "VERIFIED", "COMPLETED", "EXCUSED", "CANCELLED", "MISSED", "CLOSED")
-        if (countdown.hasActiveWindow && countdown.submissionEligible && countdown.state == "OPEN" && !isAlreadySubmitted && !hasAutoPromptedOnLaunch) {
-            hasAutoPromptedOnLaunch = true
-            window?.decorView?.post {
-                if (!screenResumed || isFinishing || isDestroyed) return@post
-                showHourlySubmissionDialog()
-            }
-        }
+        }.start()
     }
 
     private fun checkQueuedBathPopup() {
@@ -818,6 +961,8 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         screenResumed = false
+        tropicalBackdrop?.onHostPause()
+        FirebaseRealtimeSyncClient.setForegroundActive(this, false)
         val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
         val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
         if (pm?.isInteractive == false || km?.isKeyguardLocked == true) {
@@ -834,10 +979,27 @@ class MainActivity : Activity() {
         currentMascotView?.animate()?.cancel()
         heartbeatRunnable?.let { uiHandler.removeCallbacks(it) }
         if (::strictBotChat.isInitialized) strictBotChat.pause()
+        uiHandler.postDelayed({
+            if (!screenResumed && !isFinishing && !isDestroyed) {
+                runCatching {
+                    AccessibilityLifecycleCoordinator.onAppBackgrounded(applicationContext)
+                }
+            }
+        }, 450L)
         super.onPause()
     }
 
     override fun onBackPressed() {
+        if (setupOverlayHost != null) {
+            if (isSetupOverlayMandatory && !DisciplinePermissionManager.isPermissionGatePassed(this)) {
+                Toast.makeText(this, "Complete all required routine permissions to continue.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val onDismiss = onSetupDismissedByNav
+            dismissSetupOverlay()
+            onDismiss?.invoke()
+            return
+        }
         if (isSchedulePendingRestricted) {
             Toast.makeText(this, "Today's schedule is pending. Complete and confirm today's schedule to restore normal app access.", Toast.LENGTH_LONG).show()
             return
@@ -867,10 +1029,24 @@ class MainActivity : Activity() {
                 if (heartbeatInFlight.compareAndSet(false, true)) {
                     Thread {
                         try {
-                        if (!db.isDeviceRegistered()) return@Thread
-                        val (ok, status) = db.sendHeartbeat(this@MainActivity)
-                        if (ok) {
-                            db.flushSyncEventsQueue(this@MainActivity)
+                        val useFirebaseCloud = FirebaseConfig.isCloudSyncEnabled(this@MainActivity) &&
+                            FirebaseAuthManager.isSignedIn(this@MainActivity)
+                        val skipLan = FirebaseConfig.shouldSkipLegacyLanScan(this@MainActivity)
+                        var ok = false
+                        var status = ""
+                        if (useFirebaseCloud) {
+                            ok = FirebaseFirestoreSyncEngine.syncNowBlocking(this@MainActivity, "ui_refresh")
+                            status = if (ok) "ONLINE" else "OFFLINE"
+                        }
+                        if (!skipLan && db.isDeviceRegistered()) {
+                            val res = db.sendHeartbeat(this@MainActivity)
+                            ok = ok || res.first
+                            status = if (res.first) res.second else status.ifBlank { res.second }
+                            if (res.first) {
+                                db.flushSyncEventsQueue(this@MainActivity)
+                            }
+                        } else if (!useFirebaseCloud && !db.isDeviceRegistered()) {
+                            return@Thread
                         }
                         val today = db.nowDate()
                         val routineGate = db.getDailyRoutineGate(today)
@@ -923,10 +1099,11 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-                uiHandler.postDelayed(this, 60000L)
+                val nextDelayMs = if (FirebaseConfig.shouldSkipLegacyLanScan(this@MainActivity)) 300_000L else 60_000L
+                uiHandler.postDelayed(this, nextDelayMs)
             }
         }
-        uiHandler.post(heartbeatRunnable!!)
+        uiHandler.postDelayed(heartbeatRunnable!!, 1200L)
     }
 
     private fun checkForegroundRestriction() {
@@ -1027,6 +1204,10 @@ class MainActivity : Activity() {
             scheduleRestrictionReceiver?.let { unregisterReceiver(it) }
             scheduleRestrictionReceiver = null
         } catch (_: Exception) {}
+        try {
+            firebaseSyncAppliedReceiver?.let { unregisterReceiver(it) }
+            firebaseSyncAppliedReceiver = null
+        } catch (_: Exception) {}
         dismissActiveDialogsOnExit()
         screenResumed = false
         liveSnapshotGeneration++
@@ -1035,6 +1216,9 @@ class MainActivity : Activity() {
         updateListener = null
         proofEvaluationListener?.let { ProofEvaluationManager.removeListener(it) }
         proofEvaluationListener = null
+        accessibilityReminderListener?.let { AccessibilityPermissionReminderManager.removeListener(it) }
+        accessibilityReminderListener = null
+        AccessibilityPermissionFlashCardUi.dismissFlashCardIfShowing()
         mediaPlayer?.release()
         stopWakeUpPreview()
         if (::strictBotChat.isInitialized) strictBotChat.destroy()
@@ -1050,19 +1234,19 @@ class MainActivity : Activity() {
     // dp / sp helpers
     // ════════════════════════════════════════════════════════
 
-    private fun dp(v: Int) = TypedValue.applyDimension(
+    internal fun dp(v: Int) = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
-    private fun dp(v: Float) = TypedValue.applyDimension(
+    internal fun dp(v: Float) = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics).toInt()
 
-    private fun dp(v: Number) = TypedValue.applyDimension(
+    internal fun dp(v: Number) = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
     private fun sp(v: Float) = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
-    private fun toast(msg: String) {
+    internal fun toast(msg: String) {
         runOnUiThread {
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         }
@@ -1072,22 +1256,51 @@ class MainActivity : Activity() {
     // Drawable helpers (surface system)
     // ════════════════════════════════════════════════════════
 
-    fun surfaceBg(fillHex: String, radiusDp: Int = 20, strokeHex: String? = null, strokeDp: Int = 1): GradientDrawable =
-        GradientDrawable().apply {
+    fun surfaceBg(fillHex: String, radiusDp: Int = 20, strokeHex: String? = null, strokeDp: Int = 1): GradientDrawable {
+        val mappedFill = EverydayTropicalTheme.remapColorHex(fillHex)
+        val mappedStroke = strokeHex?.let { EverydayTropicalTheme.remapColorHex(it) }
+        return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(radiusDp).toFloat()
-            setColor(Color.parseColor(fillHex))
-            if (strokeHex != null) setStroke(dp(strokeDp), Color.parseColor(strokeHex))
+            setColor(Color.parseColor(mappedFill))
+            if (mappedStroke != null) setStroke(dp(strokeDp), Color.parseColor(mappedStroke))
         }
+    }
 
-    private fun gradientBg(c1: String, c2: String, radiusDp: Int = 20,
+    internal fun gradientBg(c1: String, c2: String, radiusDp: Int = 20,
                             orient: GradientDrawable.Orientation = GradientDrawable.Orientation.TL_BR,
-                            strokeHex: String? = null): GradientDrawable =
-        GradientDrawable(orient, intArrayOf(Color.parseColor(c1), Color.parseColor(c2))).apply {
+                            strokeHex: String? = null): GradientDrawable {
+        val mapped1 = EverydayTropicalTheme.remapColorHex(c1)
+        val mapped2 = EverydayTropicalTheme.remapColorHex(c2)
+        val mappedStroke = strokeHex?.let { EverydayTropicalTheme.remapColorHex(it) }
+        return GradientDrawable(orient, intArrayOf(Color.parseColor(mapped1), Color.parseColor(mapped2))).apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(radiusDp).toFloat()
-            if (strokeHex != null) setStroke(dp(1), Color.parseColor(strokeHex))
+            if (mappedStroke != null) setStroke(dp(1), Color.parseColor(mappedStroke))
         }
+    }
+
+    fun createPrebookingStatusBadge(badgeType: String): TextView {
+        // Visual status badges matching user reference images:
+        // OPTED-IN: Orange #F78B1D on light peach #F8EDE1 (capsule pill)
+        // NOT APPLIED: Slate/grey #7D8489 on light grey-blue #F0F1F6 (capsule pill)
+        // ELIGIBLE: Emerald green #2F9138 on light mint #E2F2E4 (capsule pill)
+        val (textVal, textColorHex, bgHex) = when (badgeType.uppercase(Locale.US)) {
+            "OPTED-IN", "OPTED_IN", "CONFIRMED", "ACTIVE", "BOOKED" -> Triple("OPTED-IN", "#F78B1D", "#F8EDE1")
+            "NOT APPLIED", "NOT_APPLIED", "NONE", "UNAPPLIED" -> Triple("NOT APPLIED", "#7D8489", "#F0F1F6")
+            else -> Triple("ELIGIBLE", "#2F9138", "#E2F2E4")
+        }
+        return TextView(this).apply {
+            text = textVal
+            textSize = 10f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(textColorHex))
+            gravity = Gravity.CENTER
+            letterSpacing = 0.04f
+            background = surfaceBg(bgHex, 99)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+    }
 
     // ════════════════════════════════════════════════════════
     // Spring-physics button helper
@@ -1095,7 +1308,7 @@ class MainActivity : Activity() {
     // + optional loading / success state
     // ════════════════════════════════════════════════════════
 
-    private fun View.applySpringTouch(
+    internal fun View.applySpringTouch(
         scaleDown: Float = 0.95f,
         onTap: (() -> Unit)? = null
     ) {
@@ -1122,7 +1335,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun haptic(style: Int = 0) {
+    internal fun haptic(style: Int = 0) {
         try {
             @Suppress("DEPRECATION")
             val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
@@ -1146,19 +1359,21 @@ class MainActivity : Activity() {
     // PRIMARY BUTTON — idle/press/loading/success states
     // ════════════════════════════════════════════════════════
 
-    private fun makePrimaryButton(
+    internal fun makePrimaryButton(
         label: String,
         accentHex: String = CLR_INDIGO,
         widthMatchParent: Boolean = false,
         onTap: (btn: LinearLayout) -> Unit
     ): LinearLayout {
-        val padV = dp(if (isWideLayout()) 12 else 9)
-        val padH = dp(if (isWideLayout()) 18 else 14)
+        val mappedAccent = EverydayTropicalTheme.remapColorHex(accentHex)
+        val padV = dp(if (isWideLayout()) 12 else 10)
+        val padH = dp(if (isWideLayout()) 18 else 15)
         val btn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            minimumHeight = dp(44)
             setPadding(padH, padV, padH, padV)
-            background = gradientBg(accentHex, darken(accentHex, 0.6f), 99)
+            background = gradientBg(mappedAccent, darken(mappedAccent, 0.72f), 99)
             layoutParams = if (widthMatchParent)
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             else
@@ -1168,8 +1383,9 @@ class MainActivity : Activity() {
             text = label
             textSize = if (isWideLayout()) 13.5f else 12.5f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            letterSpacing = 0.04f
+            tag = "tropical_preserve_color"
+            setTextColor(Color.parseColor("#FFFDF7"))
+            letterSpacing = 0.03f
         }
         btn.addView(tv)
         btn.applySpringTouch { onTap(btn) }
@@ -1180,20 +1396,23 @@ class MainActivity : Activity() {
         (button.getChildAt(0) as? TextView)?.text = label
     }
 
-    private fun makeSecondaryButton(label: String, accentHex: String = CLR_BLUE, onTap: () -> Unit): LinearLayout {
-        val padV = dp(if (isWideLayout()) 9 else 6)
-        val padH = dp(if (isWideLayout()) 14 else 10)
+    internal fun makeSecondaryButton(label: String, accentHex: String = CLR_BLUE, onTap: () -> Unit): LinearLayout {
+        val mappedAccent = EverydayTropicalTheme.remapColorHex(accentHex)
+        val padV = dp(if (isWideLayout()) 9 else 7)
+        val padH = dp(if (isWideLayout()) 14 else 11)
         val btn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            minimumHeight = dp(40)
             setPadding(padH, padV, padH, padV)
-            background = surfaceBg(CLR_ELEVATED, 99, accentHex, 1)
+            background = surfaceBg(CLR_ELEVATED, 99, mappedAccent, 1)
         }
         val tv = TextView(this).apply {
             text = label
             textSize = if (isWideLayout()) 12f else 10.5f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(accentHex))
+            tag = "tropical_preserve_color"
+            setTextColor(Color.parseColor(mappedAccent))
         }
         btn.addView(tv)
         btn.applySpringTouch { onTap() }
@@ -1217,17 +1436,20 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun makeChip(label: String, accentHex: String, selected: Boolean = false, onTap: () -> Unit): TextView =
-        TextView(this).apply {
+    private fun makeChip(label: String, accentHex: String, selected: Boolean = false, onTap: () -> Unit): TextView {
+        val mappedAccent = EverydayTropicalTheme.remapColorHex(accentHex)
+        return TextView(this).apply {
             text = label
             textSize = 12f
             setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
-            setTextColor(Color.parseColor(if (selected) "#FFFFFF" else CLR_TEXT_SECONDARY))
+            if (selected) tag = "tropical_preserve_color"
+            setTextColor(Color.parseColor(if (selected) "#FFFDF7" else CLR_TEXT_SECONDARY))
             setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = if (selected) gradientBg(accentHex, darken(accentHex, 0.7f), 99)
-                         else surfaceBg(CLR_ELEVATED, 99, CLR_TEXT_DIM, 1)
+            background = if (selected) gradientBg(mappedAccent, darken(mappedAccent, 0.75f), 99)
+                         else surfaceBg(CLR_ELEVATED, 99, CLR_BORDER, 1)
             applySpringTouch(scaleDown = 0.93f) { onTap() }
         }
+    }
 
     // ════════════════════════════════════════════════════════
     // Color utilities
@@ -1241,7 +1463,7 @@ class MainActivity : Activity() {
         return String.format("#%02X%02X%02X", r, g, b)
     }
 
-    private fun scoreColor(score: Int) = when {
+    internal fun scoreColor(score: Int) = when {
         score >= 90 -> CLR_BLUE
         score >= 80 -> CLR_GREEN
         score >= 60 -> CLR_AMBER
@@ -1309,7 +1531,8 @@ class MainActivity : Activity() {
                 canvas.drawArc(rect, startAngle, sweepTotal * progressFrac, false, glowPaint)
             }
 
-            // track
+            // track (dynamic for both Summer Day and Tropical Monsoon)
+            trackPaint.color = Color.parseColor(EverydayTropicalTheme.palette().floating)
             canvas.drawArc(rect, startAngle, sweepTotal, false, trackPaint)
 
             // arc
@@ -1342,11 +1565,12 @@ class MainActivity : Activity() {
             val cx = w * 0.5f
             val cy = h * 0.46f
             val r = minOf(w, h) * 0.52f
+            val isLight = EverydayTropicalTheme.isLight()
             topGlowPaint.shader = android.graphics.RadialGradient(
                 cx, cy, r,
                 intArrayOf(
-                    Color.argb(68, 0, 229, 153),
-                    Color.argb(32, 0, 210, 255),
+                    if (isLight) Color.argb(42, 169, 125, 44) else Color.argb(46, 212, 175, 90),
+                    if (isLight) Color.argb(22, 46, 109, 73) else Color.argb(26, 111, 188, 114),
                     Color.TRANSPARENT
                 ),
                 floatArrayOf(0f, 0.58f, 1f),
@@ -1355,15 +1579,14 @@ class MainActivity : Activity() {
             canvas.drawCircle(cx, cy, r, topGlowPaint)
 
             val by = h * 0.84f
-            val br = minOf(w, h) * 0.36f
+            val br = minOf(w, h) * 0.34f
             bottomGlowPaint.shader = android.graphics.RadialGradient(
                 cx, by, br,
                 intArrayOf(
-                    Color.argb(85, 245, 158, 11),
-                    Color.argb(28, 239, 68, 68),
+                    if (isLight) Color.argb(36, 182, 120, 36) else Color.argb(44, 212, 175, 90),
                     Color.TRANSPARENT
                 ),
-                floatArrayOf(0f, 0.6f, 1f),
+                floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
             )
             canvas.drawCircle(cx, by, br, bottomGlowPaint)
@@ -1563,6 +1786,13 @@ class MainActivity : Activity() {
                     rect.set(cx + g, cy + g, cx + s + g, cy + s + g)
                     canvas.drawRoundRect(rect, cr, cr, fillPaint)
                 }
+                "NAV_HEALTH" -> {
+                    path.moveTo(cx, cy + r * 0.72f)
+                    path.cubicTo(cx - r * 0.95f, cy + r * 0.25f, cx - r * 0.95f, cy - r * 0.65f, cx, cy - r * 0.25f)
+                    path.cubicTo(cx + r * 0.95f, cy - r * 0.65f, cx + r * 0.95f, cy + r * 0.25f, cx, cy + r * 0.72f)
+                    path.close()
+                    canvas.drawPath(path, strokePaint)
+                }
                 "NAV_TASKS" -> {
                     rect.set(cx - r * 0.85f, cy - r * 0.72f, cx + r * 0.85f, cy + r * 0.92f)
                     canvas.drawRoundRect(rect, sw * 1.1f, sw * 1.1f, strokePaint)
@@ -1585,6 +1815,11 @@ class MainActivity : Activity() {
                     canvas.drawLine(cx - r * 1.05f, cy + r * 0.68f, cx + r * 0.42f, cy + r * 0.68f, strokePaint)
                     rect.set(cx + r * 0.48f, cy - r * 0.28f, cx + r * 0.98f, cy + r * 0.68f)
                     canvas.drawRoundRect(rect, sw * 0.8f, sw * 0.8f, strokePaint)
+                }
+                "NAV_FOCUS" -> {
+                    canvas.drawCircle(cx, cy, r * 0.78f, strokePaint)
+                    canvas.drawCircle(cx, cy, r * 0.34f, strokePaint)
+                    canvas.drawCircle(cx, cy, r * 0.14f, fillPaint)
                 }
                 "NAV_SETTINGS" -> {
                     val cr = r * 0.58f
@@ -1612,7 +1847,7 @@ class MainActivity : Activity() {
     }
 
     /** Use one-column layouts when either the window or the user's text scale is tight. */
-    private fun isWideLayout(): Boolean =
+    internal fun isWideLayout(): Boolean =
         currentWindowWidthDp() >= 600f && resources.configuration.fontScale < 1.25f
 
     private fun isCompactPhoneLayout(): Boolean = !isWideLayout()
@@ -1638,6 +1873,19 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor(CLR_BG))
         }
 
+        // ── Oil-painted tropical scenic backdrop (screen-aware & theme-aware) ──
+        val backdrop = TropicalDesignComponents.TropicalBackdropView(
+            this,
+            EverydayTropicalTheme.TropicalScene.HOME_DASHBOARD
+        ).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        tropicalBackdrop = backdrop
+        rootFrame.addView(backdrop)
+
         val sidePadDp = getResponsiveSidePaddingDp()
 
         // ── Compact top header bar ─────────────────────────
@@ -1658,7 +1906,7 @@ class MainActivity : Activity() {
 
         contentContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(sidePadDp), dp(6), dp(sidePadDp), dp(96))
+            setPadding(dp(sidePadDp), dp(8), dp(sidePadDp), dp(96))
         }
         contentScroll.addView(contentContainer)
 
@@ -1668,17 +1916,54 @@ class MainActivity : Activity() {
         applyFrontendTypography(header)
         applyFrontendTypography(nav)
 
-        // ── Main vertical container ─────────────────────────
+        // ── Main vertical container (transparent over tropical backdrop) ───────
         val mainVert = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.TRANSPARENT)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
+        mainVertView = mainVert
 
         mainVert.addView(header)
+        MainActivityUploadProgressHooks.attachPersistentUploadProgressBanner(this, mainVert, insertIndex = 1)
         mainVert.addView(contentScroll)
         mainVert.addView(nav)
         rootFrame.addView(mainVert)
+
+        // Respect status-bar and navigation-bar insets cleanly on Android 15+ edge-to-edge
+        rootFrame.setOnApplyWindowInsetsListener { _, insets ->
+            val topInset: Int
+            val bottomInset: Int
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                topInset = insets.getInsets(
+                    android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.displayCutout()
+                ).top
+                bottomInset = insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+            } else {
+                @Suppress("DEPRECATION")
+                topInset = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                bottomInset = insets.systemWindowInsetBottom
+            }
+            val sidePad = dp(getResponsiveSidePaddingDp())
+            topHeaderView?.setPadding(
+                sidePad,
+                topInset + dp(if (isWideLayout()) 8 else 6),
+                sidePad,
+                dp(if (isWideLayout()) 7 else 5)
+            )
+            if (setupOverlayHost == null) {
+                bottomNavView?.setPadding(0, 0, 0, bottomInset)
+                bottomNavView?.layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (if (bottomNavBaseHeightPx > 0) bottomNavBaseHeightPx else dp(58)) + bottomInset
+                )
+            }
+            val fabBottomOffset = (if (bottomNavBaseHeightPx > 0) bottomNavBaseHeightPx else dp(58)) + bottomInset + dp(12)
+            geminiFloatingHelpButton?.updateBottomInsetOffset(fabBottomOffset, dp(16))
+            insets
+        }
 
         // ── Floating StrictBot orb (Hidden to prevent blocking bottom nav) ───
         floatingBotOrb = TextView(this).apply {
@@ -1723,6 +2008,13 @@ class MainActivity : Activity() {
         rootFrame.addView(floatingPointsLabel)
         rootFrame.addView(floatingBotOrb)
 
+        geminiFloatingHelpButton = GeminiFloatingHelpButton(this) {
+            openGeminiHelpForCurrentScreen()
+        }.also { fab ->
+            fab.updateBottomInsetOffset(dp(74), dp(16))
+            rootFrame.addView(fab)
+        }
+
         // ── Splash overlay ─────────────────────────────────
         splashOverlay = buildSplashOverlay()
         rootFrame.addView(splashOverlay)
@@ -1730,221 +2022,317 @@ class MainActivity : Activity() {
         setContentView(rootFrame)
     }
 
-    // ── Top compact header (Reference Image B spec) ──────────────────────
+    private fun currentGeminiScreenContext(): GeminiHelpChatModels.ScreenContext = when (activeTab) {
+        "CHALLENGES" -> GeminiHelpChatModels.ScreenContext.SCHEDULE_TASKS
+        "HEALTH", "DIET" -> GeminiHelpChatModels.ScreenContext.DIET_HEALTH
+        "REWARDS" -> GeminiHelpChatModels.ScreenContext.REWARDS
+        "DEVICES" -> GeminiHelpChatModels.ScreenContext.DEVICES
+        "PROFILE", "ADMIN" -> GeminiHelpChatModels.ScreenContext.SETTINGS
+        "TRANSACTIONS", "HISTORY" -> GeminiHelpChatModels.ScreenContext.EVIDENCE_HISTORY
+        else -> GeminiHelpChatModels.ScreenContext.HOME
+    }
+
+    private fun updateGeminiHelpOverlayState() {
+        val fab = geminiFloatingHelpButton ?: return
+        fab.setScreenContext(currentGeminiScreenContext())
+        // Only hide during explicit full-screen capture / WakeUp overlays, never on ordinary dashboard screens
+        val blocking = (setupOverlayHost != null && setupOverlayHost?.visibility == View.VISIBLE) ||
+            WakeUpVerificationController.isVerificationDialogActive()
+        fab.setHostProtectedBlocking(blocking)
+        if (!blocking) {
+            fab.bringToFront()
+        }
+        GeminiHelpChatSheet.dismissIfActiveForRestriction()
+    }
+
+    private fun openGeminiHelpForCurrentScreen(
+        overrideScreen: GeminiHelpChatModels.ScreenContext? = null,
+        selectedSubmissionId: String? = null,
+        activeActivityId: String? = null
+    ) {
+        val screen = overrideScreen ?: currentGeminiScreenContext()
+        GeminiHelpChatSheet.open(
+            context = this,
+            screen = screen,
+            selectedSubmissionId = selectedSubmissionId,
+            activeActivityId = activeActivityId,
+            onNavigateToScreen = { target -> navigateFromGeminiHelp(target) }
+        )
+    }
+
+    private fun navigateFromGeminiHelp(target: GeminiHelpChatModels.ScreenContext) {
+        val targetTab = when (target) {
+            GeminiHelpChatModels.ScreenContext.SCHEDULE_TASKS -> "CHALLENGES"
+            GeminiHelpChatModels.ScreenContext.DIET_HEALTH,
+            GeminiHelpChatModels.ScreenContext.GYM_MODE -> "HEALTH"
+            GeminiHelpChatModels.ScreenContext.REWARDS -> "REWARDS"
+            GeminiHelpChatModels.ScreenContext.DEVICES -> "DEVICES"
+            GeminiHelpChatModels.ScreenContext.SETTINGS -> "PROFILE"
+            GeminiHelpChatModels.ScreenContext.EVIDENCE_HISTORY -> "TRANSACTIONS"
+            else -> "HOME"
+        }
+        navigateFromSetupOverlay(targetTab)
+    }
+
+    // ── Top compact header (Premium Living Forest Control Bar) ───────────
     private fun buildTopHeader(): LinearLayout = LinearLayout(this).apply {
-        val compactHeader = isNarrowPhoneLayout()
+        val isTablet = isWideLayout()
+        val isCompactMobile = resources.configuration.screenWidthDp < 368
+        val p = EverydayTropicalTheme.palette(this@MainActivity)
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_VERTICAL
+        setBackgroundColor(Color.parseColor(p.headerBg))
         val sidePadDp = getResponsiveSidePaddingDp()
-        setPadding(dp(sidePadDp), dp(if (isWideLayout()) 6 else 4), dp(sidePadDp), dp(if (isWideLayout()) 5 else 3))
+        setPadding(0, dp(if (isTablet) 10 else 8), 0, 0)
 
         val primaryRow = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(sidePadDp), 0, dp(sidePadDp), dp(if (isTablet) 10 else 9))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        val statusRow = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val accessoryRow = if (compactHeader) statusRow else primaryRow
 
-        // Neon Glowing Dot
-        val pulseDot = View(this@MainActivity).apply {
-            background = surfaceBg(CLR_GREEN, 99)
-            val dotSz = if (isWideLayout()) 9 else 8
-            val dotM = if (isWideLayout()) 10 else 7
-            layoutParams = LinearLayout.LayoutParams(dp(dotSz), dp(dotSz)).apply { rightMargin = dp(dotM) }
+        // Left: sleek StrictRecords shield emblem (compact rounded square, no heavy border)
+        val logoBadge = FrameLayout(this@MainActivity).apply {
+            val sz = if (isTablet) 34 else 30
+            layoutParams = LinearLayout.LayoutParams(dp(sz), dp(sz)).apply {
+                rightMargin = dp(if (isCompactMobile) 8 else 10)
+            }
+            background = surfaceBg(p.surfaceForest, 10, p.border, 1)
+            addView(VectorIconView(this@MainActivity, "SHIELD", p.onForest, 1.8f).apply {
+                val isz = if (isTablet) 17 else 15
+                layoutParams = FrameLayout.LayoutParams(dp(isz), dp(isz), Gravity.CENTER)
+            })
         }
-        headerSyncDot = pulseDot
-        val dotAnim = ObjectAnimator.ofFloat(pulseDot, "scaleX", 0.85f, 1.2f).apply {
-            duration = 1100L
-            repeatMode = ValueAnimator.REVERSE
-            repeatCount = ValueAnimator.INFINITE
-        }
-        val dotAnimY = ObjectAnimator.ofFloat(pulseDot, "scaleY", 0.85f, 1.2f).apply {
-            duration = 1100L
-            repeatMode = ValueAnimator.REVERSE
-            repeatCount = ValueAnimator.INFINITE
-        }
-        dotAnim.start()
-        dotAnimY.start()
-        primaryRow.addView(pulseDot)
+        primaryRow.addView(logoBadge)
 
-        // Title Column (DASHBOARD / STRICT ACTIVE)
+        // Page title + smaller contextual subtitle (weighted so it never clips or collides)
         val titleCol = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(if (isCompactMobile) 6 else 10)
+            }
             applySpringTouch {
                 isDevMode = !isDevMode
                 refreshUi()
             }
         }
         val titleTv = TextView(this@MainActivity).apply {
-            text = "DASHBOARD"
-            textSize = if (isWideLayout()) 15.5f else 14f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            tag = "telemetry_type"
-            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-            letterSpacing = 0.04f
+            text = "Dashboard"
+            textSize = if (isTablet) 17f else if (isCompactMobile) 14.5f else 15.5f
+            typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+            setTextColor(Color.parseColor(p.textPrimary))
+            includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
         headerTitleLabel = titleTv
+        titleCol.addView(titleTv)
+
         val subRow = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(1), 0, 0)
+            setPadding(0, dp(2), 0, 0)
         }
-        subRow.addView(VectorIconView(this@MainActivity, "SHIELD", CLR_CYAN, 1.6f).apply {
-            val iconSz = if (isWideLayout()) 11 else 10
-            layoutParams = LinearLayout.LayoutParams(dp(iconSz), dp(iconSz)).apply { rightMargin = dp(4) }
-        })
+        val pulseDot = View(this@MainActivity).apply {
+            background = surfaceBg(CLR_GREEN, 99)
+            layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply { rightMargin = dp(5) }
+        }
+        headerSyncDot = pulseDot
+        subRow.addView(pulseDot)
+
         val subTv = TextView(this@MainActivity).apply {
             text = if (isAdminMode) "ADMIN ACTIVE" else if (isDevMode) "DEV ACTIVE" else "STRICT ACTIVE"
-            textSize = if (isWideLayout()) 9.5f else 8.5f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            tag = "telemetry_type"
-            setTextColor(Color.parseColor(CLR_CYAN))
-            letterSpacing = 0.08f
+            textSize = if (isCompactMobile) 10f else 10.5f
+            typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+            setTextColor(Color.parseColor(p.accentGoldText))
+            letterSpacing = 0.06f
+            includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         headerSubLabel = subTv
         subRow.addView(subTv)
-        titleCol.addView(titleTv)
         titleCol.addView(subRow)
         primaryRow.addView(titleCol)
 
-        // Compact Update Button (only visible when an update is available)
+        val actionGapDp = if (isCompactMobile) 5 else 6
+        val iconCtrlSizeDp = if (isTablet) 36 else 34
+
+        // Compact Update indicator (only shown when an app update is ready)
         val updateBtn = TextView(this@MainActivity).apply {
-            text = "↻ Update"
-            textSize = if (isWideLayout()) 10f else 9.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_GREEN))
-            setPadding(dp(8), dp(3.5f), dp(8), dp(3.5f))
-            background = surfaceBg("#09221C", 99, CLR_GREEN, 1)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(if (isWideLayout()) 6 else 4) }
+            text = "↻"
+            contentDescription = "App update available"
+            textSize = 14f
+            typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+            setTextColor(Color.parseColor(p.green))
+            gravity = Gravity.CENTER
+            background = surfaceBg(p.greenSoft, 10, p.border, 1)
+            layoutParams = LinearLayout.LayoutParams(dp(iconCtrlSizeDp), dp(iconCtrlSizeDp)).apply {
+                rightMargin = dp(actionGapDp)
+            }
             visibility = if (AppUpdateManager.getInstance(this@MainActivity).currentState == AppUpdateManager.UpdateState.UPDATE_AVAILABLE) View.VISIBLE else View.GONE
             applySpringTouch { showUpdateDialog() }
         }
         headerUpdateBtn = updateBtn
-        accessoryRow.addView(updateBtn)
+        primaryRow.addView(updateBtn)
 
-        // 12-hour clock display; stored schedule timestamps remain unchanged.
+        // Subtle Theme / Atmosphere Toggle (compact rounded square, no loud circle border)
+        val themeTogglePill = TextView(this@MainActivity).apply {
+            text = if (p.isLight) "☀" else "🌧"
+            contentDescription = if (p.isLight) "Switch to Tropical Monsoon Dark Mode" else "Switch to Summer Day Light Mode"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            tag = "tropical_preserve_color"
+            setTextColor(Color.parseColor(p.accentGoldText))
+            background = surfaceBg(p.surfaceAlt, 10, p.border, 1)
+            layoutParams = LinearLayout.LayoutParams(dp(iconCtrlSizeDp), dp(iconCtrlSizeDp)).apply {
+                rightMargin = dp(actionGapDp)
+            }
+            applySpringTouch {
+                val next = if (EverydayTropicalTheme.isLight(this@MainActivity)) {
+                    EverydayTropicalTheme.ThemeMode.DARK_TROPICAL_MONSOON
+                } else {
+                    EverydayTropicalTheme.ThemeMode.LIGHT_SUMMER_DAY
+                }
+                applyThemeModeLive(next)
+            }
+        }
+        headerThemeBtn = themeTogglePill
+        primaryRow.addView(themeTogglePill)
+
+        // Compact live tabular digital clock (tapping syncs)
         val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone(db.scheduleTimezone())).apply { timeInMillis = db.authoritativeNowMs() }
         val h24 = cal.get(Calendar.HOUR_OF_DAY)
         val m = cal.get(Calendar.MINUTE)
-        val s = cal.get(Calendar.SECOND)
-        val initialTime12 = String.format(Locale.US, "• %d:%02d:%02d %s", if (h24 % 12 == 0) 12 else h24 % 12, m, s, if (h24 < 12) "AM" else "PM")
+        val initialTime12 = String.format(Locale.US, "%d:%02d %s", if (h24 % 12 == 0) 12 else h24 % 12, m, if (h24 < 12) "AM" else "PM")
         val clockPill = TextView(this@MainActivity).apply {
             text = initialTime12
-            textSize = if (isWideLayout()) 10.5f else 9.5f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            textSize = if (isCompactMobile) 11.5f else 12f
+            typeface = EverydayTropicalTheme.monoBold(this@MainActivity)
             tag = "telemetry_type"
-            setTextColor(Color.parseColor(CLR_CYAN))
-            setPadding(dp(7), dp(3), dp(7), dp(3))
-            background = surfaceBg(CLR_SURFACE, 99, CLR_BORDER, 1)
+            setTextColor(Color.parseColor(p.textPrimary))
+            gravity = Gravity.CENTER
+            setPadding(dp(if (isCompactMobile) 7 else 9), 0, dp(if (isCompactMobile) 7 else 9), 0)
+            background = surfaceBg(p.surfaceAlt, 10, p.border, 1)
             maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            contentDescription = "Current time $initialTime12, tap to sync"
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(if (isWideLayout()) 6 else 4) }
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(iconCtrlSizeDp)
+            ).apply { rightMargin = dp(actionGapDp) }
             applySpringTouch { triggerServerSync() }
         }
         headerClockPill = clockPill
-        accessoryRow.addView(clockPill)
+        primaryRow.addView(clockPill)
 
-        // Quick settings shortcut button in header accessory row
-        val headerSettingsBtn = FrameLayout(this@MainActivity).apply {
-            val btnSz = if (isWideLayout()) 30 else 26
-            layoutParams = LinearLayout.LayoutParams(dp(btnSz), dp(btnSz)).apply {
-                rightMargin = dp(if (isWideLayout()) 8 else 5)
+        // Notifications Bell Icon Button (clean rounded surface)
+        val bellIcon = StrictRoutinesSetupUi.SetupVectorIconView(
+            this@MainActivity,
+            StrictRoutinesSetupUi.IconKind.NOTIFICATIONS,
+            Color.parseColor(p.textPrimary),
+            1.65f
+        ).apply {
+            contentDescription = "Notifications and daily alerts"
+            layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+        }
+        headerBellIcon = bellIcon
+        val bellBtn = FrameLayout(this@MainActivity).apply {
+            contentDescription = "Notifications and daily alerts"
+            layoutParams = LinearLayout.LayoutParams(dp(iconCtrlSizeDp), dp(iconCtrlSizeDp)).apply {
+                rightMargin = dp(actionGapDp)
             }
-            background = surfaceBg(CLR_SURFACE, 99, CLR_BORDER, 1)
-            val iconSz = if (isWideLayout()) 15 else 13
-            val icon = VectorIconView(this@MainActivity, "NAV_SETTINGS", CLR_CYAN, 1.6f).apply {
-                layoutParams = FrameLayout.LayoutParams(dp(iconSz), dp(iconSz), Gravity.CENTER)
-            }
-            addView(icon)
+            background = surfaceBg(p.surfaceAlt, 10, p.border, 1)
+            addView(bellIcon)
             applySpringTouch {
-                activeTab = "PROFILE"
-                refreshUi()
+                val notifStatus = DisciplinePermissionManager.evaluateCapabilityStatus(
+                    this@MainActivity,
+                    PermissionCapability.NOTIFICATIONS
+                )
+                if (notifStatus != CapabilityStatus.GRANTED) {
+                    DisciplinePermissionManager.requestCapabilityFromSystem(
+                        this@MainActivity,
+                        PermissionCapability.NOTIFICATIONS,
+                        onGranted = { refreshUi() }
+                    )
+                } else {
+                    showTodaysSummaryDialog()
+                }
             }
         }
-        accessoryRow.addView(headerSettingsBtn)
+        headerBellBtn = bellBtn
+        primaryRow.addView(bellBtn)
 
-        // StrictBot Profile Avatar with cyber gradient circular ring
-        val ringSz = if (isWideLayout()) 36 else 31
+        // Profile Avatar with restrained gold accent ring (opens Settings)
         val avatarRing = FrameLayout(this@MainActivity).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(ringSz), dp(ringSz))
-            background = gradientBg(CLR_GREEN, CLR_CYAN, 99)
-            setPadding(dp(2), dp(2), dp(2), dp(2))
+            contentDescription = "Profile and settings"
+            layoutParams = LinearLayout.LayoutParams(dp(iconCtrlSizeDp), dp(iconCtrlSizeDp))
+            background = surfaceBg(p.surfaceSolid, 10, p.accentGold, 1)
+            setPadding(dp(2f), dp(2f), dp(2f), dp(2f))
         }
         val avatarImg = ImageView(this@MainActivity).apply {
             setImageResource(R.drawable.avatar_profile)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            background = surfaceBg(CLR_SURFACE, 99)
+            contentDescription = "Profile"
+            background = surfaceBg(p.surfaceSolid, 8)
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         avatarRing.addView(avatarImg)
-        avatarRing.applySpringTouch { showStrictBotPanel() }
+        avatarRing.applySpringTouch {
+            activeTab = "PROFILE"
+            refreshUi()
+        }
         primaryRow.addView(avatarRing)
         addView(primaryRow)
-        if (compactHeader) {
-            addView(HorizontalScrollView(this@MainActivity).apply {
-                isHorizontalScrollBarEnabled = false
-                overScrollMode = View.OVER_SCROLL_NEVER
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(4) }
-                addView(statusRow, FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ))
-            })
-        }
+
+        // Subtle 1dp bottom hairline separating header from content cards
+        addView(View(this@MainActivity).apply {
+            setBackgroundColor(Color.parseColor(p.headerBorder))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+        })
     }
 
     // ── Docked Bottom Navigation Bar (Reference Image B spec) ──────────────
     private fun buildFloatingNav(): FrameLayout {
         navBtns.clear()
+        val p = EverydayTropicalTheme.palette(this)
         val isTablet = isWideLayout()
-        val baseNavHeightDp = if (isTablet) 64 else 58
+        val baseNavHeightDp = if (isTablet) 68 else 64
         val navHeightDp = maxOf(
             baseNavHeightDp,
             (baseNavHeightDp * resources.configuration.fontScale).toInt()
         )
 
+        bottomNavBaseHeightPx = dp(navHeightDp)
         val container = FrameLayout(this).apply {
-            background = ColorDrawable(Color.parseColor("#060A0F"))
+            background = ColorDrawable(Color.parseColor(p.navBg))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(navHeightDp)
+                bottomNavBaseHeightPx
             )
         }
 
         // Subtle 1dp top separator line
-        container.addView(View(this).apply {
-            background = ColorDrawable(Color.parseColor(CLR_BORDER))
+        val divider = View(this).apply {
+            background = ColorDrawable(Color.parseColor(p.navBorder))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(1),
                 Gravity.TOP
             )
-        })
+        }
+        bottomNavDividerView = divider
+        container.addView(divider)
 
-        // Subtle active top-bar glow indicator
+        // Subtle active top-bar indicator
         navIndicator = View(this).apply {
-            background = surfaceBg(CLR_GREEN, 99)
+            background = surfaceBg(p.green, 99)
             alpha = 0f
             layoutParams = FrameLayout.LayoutParams(dp(32), dp(2), Gravity.TOP)
         }
@@ -1965,9 +2353,6 @@ class MainActivity : Activity() {
         data class NavItem(val iconType: String, val label: String, val tab: String)
         val items = listOf(
             NavItem("NAV_HOME", "Home", "HOME"),
-            NavItem("NAV_TASKS", "Tasks", "CHALLENGES"),
-            NavItem("NAV_REWARDS", "Rewards", "REWARDS"),
-            NavItem("NAV_DEVICES", "Devices", "DEVICES"),
             NavItem("NAV_SETTINGS", "Settings", "PROFILE")
         )
 
@@ -1975,27 +2360,42 @@ class MainActivity : Activity() {
             val btn = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(4), dp(4), dp(4), dp(4))
+                contentDescription = "${item.label} tab"
+                minimumHeight = dp(48)
+                setPadding(dp(2), dp(4), dp(2), dp(4))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
                 tag = false
             }
             val iconSz = if (isTablet) 22 else 20
-            val iconView = VectorIconView(this, item.iconType, CLR_TEXT_DIM, 1.8f).apply {
+            val iconView = VectorIconView(this, item.iconType, p.navInactive, 1.8f).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(iconSz), dp(iconSz)).apply {
                     bottomMargin = dp(3)
                 }
             }
             val labelTv = TextView(this).apply {
                 text = item.label
-                textSize = if (isTablet) 11.5f else 10.5f
+                textSize = if (isTablet) 13f else 12.5f
                 gravity = Gravity.CENTER
-                setTextColor(Color.parseColor(CLR_TEXT_DIM))
+                setTextColor(Color.parseColor(p.navInactive))
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
             btn.addView(iconView)
             btn.addView(labelTv)
             btn.applySpringTouch(scaleDown = 0.92f) {
+                if (setupOverlayHost != null) {
+                    if (isSetupOverlayMandatory && !DisciplinePermissionManager.isPermissionGatePassed(this@MainActivity)) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Complete required setup permissions to continue.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return@applySpringTouch
+                    }
+                    val onDismiss = onSetupDismissedByNav
+                    dismissSetupOverlay()
+                    onDismiss?.invoke()
+                }
                 if (isSchedulePendingRestricted) {
                     Toast.makeText(this@MainActivity, "Access restricted. You missed the 10:00 AM deadline. Complete and confirm today's schedule to restore access.", Toast.LENGTH_LONG).show()
                     return@applySpringTouch
@@ -2019,28 +2419,47 @@ class MainActivity : Activity() {
     }
 
     private fun updateNavStyle() {
-        val tabOrder = listOf("HOME", "CHALLENGES", "REWARDS", "DEVICES", "PROFILE")
+        val tabOrder = listOf("HOME", "PROFILE")
         val effectiveTab = when (activeTab) {
-            "HOME" -> "HOME"
-            "CHALLENGES" -> "CHALLENGES"
-            "REWARDS" -> "REWARDS"
-            "DEVICES" -> "DEVICES"
-            "PROFILE", "ADMIN" -> "PROFILE"
-            "TRANSACTIONS", "HISTORY" -> "HOME"
+            "HOME", "CHALLENGES", "HEALTH", "DIET", "REWARDS", "TRANSACTIONS", "HISTORY", "TIMELINE" -> "HOME"
+            "PROFILE", "SETTINGS", "DEVICES", "ADMIN" -> "PROFILE"
             else -> "HOME"
         }
         val activeIdx = tabOrder.indexOf(effectiveTab)
+        val p = EverydayTropicalTheme.palette(this)
+        val activeColor = if (isSetupBottomNavBlurred) {
+            if (p.isLight) p.green else StrictRoutinesSetupUi.NAV_BLUR_ACTIVE_GREEN
+        } else {
+            p.navActive
+        }
+        val inactiveColor = if (isSetupBottomNavBlurred) {
+            if (p.isLight) p.textDim else StrictRoutinesSetupUi.NAV_BLUR_INACTIVE_SAGE
+        } else {
+            p.navInactive
+        }
+        if (!isSetupBottomNavBlurred) {
+            bottomNavView?.background = ColorDrawable(Color.parseColor(p.navBg))
+            bottomNavDividerView?.background = ColorDrawable(Color.parseColor(p.navBorder))
+        }
         navBtns.forEachIndexed { i, btn ->
             val isActive = i == activeIdx
             val iconView = btn.getChildAt(0) as? VectorIconView
             val labelTv = btn.getChildAt(1) as? TextView
-            val tint = if (isActive) CLR_GREEN else CLR_TEXT_DIM
+            val tint = if (isActive) activeColor else inactiveColor
             iconView?.setTint(tint)
             labelTv?.setTextColor(Color.parseColor(tint))
             labelTv?.setTypeface(
                 manropeTypeface,
                 if (isActive) Typeface.BOLD else Typeface.NORMAL
             )
+            btn.background = if (isActive && !isSetupBottomNavBlurred) {
+                GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.parseColor(if (p.isLight) p.greenSoft else p.accentGoldSoft))
+                }
+            } else {
+                null
+            }
             val wasActive = btn.tag == true
             btn.tag = isActive
             if (isActive && !wasActive) {
@@ -2051,6 +2470,246 @@ class MainActivity : Activity() {
                     .setInterpolator(OvershootInterpolator(1.25f)).start()
             }
         }
+    }
+
+    // ── Live Tropical Theme Switching (Zero Reload, Zero Session Interruption) ──
+
+    private fun sceneForActiveTab(): EverydayTropicalTheme.TropicalScene = when (activeTab) {
+        "HOME" -> EverydayTropicalTheme.TropicalScene.HOME_DASHBOARD
+        "CHALLENGES", "TIMELINE" -> EverydayTropicalTheme.TropicalScene.TASKS_SCHEDULE
+        "HEALTH", "DIET" -> EverydayTropicalTheme.TropicalScene.DIET_HEALTH
+        "REWARDS" -> EverydayTropicalTheme.TropicalScene.MARKETPLACE
+        "DEVICES" -> EverydayTropicalTheme.TropicalScene.DEVICES
+        "TRANSACTIONS", "HISTORY" -> EverydayTropicalTheme.TropicalScene.EVIDENCE_HISTORY
+        "PROFILE", "SETTINGS", "ADMIN" -> EverydayTropicalTheme.TropicalScene.SETTINGS
+        else -> EverydayTropicalTheme.TropicalScene.HOME_DASHBOARD
+    }
+
+    private fun applySystemBarTheme() {
+        val p = EverydayTropicalTheme.palette(this)
+        runCatching {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.parseColor(p.navBg)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val controller = window.insetsController
+                val mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                controller?.setSystemBarsAppearance(if (p.isLight) mask else 0, mask)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                @Suppress("DEPRECATION")
+                var flags = window.decorView.systemUiVisibility
+                flags = if (p.isLight) {
+                    flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                } else {
+                    flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv() and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+                }
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = flags
+            }
+        }
+    }
+
+    private fun refreshHeaderThemeColors() {
+        val p = EverydayTropicalTheme.palette(this)
+        topHeaderView?.setBackgroundColor(Color.parseColor(p.headerBg))
+        headerTitleLabel?.setTextColor(Color.parseColor(p.textPrimary))
+        headerSubLabel?.setTextColor(Color.parseColor(p.accentGoldText))
+        headerClockPill?.setTextColor(Color.parseColor(p.textPrimary))
+        headerClockPill?.background = surfaceBg(p.surfaceAlt, 10, p.border, 1)
+        headerBellBtn?.background = surfaceBg(p.surfaceAlt, 10, p.border, 1)
+        headerBellBtn?.let { btn ->
+            btn.removeAllViews()
+            val refreshedBell = StrictRoutinesSetupUi.SetupVectorIconView(
+                this,
+                StrictRoutinesSetupUi.IconKind.NOTIFICATIONS,
+                Color.parseColor(p.textPrimary),
+                1.65f
+            ).apply {
+                contentDescription = "Notifications and daily alerts"
+                layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+            }
+            headerBellIcon = refreshedBell
+            btn.addView(refreshedBell)
+        }
+        headerThemeBtn?.apply {
+            text = if (p.isLight) "☀" else "🌧"
+            contentDescription = if (p.isLight) "Switch to Tropical Monsoon Dark Mode" else "Switch to Summer Day Light Mode"
+            setTextColor(Color.parseColor(p.accentGoldText))
+            background = surfaceBg(p.surfaceAlt, 10, p.border, 1)
+        }
+    }
+
+    fun applyThemeModeLive(mode: EverydayTropicalTheme.ThemeMode) {
+        EverydayTropicalTheme.setMode(this, mode, db)
+        FirebaseFirestoreSyncEngine.pushThemePreferenceAsync(this, mode)
+        applySystemBarTheme()
+        tropicalBackdrop?.applyScene(sceneForActiveTab(), force = true)
+        refreshHeaderThemeColors()
+        updateNavStyle()
+        DisciplinePermissionManager.refreshActiveSetupUi()
+        renderCurrentUi()
+        Toast.makeText(
+            this,
+            "Theme switched to ${mode.displayLabel}",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    // ── Strict Routines Setup Overlay & Setup-Only Bottom Nav Blur ───────
+
+    fun getBottomNavReservedHeightPx(): Int {
+        return if (bottomNavBaseHeightPx > 0) bottomNavBaseHeightPx else dp(58)
+    }
+
+    fun navigateFromSetupOverlay(targetTab: String) {
+        if (setupOverlayHost != null) {
+            if (isSetupOverlayMandatory && !DisciplinePermissionManager.isPermissionGatePassed(this)) {
+                Toast.makeText(
+                    this,
+                    "Complete required setup permissions to continue.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+            val onDismiss = onSetupDismissedByNav
+            dismissSetupOverlay()
+            onDismiss?.invoke()
+        }
+        if (activeTab != targetTab) {
+            dispatchStrictBotEvent("NAVIGATE_SECTION")
+        }
+        activeTab = targetTab
+        refreshUi()
+    }
+
+    fun triggerSyncFromSetup(onDone: () -> Unit) {
+        Thread {
+            val (ok, detail) = runCatching { db.sendHeartbeat(applicationContext) }
+                .getOrElse { Pair(false, it.message ?: "Sync check failed") }
+            if (ok) {
+                db.setConfigValue("pairing_status", "ONLINE")
+                db.setConfigValue("last_sync_error", "")
+            } else {
+                db.setConfigValue("last_sync_error", detail.ifBlank { "Backend host unreachable" })
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    onDone()
+                    Toast.makeText(
+                        this,
+                        if (ok) "Backend sync reachable." else "Backend unreachable: $detail",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }.start()
+    }
+
+    fun showSetupOverlay(
+        contentView: View,
+        blurBottomNav: Boolean,
+        isMandatory: Boolean,
+        showHostBottomNav: Boolean = true,
+        onDismissedByNav: (() -> Unit)? = null
+    ) {
+        if (!::rootFrame.isInitialized) return
+        dismissSetupOverlay()
+
+        isSetupOverlayMandatory = isMandatory
+        this.onSetupDismissedByNav = onDismissedByNav
+
+        val host = FrameLayout(this).apply {
+            isClickable = true
+            isFocusable = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        host.addView(contentView)
+        setupOverlayHost = host
+        rootFrame.addView(host)
+
+        if (showHostBottomNav) {
+            val nav = bottomNavView
+            if (nav != null) {
+                (nav.parent as? ViewGroup)?.removeView(nav)
+                val baseHeight = if (bottomNavBaseHeightPx > 0) bottomNavBaseHeightPx else dp(58)
+                navPillBox.layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    baseHeight,
+                    Gravity.TOP
+                )
+                nav.layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM
+                )
+                nav.setOnApplyWindowInsetsListener { v, insets ->
+                    val navBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+                    } else {
+                        @Suppress("DEPRECATION")
+                        insets.systemWindowInsetBottom
+                    }
+                    v.setPadding(0, 0, 0, navBottom)
+                    insets
+                }
+                rootFrame.addView(nav)
+                nav.requestApplyInsets()
+            }
+            setBottomNavSetupBlur(blurBottomNav)
+        } else {
+            setBottomNavSetupBlur(false)
+        }
+    }
+
+    fun setBottomNavSetupBlur(blurred: Boolean) {
+        isSetupBottomNavBlurred = blurred
+        val nav = bottomNavView ?: return
+        val p = EverydayTropicalTheme.palette(this)
+        if (blurred) {
+            val blurBg = if (p.isLight) "#D9F6F0E4" else StrictRoutinesSetupUi.NAV_BLUR_BG
+            val blurDiv = if (p.isLight) "#55B38A3B" else StrictRoutinesSetupUi.NAV_BLUR_DIVIDER
+            nav.background = ColorDrawable(Color.parseColor(blurBg))
+            bottomNavDividerView?.background = ColorDrawable(Color.parseColor(blurDiv))
+            navPillBox.alpha = 0.52f
+        } else {
+            navPillBox.alpha = 1f
+            nav.background = ColorDrawable(Color.parseColor(p.navBg))
+            bottomNavDividerView?.background = ColorDrawable(Color.parseColor(p.navBorder))
+        }
+        updateNavStyle()
+    }
+
+    fun dismissSetupOverlay() {
+        setBottomNavSetupBlur(false)
+        val nav = bottomNavView
+        val mainVert = mainVertView
+        if (nav != null && mainVert != null && nav.parent !== mainVert) {
+            (nav.parent as? ViewGroup)?.removeView(nav)
+            nav.setOnApplyWindowInsetsListener(null)
+            nav.setPadding(0, 0, 0, 0)
+            val baseHeight = if (bottomNavBaseHeightPx > 0) bottomNavBaseHeightPx else dp(58)
+            navPillBox.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER_VERTICAL
+            )
+            nav.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                baseHeight
+            )
+            mainVert.addView(nav)
+            rootFrame.requestApplyInsets()
+        }
+        setupOverlayHost?.let { host ->
+            (host.parent as? ViewGroup)?.removeView(host)
+        }
+        setupOverlayHost = null
+        isSetupOverlayMandatory = false
+        onSetupDismissedByNav = null
+        updateGeminiHelpOverlayState()
     }
 
     // ── Splash overlay ─────────────────────────────────────
@@ -2141,23 +2800,29 @@ class MainActivity : Activity() {
         val m = clockCalendar.get(Calendar.MINUTE)
         val s = clockCalendar.get(Calendar.SECOND)
         val amPm = if (clockCalendar.get(Calendar.AM_PM) == Calendar.AM) "AM" else "PM"
-        val time12WithSec = String.format(Locale.US, "%d:%02d:%02d %s", h12, m, s, amPm)
-        headerClockPill?.text = "• $time12WithSec"
+        val time12Short = String.format(Locale.US, "%d:%02d %s", h12, m, amPm)
+        headerClockPill?.let { if (it.text != time12Short) it.text = time12Short }
+
+        // Live Strict Session timer on Home Dashboard (counts down phase or counts elapsed)
+        val sessionTimerTv = homeStrictSessionTimerTv
+        if (sessionTimerTv != null && AndroidStrictMonitoringService.isServiceRunning) {
+            val formattedSessionTimer = computeLiveStrictSessionTimerDisplay()
+            if (sessionTimerTv.text != formattedSessionTimer) {
+                sessionTimerTv.text = formattedSessionTimer
+            }
+        }
 
         if (m != lastClockMinute || h12 != lastClockHour || amPm != lastClockAmPm) {
             lastClockMinute = m
             lastClockHour = h12
             lastClockAmPm = amPm
-            val compactUi = isCompactPhoneLayout()
-            val time12Display = if (compactUi) {
-                String.format(Locale.US, "%d:%02d %s", h12, m, amPm)
-            } else {
-                time12WithSec
+            heroTimePill?.let { if (it.text != time12Short) it.text = time12Short }
+            telemetryTimeLabel?.let { if (it.text != time12Short) it.text = time12Short }
+            telemetry24hLabel?.let { if (it.text != time12Short) it.text = time12Short }
+            nextHourlyNowLabel?.let {
+                val nowStr = "NOW: $time12Short"
+                if (it.text != nowStr) it.text = nowStr
             }
-            heroTimePill?.text = time12Display
-            telemetryTimeLabel?.text = time12Display
-            telemetry24hLabel?.text = time12Display
-            nextHourlyNowLabel?.text = "NOW: $time12Display"
 
             if (::clockHourLabel.isInitialized) {
                 val hStr = h12.toString().padStart(2, '0')
@@ -2168,7 +2833,9 @@ class MainActivity : Activity() {
                 if (clockMinLabel.text != mStr) {
                     clockMinLabel.text = mStr
                 }
-                clockAmPmLabel.text = amPm
+                if (clockAmPmLabel.text != amPm) {
+                    clockAmPmLabel.text = amPm
+                }
             }
         }
         updateCountdownViews()
@@ -2222,9 +2889,11 @@ class MainActivity : Activity() {
             }
         } else if (activeTab == "HOME" && nowMs - lastAccCheckMs >= 2000L) {
             lastAccCheckMs = nowMs
-            val uiStatus = AccessibilityGraceManager.checkAccessibilityState(this)
-            if (uiStatus.isInterrupted) {
-                refreshUi()
+            liveStateWorker.execute {
+                val uiStatus = AccessibilityGraceManager.checkAccessibilityState(this@MainActivity)
+                if (uiStatus.isInterrupted) {
+                    uiHandler.post { refreshUi() }
+                }
             }
         }
     }
@@ -2313,6 +2982,12 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun setTextIfChanged(tv: TextView?, value: CharSequence?) {
+        if (tv == null) return
+        val target = value ?: ""
+        if (tv.text != target) tv.text = target
+    }
+
     private fun updateCountdownViews() {
         if (isUpdatingCountdownViews) return
         isUpdatingCountdownViews = true
@@ -2346,112 +3021,123 @@ class MainActivity : Activity() {
             countdown.activityId?.contains("WAKEUP", ignoreCase = true) == true
         val rangeStart = countdown.windowStart?.let { windowClock12h(it) }.orEmpty()
         val rangeEnd = countdown.windowEnd?.let { windowClock12h(it) }.orEmpty()
-        if (rangeStart.isNotBlank() && rangeEnd.isNotBlank()) homeWindowRangeLabel?.text = "$rangeStart – $rangeEnd"
+        if (rangeStart.isNotBlank() && rangeEnd.isNotBlank()) {
+            setTextIfChanged(homeWindowRangeLabel, "$rangeStart – $rangeEnd")
+        }
         val pts = if (countdown.points > 0) countdown.points else if (isWakeUpWindow) 35 else 8
+        val renderKey = "${countdown.hasActiveWindow}:${countdown.state}:${countdown.isWarning}:${countdown.submissionEligible}:${isWakeUpWindow}:$pts:${countdown.activityId}"
+        val styleDirty = (renderKey != lastCountdownRenderKey)
+        if (styleDirty) lastCountdownRenderKey = renderKey
+
         if (countdown.hasActiveWindow) {
             val remSec = countdown.secondsRemaining
             val mm = remSec / 60
             val ss = remSec % 60
             val timeStr = String.format(Locale.US, "%02d:%02d remaining", mm, ss)
-            windowCountdownLabel?.text = timeStr
+            val shortStr = String.format(Locale.US, "%02d:%02d", mm, ss)
+            setTextIfChanged(windowCountdownLabel, timeStr)
+            setTextIfChanged(homeWindowCountdownLabel, shortStr)
 
             when (countdown.state) {
                 "SUBMITTED", "VALIDATING", "AI_PROVISIONAL", "PENDING_SYNC" -> {
-                    windowCountdownLabel?.setTextColor(Color.parseColor(CLR_AMBER))
-                    windowStatusBadge?.text = if (isWakeUpWindow) "☀️ WAKE-UP SUBMITTED — REVIEW PENDING" else "⏳ SUBMITTED — AI REVIEW PENDING"
-                    windowStatusBadge?.setTextColor(Color.parseColor(CLR_AMBER))
-                    windowTitleLabel?.text = (countdown.title ?: "Hourly Checkpoint") + "\nSubmitted — AI review pending ($timeStr until window closes)"
-                    windowActionBtn?.visibility = View.VISIBLE
-                    windowActionBtn?.text = "⏳ REVIEW PENDING"
-                    windowActionBtn?.background = surfaceBg(CLR_AMBER, 12)
-                    windowActionBtn?.setTextColor(Color.parseColor("#070A0C"))
-
-                    homeWindowOpensInLabel?.text = "AI REVIEW"
-                    homeWindowCountdownLabel?.text = String.format(Locale.US, "%02d:%02d", mm, ss)
-                    homeWindowCountdownLabel?.setTextColor(Color.parseColor(CLR_AMBER))
-                    homeWindowActionBtn?.text = "⏳ Review Pending"
-                    homeWindowActionBtn?.background = surfaceBg(CLR_AMBER, 10)
-                    homeWindowActionBtn?.visibility = View.VISIBLE
+                    setTextIfChanged(windowTitleLabel, (countdown.title ?: "Hourly Checkpoint") + "\nSubmitted — AI review pending ($timeStr until window closes)")
+                    if (styleDirty) {
+                        windowCountdownLabel?.setTextColor(Color.parseColor(CLR_AMBER))
+                        windowStatusBadge?.text = if (isWakeUpWindow) "☀️ WAKE-UP SUBMITTED — REVIEW PENDING" else "⏳ SUBMITTED — AI REVIEW PENDING"
+                        windowStatusBadge?.setTextColor(Color.parseColor(CLR_AMBER))
+                        windowActionBtn?.visibility = View.VISIBLE
+                        windowActionBtn?.text = "⏳ REVIEW PENDING"
+                        windowActionBtn?.background = surfaceBg(CLR_AMBER, 12)
+                        windowActionBtn?.setTextColor(Color.parseColor("#070A0C"))
+                        homeWindowOpensInLabel?.text = "AI REVIEW"
+                        homeWindowCountdownLabel?.setTextColor(Color.parseColor(CLR_AMBER))
+                        homeWindowActionBtn?.text = "⏳ Review Pending"
+                        homeWindowActionBtn?.background = surfaceBg(CLR_AMBER, 10)
+                        homeWindowActionBtn?.visibility = View.VISIBLE
+                    }
                 }
                 "VERIFIED", "APPROVED", "COMPLETED" -> {
-                    windowCountdownLabel?.setTextColor(Color.parseColor(CLR_GREEN))
-                    windowStatusBadge?.text = if (isWakeUpWindow) "✅ WAKE-UP VERIFIED (+$pts PTS)" else "✅ EVIDENCE APPROVED (+$pts PTS)"
-                    windowStatusBadge?.setTextColor(Color.parseColor(CLR_GREEN))
-                    windowTitleLabel?.text = (countdown.title ?: "Hourly Checkpoint") + "\nVerified & Approved! Window closes in $timeStr"
-                    windowActionBtn?.visibility = View.VISIBLE
-                    windowActionBtn?.text = "✅ APPROVED (+$pts PTS)"
-                    windowActionBtn?.background = surfaceBg(CLR_GREEN, 12)
-                    windowActionBtn?.setTextColor(Color.parseColor("#070A0C"))
-
-                    homeWindowOpensInLabel?.text = "VERIFIED"
-                    homeWindowCountdownLabel?.text = String.format(Locale.US, "%02d:%02d", mm, ss)
-                    homeWindowCountdownLabel?.setTextColor(Color.parseColor(CLR_GREEN))
-                    homeWindowActionBtn?.text = "✅ Verified"
-                    homeWindowActionBtn?.background = surfaceBg(CLR_GREEN, 10)
-                    homeWindowActionBtn?.visibility = View.VISIBLE
+                    setTextIfChanged(windowTitleLabel, (countdown.title ?: "Hourly Checkpoint") + "\nVerified & Approved! Window closes in $timeStr")
+                    if (styleDirty) {
+                        windowCountdownLabel?.setTextColor(Color.parseColor(CLR_GREEN))
+                        windowStatusBadge?.text = if (isWakeUpWindow) "✅ WAKE-UP VERIFIED (+$pts PTS)" else "✅ EVIDENCE APPROVED (+$pts PTS)"
+                        windowStatusBadge?.setTextColor(Color.parseColor(CLR_GREEN))
+                        windowActionBtn?.visibility = View.VISIBLE
+                        windowActionBtn?.text = "✅ APPROVED (+$pts PTS)"
+                        windowActionBtn?.background = surfaceBg(CLR_GREEN, 12)
+                        windowActionBtn?.setTextColor(Color.parseColor("#070A0C"))
+                        homeWindowOpensInLabel?.text = "VERIFIED"
+                        homeWindowCountdownLabel?.setTextColor(Color.parseColor(CLR_GREEN))
+                        homeWindowActionBtn?.text = "✅ Verified"
+                        homeWindowActionBtn?.background = surfaceBg(CLR_GREEN, 10)
+                        homeWindowActionBtn?.visibility = View.VISIBLE
+                    }
                 }
                 "REJECTED", "REJECTED_LATE" -> {
                     val isLocked = !countdown.submissionEligible || countdown.points == 0
                     val reasonStr = cleanUserFacingText(countdown.rejectionReason?.takeIf { it.isNotBlank() } ?: "Duplicate evidence detected")
-                    windowCountdownLabel?.setTextColor(Color.parseColor(CLR_RED))
-                    windowStatusBadge?.text = if (isLocked) "❌ PROOF REJECTED • LOCKED" else "❌ SUBMISSION REJECTED"
-                    windowStatusBadge?.setTextColor(Color.parseColor(CLR_RED))
-                    windowTitleLabel?.text = (countdown.title ?: "Hourly Checkpoint") + if (isLocked) {
+                    setTextIfChanged(windowTitleLabel, (countdown.title ?: "Hourly Checkpoint") + if (isLocked) {
                         "\nRejected & Locked (0 pts): $reasonStr"
                     } else {
                         "\nRejected: $reasonStr. Resubmit before window closes in $timeStr"
+                    })
+                    if (styleDirty) {
+                        windowCountdownLabel?.setTextColor(Color.parseColor(CLR_RED))
+                        windowStatusBadge?.text = if (isLocked) "❌ PROOF REJECTED • LOCKED" else "❌ SUBMISSION REJECTED"
+                        windowStatusBadge?.setTextColor(Color.parseColor(CLR_RED))
+                        windowActionBtn?.visibility = View.VISIBLE
+                        windowActionBtn?.text = if (isLocked) "❌ REJECTED (0 PTS)" else "⚠️ RESUBMIT PROOF"
+                        windowActionBtn?.background = surfaceBg(CLR_RED, 12)
+                        windowActionBtn?.setTextColor(Color.WHITE)
+                        homeWindowOpensInLabel?.text = if (isLocked) "REJECTED • LOCKED" else "REJECTED"
+                        homeWindowCountdownLabel?.setTextColor(Color.parseColor(CLR_RED))
+                        homeWindowActionBtn?.text = if (isLocked) "❌ Rejected (0 pts)" else "⚠️ Resubmit"
+                        homeWindowActionBtn?.background = surfaceBg(CLR_RED, 10)
+                        homeWindowActionBtn?.visibility = View.VISIBLE
                     }
-                    windowActionBtn?.visibility = View.VISIBLE
-                    windowActionBtn?.text = if (isLocked) "❌ REJECTED (0 PTS)" else "⚠️ RESUBMIT PROOF"
-                    windowActionBtn?.background = surfaceBg(CLR_RED, 12)
-                    windowActionBtn?.setTextColor(Color.WHITE)
-
-                    homeWindowOpensInLabel?.text = if (isLocked) "REJECTED • LOCKED" else "REJECTED"
-                    homeWindowCountdownLabel?.text = String.format(Locale.US, "%02d:%02d", mm, ss)
-                    homeWindowCountdownLabel?.setTextColor(Color.parseColor(CLR_RED))
-                    homeWindowActionBtn?.text = if (isLocked) "❌ Rejected (0 pts)" else "⚠️ Resubmit"
-                    homeWindowActionBtn?.background = surfaceBg(CLR_RED, 10)
-                    homeWindowActionBtn?.visibility = View.VISIBLE
                 }
                 else -> {
-                    windowCountdownLabel?.setTextColor(Color.parseColor(if (countdown.isWarning) CLR_RED else CLR_GREEN))
-                    windowStatusBadge?.text = if (isWakeUpWindow) "☀️ WAKE-UP WINDOW OPEN" else if (countdown.isWarning) "⚠️ CLOSING SOON" else "🟢 WINDOW OPEN"
-                    windowStatusBadge?.setTextColor(Color.parseColor(if (countdown.isWarning) CLR_RED else CLR_GREEN))
-                    windowTitleLabel?.text = countdown.title ?: if (isWakeUpWindow) "Morning Wake-Up Verification" else "Activity Window Open"
-                    windowActionBtn?.visibility = if (countdown.submissionEligible || !isWakeUpWindow) View.VISIBLE else View.GONE
-                    windowActionBtn?.text = if (isWakeUpWindow) "☀️ VERIFY WAKE-UP (+$pts)" else "⚡ SUBMIT HOURLY PROOF (+$pts)"
-                    windowActionBtn?.background = surfaceBg(CLR_GREEN, 12)
-                    windowActionBtn?.setTextColor(Color.parseColor("#070A0C"))
-
-                    homeWindowOpensInLabel?.text = if (countdown.submissionEligible || !isWakeUpWindow) "WINDOW OPEN" else "OPEN · APPROVAL REQUIRED"
-                    homeWindowCountdownLabel?.text = String.format(Locale.US, "%02d:%02d", mm, ss)
-                    homeWindowCountdownLabel?.setTextColor(Color.parseColor(if (countdown.isWarning) CLR_RED else CLR_GREEN))
-                    homeWindowActionBtn?.text = if (isWakeUpWindow) "☀️ Verify Wake-Up" else "⚡ Submit Proof"
-                    homeWindowActionBtn?.background = surfaceBg(CLR_GREEN, 10)
-                    homeWindowActionBtn?.visibility = if (countdown.submissionEligible || !isWakeUpWindow) View.VISIBLE else View.GONE
+                    if (styleDirty) {
+                        windowCountdownLabel?.setTextColor(Color.parseColor(if (countdown.isWarning) CLR_RED else CLR_GREEN))
+                        windowStatusBadge?.text = if (isWakeUpWindow) "☀️ WAKE-UP WINDOW OPEN" else if (countdown.isWarning) "⚠️ CLOSING SOON" else "🟢 WINDOW OPEN"
+                        windowStatusBadge?.setTextColor(Color.parseColor(if (countdown.isWarning) CLR_RED else CLR_GREEN))
+                        windowTitleLabel?.text = countdown.title ?: if (isWakeUpWindow) "Morning Wake-Up Verification" else "Activity Window Open"
+                        windowActionBtn?.visibility = if (countdown.submissionEligible || !isWakeUpWindow) View.VISIBLE else View.GONE
+                        windowActionBtn?.text = if (isWakeUpWindow) "☀️ VERIFY WAKE-UP (+$pts)" else "⚡ SUBMIT HOURLY PROOF (+$pts)"
+                        windowActionBtn?.background = surfaceBg(CLR_GREEN, 12)
+                        windowActionBtn?.setTextColor(Color.parseColor("#070A0C"))
+                        homeWindowOpensInLabel?.text = if (countdown.submissionEligible || !isWakeUpWindow) "WINDOW OPEN" else "OPEN · APPROVAL REQUIRED"
+                        homeWindowCountdownLabel?.setTextColor(Color.parseColor(if (countdown.isWarning) CLR_RED else CLR_GREEN))
+                        homeWindowActionBtn?.text = if (isWakeUpWindow) "☀️ Verify Wake-Up" else "⚡ Submit Proof"
+                        homeWindowActionBtn?.background = surfaceBg(CLR_GREEN, 10)
+                        homeWindowActionBtn?.visibility = if (countdown.submissionEligible || !isWakeUpWindow) View.VISIBLE else View.GONE
+                    }
                 }
             }
         } else if (isWakeUpWindow && countdown.state == "BLOCKED_WAKEUP" && countdown.secondsRemaining > 0L) {
             val time = String.format(Locale.US, "%02d:%02d", countdown.secondsRemaining / 60, countdown.secondsRemaining % 60)
-            windowCountdownLabel?.text = "$time until close"
-            windowStatusBadge?.text = "WAKE-UP APPROVAL REQUIRED"
-            windowTitleLabel?.text = countdown.title
-            windowActionBtn?.visibility = View.GONE
-            homeWindowOpensInLabel?.text = "PENDING"
-            homeWindowCountdownLabel?.text = time
-            homeWindowActionBtn?.visibility = View.GONE
+            setTextIfChanged(windowCountdownLabel, "$time until close")
+            setTextIfChanged(homeWindowCountdownLabel, time)
+            if (styleDirty) {
+                windowStatusBadge?.text = "WAKE-UP APPROVAL REQUIRED"
+                windowTitleLabel?.text = countdown.title
+                windowActionBtn?.visibility = View.GONE
+                homeWindowOpensInLabel?.text = "PENDING"
+                homeWindowActionBtn?.visibility = View.GONE
+            }
         } else if (countdown.state == "ALL_CLOSED") {
-            windowCountdownLabel?.text = "No more windows today"
-            windowCountdownLabel?.setTextColor(Color.parseColor(CLR_GREEN))
-            windowStatusBadge?.text = "WINDOWS CLOSED"
-            windowStatusBadge?.setTextColor(Color.parseColor(CLR_GREEN))
-            windowTitleLabel?.text = "See Tasks for submitted and missed checkpoints"
-            windowActionBtn?.visibility = View.GONE
-
-            homeWindowOpensInLabel?.text = "STATUS"
-            homeWindowCountdownLabel?.text = "CLOSED"
-            homeWindowCountdownLabel?.setTextColor(Color.parseColor(CLR_GREEN))
-            homeWindowActionBtn?.visibility = View.GONE
+            if (styleDirty) {
+                windowCountdownLabel?.text = "No more windows today"
+                windowCountdownLabel?.setTextColor(Color.parseColor(CLR_GREEN))
+                windowStatusBadge?.text = "WINDOWS CLOSED"
+                windowStatusBadge?.setTextColor(Color.parseColor(CLR_GREEN))
+                windowTitleLabel?.text = "See Tasks for submitted and missed checkpoints"
+                windowActionBtn?.visibility = View.GONE
+                homeWindowOpensInLabel?.text = "STATUS"
+                homeWindowCountdownLabel?.text = "CLOSED"
+                homeWindowCountdownLabel?.setTextColor(Color.parseColor(CLR_GREEN))
+                homeWindowActionBtn?.visibility = View.GONE
+            }
         } else {
             val untilSec = countdown.secondsUntilOpen
             val hh = untilSec / 3600
@@ -2467,23 +3153,24 @@ class MainActivity : Activity() {
             } else {
                 String.format(Locale.US, "%02d:%02d", mm, ss)
             }
-            windowCountdownLabel?.text = timeStr
-            windowCountdownLabel?.setTextColor(Color.parseColor(CLR_CYAN))
-            windowStatusBadge?.text = if (isWakeUpWindow) "☀️ NEXT WAKE-UP CHECK" else "⏱ NEXT HOURLY CHECK"
-            windowStatusBadge?.setTextColor(Color.parseColor(CLR_CYAN))
-            val proofOpenLabel = if (!countdown.windowStart.isNullOrEmpty()) {
-                val wsFormatted = windowClock12h(countdown.windowStart)
-                (countdown.title ?: "Scheduled Checkpoint") + "\nProof window opens at $wsFormatted"
-            } else {
-                countdown.title ?: "Scheduled Checkpoint"
+            setTextIfChanged(windowCountdownLabel, timeStr)
+            setTextIfChanged(homeWindowCountdownLabel, timeStrShort)
+            if (styleDirty) {
+                windowCountdownLabel?.setTextColor(Color.parseColor(CLR_CYAN))
+                windowStatusBadge?.text = if (isWakeUpWindow) "☀️ NEXT WAKE-UP CHECK" else "⏱ NEXT HOURLY CHECK"
+                windowStatusBadge?.setTextColor(Color.parseColor(CLR_CYAN))
+                val proofOpenLabel = if (!countdown.windowStart.isNullOrEmpty()) {
+                    val wsFormatted = windowClock12h(countdown.windowStart)
+                    (countdown.title ?: "Scheduled Checkpoint") + "\nProof window opens at $wsFormatted"
+                } else {
+                    countdown.title ?: "Scheduled Checkpoint"
+                }
+                setTextIfChanged(windowTitleLabel, proofOpenLabel)
+                windowActionBtn?.visibility = View.GONE
+                homeWindowOpensInLabel?.text = "OPENS IN"
+                homeWindowCountdownLabel?.setTextColor(Color.parseColor(CLR_GREEN))
+                homeWindowActionBtn?.visibility = View.GONE
             }
-            windowTitleLabel?.text = proofOpenLabel
-            windowActionBtn?.visibility = View.GONE
-
-            homeWindowOpensInLabel?.text = "OPENS IN"
-            homeWindowCountdownLabel?.text = timeStrShort
-            homeWindowCountdownLabel?.setTextColor(Color.parseColor(CLR_GREEN))
-            homeWindowActionBtn?.visibility = View.GONE
         }
         } finally {
             isUpdatingCountdownViews = false
@@ -2605,7 +3292,7 @@ class MainActivity : Activity() {
     // FLOATING POINTS ANIMATION (+15 / -5 rising/falling)
     // ════════════════════════════════════════════════════════
 
-    private fun showFloatingPoints(pts: Int, fromView: View? = null) {
+    internal fun showFloatingPoints(pts: Int, fromView: View? = null) {
         val positive = pts >= 0
         floatingPointsLabel.text = if (positive) "+$pts ⚡" else "$pts"
         floatingPointsLabel.setTextColor(Color.parseColor(if (positive) CLR_GREEN else CLR_RED))
@@ -2677,10 +3364,19 @@ class MainActivity : Activity() {
         val st = db.getDayState(date, isDevMode)
         val score = st.optInt("score", 0)
         val prevScore = lastScore
-        val isSameTab = (lastRenderedTab == activeTab)
+        val prevRenderedTab = lastRenderedTab
+        val isSameTab = (prevRenderedTab == activeTab)
         val savedScrollY = if (::contentScroll.isInitialized) contentScroll.scrollY else 0
         lastRenderedTab = activeTab
         lastScore = score
+        MainActivityNavBudgetHooks.onBeforeTabSwitch(
+            context = this,
+            fromTab = prevRenderedTab,
+            toTab = activeTab,
+            scrollView = if (::contentScroll.isInitialized) contentScroll else null,
+            hasCachedData = true,
+            onRetry = { refreshUi() }
+        )
 
         // Update floating score capsule
         headerScoreCapsule.text = "⚡ $score / 100"
@@ -2692,19 +3388,27 @@ class MainActivity : Activity() {
             headerSyncDot.background = surfaceBg(if (synced) CLR_GREEN else CLR_AMBER, 99)
         }
 
+        if (activeTab == "FOCUS" || activeTab == "FOCUS_SESSION") {
+            activeTab = "HOME"
+        }
+
         // Update top header title, subtitle, and live streak pill
         headerTitleLabel?.text = when (activeTab) {
-            "HOME" -> "DASHBOARD"
-            "CHALLENGES" -> "SCHEDULE & TASKS"
-            "REWARDS" -> "REWARDS & PRIVILEGES"
-            "DEVICES" -> "DEVICE CENTER"
-            "PROFILE" -> "SETTINGS & PROFILE"
-            "ADMIN" -> "ADMIN CONSOLE"
-            else -> "DASHBOARD"
+            "HOME" -> "Home · Overview"
+            "CHALLENGES", "TIMELINE" -> "Home · Schedule & Tasks"
+            "HEALTH", "DIET" -> "Home · Diet & Health"
+            "REWARDS" -> "Home · Rewards"
+            "TRANSACTIONS", "HISTORY" -> "Home · Points & History"
+            "DEVICES" -> "Settings · Connected Devices"
+            "PROFILE", "SETTINGS" -> "Settings"
+            "ADMIN" -> "Settings · Admin Portal"
+            else -> "Home · Overview"
         }
         headerSubLabel?.text = if (isAdminMode) "ADMIN ACTIVE" else if (isDevMode) "DEV ACTIVE" else "STRICT ACTIVE"
         headerStreakLabel?.text = "${st.optInt("streak_days", 0)}D"
 
+        tropicalBackdrop?.applyScene(sceneForActiveTab())
+        refreshHeaderThemeColors()
         updateNavStyle()
         rootFrame.setBackgroundColor(Color.parseColor(CLR_BG))
         accInterruptionCountdownTv = null
@@ -2714,49 +3418,70 @@ class MainActivity : Activity() {
         contentContainer.removeAllViews()
 
         val sidePadDp = getResponsiveSidePaddingDp()
-        contentContainer.setPadding(dp(sidePadDp), dp(6), dp(sidePadDp), dp(96))
+        contentContainer.setPadding(dp(sidePadDp), dp(6), dp(sidePadDp), dp(112))
 
         if (isSchedulePendingRestricted) {
             headerTitleLabel?.text = "SCHEDULE PENDING"
             headerSubLabel?.text = "DEADLINE OVERDUE"
             renderTodaySchedulePendingScreen()
             applyFrontendTypography(contentContainer)
+            updateGeminiHelpOverlayState()
+            geminiFloatingHelpButton?.bringToFront()
             return
         }
 
+        contentContainer.addView(buildPrimarySectionSubNav())
+
         when (activeTab) {
             "HOME"                -> renderHomeTab(st, score)
-            "CHALLENGES"          -> renderChallengesTab(st, score)
+            "CHALLENGES"          -> renderScheduleTasksTab(st, score)
+            "HEALTH", "DIET"      -> renderHealthTab()
             "TIMELINE"            -> renderTimelineTab(st, score)
             "REWARDS"             -> renderRewardsTab(st, score)
             "DEVICES"             -> renderDevicesTab(st, score)
-            "PROFILE"             -> renderProfileTab(st, score)
+            "PROFILE", "SETTINGS" -> renderProfileTab(st, score)
             "ADMIN"               -> renderAdminTab(st, score)
             "TRANSACTIONS", "HISTORY" -> renderTransactionsTab(st, score)
+            else                  -> renderHomeTab(st, score)
         }
-        if (activeTab in setOf("HOME", "REWARDS")) {
-            contentContainer.addView(buildViewportFillPanel(activeTab, st, score, cachedHomeActivities))
-        }
+        MainActivityNavBudgetHooks.attachLiveBudgetBanner(
+            context = this,
+            container = contentContainer,
+            destination = activeTab,
+            onRetry = { refreshUi() }
+        )
+        MainActivityNavBudgetHooks.onAfterTabRendered(
+            destination = activeTab,
+            isSameTab = isSameTab,
+            savedSameTabScrollY = savedScrollY,
+            scrollView = if (::contentScroll.isInitialized) contentScroll else null,
+            markLocalRenderComplete = true
+        )
+        updateGeminiHelpOverlayState()
         if (activeTab == "HOME") {
+            val tp = EverydayTropicalTheme.palette(this)
             val dashboardBugRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                setPadding(0, dp(10), 0, dp(14))
+                setPadding(dp(12), dp(12), dp(12), dp(16))
                 applySpringTouch { showReportBugDialog() }
             }
             dashboardBugRow.addView(TextView(this).apply {
-                text = "StrictRoutines • "
-                textSize = 10.5f
-                setTextColor(Color.parseColor(CLR_TEXT_DIM))
+                text = "StrictRecords  ·  "
+                textSize = 11f
+                setTextColor(Color.parseColor(tp.textDim))
             })
             dashboardBugRow.addView(TextView(this).apply {
                 text = "Report Bug"
-                textSize = 10.5f
-                setTextColor(Color.parseColor(CLR_CYAN))
+                textSize = 11f
+                typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+                setTextColor(Color.parseColor(tp.accentGold))
             })
             contentContainer.addView(dashboardBugRow)
         }
         applyFrontendTypography(contentContainer)
+        updateGeminiHelpOverlayState()
+        geminiFloatingHelpButton?.bringToFront()
 
         // Detect score change for animations after views are attached
         if (prevScore >= 0 && score != prevScore) {
@@ -2779,19 +3504,90 @@ class MainActivity : Activity() {
         if (isSameTab) {
             // Seamless in-place update: preserve scroll position and never flash alpha to 0
             contentContainer.alpha = 1f
+            contentContainer.translationX = 0f
+            contentContainer.translationY = 0f
             contentScroll.scrollTo(0, savedScrollY)
             contentScroll.post { contentScroll.scrollTo(0, savedScrollY) }
         } else {
             contentScroll.scrollTo(0, 0)
-            contentContainer.alpha = 0f
-            contentContainer.translationY = dp(8).toFloat()
-            contentContainer.animate().cancel()
-            contentContainer.animate().alpha(1f).translationY(0f).setDuration(DUR_MED)
-                .setInterpolator(DecelerateInterpolator(1.35f)).start()
+            NavigationTransitions.animateTabSwap(
+                container = contentContainer,
+                previousTab = prevRenderedTab,
+                nextTab = activeTab,
+                density = resources.displayMetrics.density
+            )
         }
         if (::strictBotChat.isInitialized) {
             val wake = db.getWakeUpFlowStatus(date, false)
             strictBotChat.onApplicationStateChanged("$date:$score:${st.optString("sync_status")}:${wake.optString("status")}:${wake.optBoolean("all_completed")}:${db.getDailyRoutineGate(date)}:${db.getConfigValue("last_sync_time", "")}")
+        }
+    }
+
+    private fun buildPrimarySectionSubNav(): View {
+        val p = EverydayTropicalTheme.palette(this)
+        val primary = when (activeTab) {
+            "PROFILE", "SETTINGS", "DEVICES", "ADMIN" -> "PROFILE"
+            else -> "HOME"
+        }
+        val chips: List<Triple<String, String?, (() -> Unit)?>> = when (primary) {
+            "PROFILE" -> listOf(
+                Triple("Preferences & Audit", "PROFILE", null),
+                Triple("Connected Devices", "DEVICES", null),
+                Triple("Admin Portal", "ADMIN", null)
+            )
+            else -> listOf(
+                Triple("Overview", "HOME", null),
+                Triple("Tasks & Routine", "CHALLENGES", null),
+                Triple("Diet & Health", "HEALTH", null),
+                Triple("Rewards", "REWARDS", null),
+                Triple("Points & History", "TRANSACTIONS", null)
+            )
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(6))
+        }
+        chips.forEach { (label, targetTab, action) ->
+            val selected = (targetTab != null && (
+                activeTab == targetTab ||
+                (targetTab == "HEALTH" && activeTab == "DIET") ||
+                (targetTab == "TRANSACTIONS" && activeTab == "HISTORY") ||
+                (targetTab == "PROFILE" && activeTab == "SETTINGS")
+            ))
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+                setTextColor(Color.parseColor(if (selected) p.onForest else p.textSecondary))
+                background = surfaceBg(
+                    if (selected) p.surfaceForest else p.surfaceAlt,
+                    99,
+                    if (selected) p.green else p.border,
+                    1
+                )
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(6) }
+                setOnClickListener {
+                    if (action != null) {
+                        action()
+                    } else if (targetTab != null && activeTab != targetTab) {
+                        activeTab = targetTab
+                        refreshUi()
+                    }
+                }
+            })
+        }
+        return HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+            addView(row)
         }
     }
 
@@ -3113,9 +3909,6 @@ class MainActivity : Activity() {
             }
         }
 
-        panel.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        })
         val actionLabel = when (tab) {
             "REWARDS" -> "VIEW DAILY CHECKPOINTS"
             "DEVICES" -> "SYNC DEVICES"
@@ -3130,7 +3923,12 @@ class MainActivity : Activity() {
                 }
             }
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(14)
+            }
         }
         panel.addView(action)
         return panel
@@ -3155,41 +3953,53 @@ class MainActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(0, dp(heightDp), widthFraction).apply {
             topMargin = dp(8); bottomMargin = dp(4)
         }
-        // shimmer alpha pulse
-        val shimmer = ObjectAnimator.ofFloat(this, "alpha", 0.3f, 0.8f).apply {
-            duration = 900L; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE
+        if (LivingEnvironmentAnimator.effectiveDuration(this@MainActivity, 900L) > 0L) {
+            val shimmer = ObjectAnimator.ofFloat(this, "alpha", 0.35f, 0.78f).apply {
+                duration = 900L; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE
+            }
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) { if (!shimmer.isStarted) shimmer.start() }
+                override fun onViewDetachedFromWindow(v: View) { shimmer.cancel() }
+            })
+        } else {
+            alpha = 0.55f
         }
-        shimmer.start()
     }
 
     // ════════════════════════════════════════════════════════
     // SECTION HEADING
     // ════════════════════════════════════════════════════════
 
-    private fun sectionHeading(title: String, actionLabel: String? = null, onAction: (() -> Unit)? = null): LinearLayout =
+    internal fun sectionHeading(title: String, actionLabel: String? = null, onAction: (() -> Unit)? = null): LinearLayout =
         LinearLayout(this).apply {
+            val p = EverydayTropicalTheme.palette(this@MainActivity)
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            val topM = dp(if (isWideLayout()) 14 else 9)
-            val botM = dp(if (isWideLayout()) 8 else 5)
+            val topM = dp(if (isWideLayout()) 14 else 10)
+            val botM = dp(if (isWideLayout()) 8 else 6)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = topM; bottomMargin = botM }
 
+            addView(View(this@MainActivity).apply {
+                background = surfaceBg(p.accentGold, 99)
+                layoutParams = LinearLayout.LayoutParams(dp(3), dp(14)).apply { rightMargin = dp(8) }
+            })
             addView(TextView(this@MainActivity).apply {
                 text = title
-                textSize = if (isWideLayout()) 13f else 11.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                letterSpacing = 0.08f
+                textSize = if (isWideLayout()) 14.5f else 13f
+                typeface = EverydayTropicalTheme.serifBold(this@MainActivity)
+                tag = "editorial_serif"
+                setTextColor(Color.parseColor(p.textPrimary))
+                letterSpacing = 0.03f
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
             if (actionLabel != null && onAction != null) {
                 addView(TextView(this@MainActivity).apply {
                     text = actionLabel
-                    textSize = if (isWideLayout()) 11f else 10f
+                    textSize = if (isWideLayout()) 11f else 10.5f
                     setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(Color.parseColor(CLR_CYAN))
+                    setTextColor(Color.parseColor(p.accentGold))
                     applySpringTouch { onAction() }
                 })
             }
@@ -3242,14 +4052,75 @@ class MainActivity : Activity() {
     // ════════════════════════════════════════════════════════
 
     
-    private fun buildStrictSessionLiveCard(): View? {
+    private fun buildStrictSessionLiveCard(): View {
         val isMonitoring = AndroidStrictMonitoringService.isServiceRunning
         val sessionId = AndroidStrictMonitoringService.currentSessionId
         val monitorState = AndroidStrictMonitoringService.currentMonitoringState
         val hasUsage = StrictSessionUsageMonitor.hasUsagePermission(this)
 
-        if (!isMonitoring && monitorState in setOf(AndroidStrictMonitoringService.STATE_ANDROID_NOT_JOINED, AndroidStrictMonitoringService.STATE_ANDROID_SESSION_COMPLETED, "○ IDLE", "")) {
-            return null
+        if (!isMonitoring && monitorState in setOf(AndroidStrictMonitoringService.STATE_ANDROID_NOT_JOINED, AndroidStrictMonitoringService.STATE_ANDROID_SESSION_COMPLETED, "○ IDLE", "", "OFF")) {
+            val card = designCard(paddingDp = 14, cornerDp = 18).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(12)
+                }
+                background = surfaceBg("#0B131E", 18, CLR_BORDER, 1)
+                applySpringTouch {
+                    val intent = Intent(this@MainActivity, StrictSessionActiveActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        putExtra("session_id", "")
+                    }
+                    startActivity(intent)
+                }
+            }
+
+            val headerRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) }
+            }
+            headerRow.addView(TextView(this).apply {
+                text = "🔒 STRICT SESSION: OFF"
+                textSize = 12f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            headerRow.addView(TextView(this).apply {
+                text = "○ DISCONNECTED"
+                textSize = 10f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor(CLR_TEXT_MUTED))
+            })
+            card.addView(headerRow)
+
+            card.addView(TextView(this).apply {
+                text = "No active Windows session is connected. Android monitors foreground app usage and screen lock events during active Strict Sessions."
+                textSize = 11f
+                setTextColor(Color.parseColor(CLR_TEXT_MUTED))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
+            })
+
+            val statusRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            statusRow.addView(TextView(this).apply {
+                text = if (hasUsage) "✓ Usage Access Granted" else "⚠️ Usage Access Required"
+                textSize = 10f
+                setTextColor(Color.parseColor(if (hasUsage) CLR_GREEN else CLR_AMBER))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            val tapHint = TextView(this).apply {
+                text = "VIEW STATUS →"
+                textSize = 10.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor(CLR_CYAN))
+            }
+            statusRow.addView(tapHint)
+            card.addView(statusRow)
+
+            return card
         }
 
         val card = designCard(paddingDp = 14, cornerDp = 18).apply {
@@ -3339,6 +4210,49 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
         })
 
+        // Real-time Phone Lifecycle & Activity Metrics
+        val phoneStatusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) }
+        }
+        val lockStatus = StrictSessionUsageMonitor.phoneLockStatus
+        phoneStatusRow.addView(TextView(this).apply {
+            text = "PHONE LOCK: $lockStatus"
+            textSize = 10.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(if (lockStatus == "LOCKED") CLR_CYAN else CLR_GREEN))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val lastAct = StrictSessionUsageMonitor.lastActivityLabel.ifBlank { StrictSessionUsageMonitor.lastActivityPackage.ifBlank { "None" } }
+        phoneStatusRow.addView(TextView(this).apply {
+            text = "LAST APP: $lastAct"
+            textSize = 10.5f
+            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
+        })
+        card.addView(phoneStatusRow)
+
+        val lastUnlock = StrictSessionUsageMonitor.lastUnlockTimeDisplay
+        if (lastUnlock.isNotBlank()) {
+            card.addView(TextView(this).apply {
+                text = "Last Unlocked: $lastUnlock"
+                textSize = 10f
+                setTextColor(Color.parseColor(CLR_TEXT_MUTED))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) }
+            })
+        }
+
+        val openDashboardBtn = makeSecondaryButton("📱 OPEN STRICT SESSION DASHBOARD", CLR_CYAN) {
+            val intent = Intent(this@MainActivity, StrictSessionActiveActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra("session_id", sessionId)
+            }
+            startActivity(intent)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
+        }
+        card.addView(openDashboardBtn)
+
         if (!hasUsage) {
             card.addView(TextView(this).apply {
                 text = "⚠️ PACKAGE_USAGE_STATS permission is required for Strict Session monitoring to function."
@@ -3360,15 +4274,116 @@ class MainActivity : Activity() {
         return card
     }
 
-private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
+    private fun renderHealthTab() {
+        val healthView = DietAndHealthUi.createView(this@MainActivity, db) { dishId, viewAngle ->
+            showDishPhotoCaptureDialog(dishId, viewAngle)
+        }
+        contentContainer.addView(healthView)
+    }
+
+    fun showDishPhotoCaptureDialog(dishId: String, viewAngle: String) {
+        val angleDesc = when (viewAngle) {
+            "TOP_VIEW" -> "Top View (~90° from above)"
+            "SIDE_VIEW" -> "Side View (~horizontal, 0°–15°)"
+            "TOP_SIDE_VIEW", "INTERMEDIATE_VIEW" -> "Top-Side View (~45° intermediate angle)"
+            else -> viewAngle
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Capture $angleDesc")
+            .setMessage("Attach an authentic photograph of the dish from this specific angle.\n\nGuidance: $angleDesc\nDuplicate photos are rejected.")
+            .setPositiveButton("📸 Camera") { _, _ ->
+                DisciplinePermissionManager.ensureCapability(
+                    this,
+                    PermissionCapability.CAMERA,
+                    "Food photograph for $angleDesc",
+                    onGranted = {
+                        pendingDishId = dishId
+                        pendingDishViewAngle = viewAngle
+                        pendingPhotoPurpose = "DISH_PHOTO"
+                        startActivityForResult(Intent(this, DietDishCameraActivity::class.java).apply {
+                            putExtra(DietDishCameraActivity.EXTRA_DISH_ID, dishId)
+                            putExtra(DietDishCameraActivity.EXTRA_VIEW_ANGLE, viewAngle)
+                        }, REQ_DISH_CAMERA)
+                    }
+                )
+            }
+            .setNegativeButton("🖼️ Gallery") { _, _ ->
+                try {
+                    pendingDishId = dishId
+                    pendingDishViewAngle = viewAngle
+                    pendingPhotoPurpose = "DISH_PHOTO"
+                    startActivityForResult(
+                        android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).apply {
+                            addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                            type = "image/*"
+                            putExtra(android.content.Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png", "image/webp"))
+                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        },
+                        REQ_DISH_GALLERY
+                    )
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Could not open image picker: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNeutralButton("Cancel", null)
+            .show()
+    }
+
+    private fun computeLiveStrictSessionTimerDisplay(): String {
+        val phaseExp = AndroidStrictMonitoringService.phaseExpiresAtMs
+        val nowWall = System.currentTimeMillis()
+        if (phaseExp > nowWall) {
+            val remSec = ((phaseExp - nowWall) / 1000L).coerceAtLeast(0L)
+            val hrs = remSec / 3600L
+            val mins = (remSec % 3600L) / 60L
+            val secs = remSec % 60L
+            return if (hrs > 0L) {
+                String.format(Locale.US, "%02d:%02d:%02d", hrs, mins, secs)
+            } else {
+                String.format(Locale.US, "%02d:%02d", mins, secs)
+            }
+        }
+        val activeId = AndroidStrictMonitoringService.currentSessionId.ifBlank { "active" }
+        if (observedStrictSessionId != activeId || observedStrictSessionStartElapsedMs == 0L) {
+            observedStrictSessionId = activeId
+            observedStrictSessionStartElapsedMs = SystemClock.elapsedRealtime()
+        }
+        val elapsedSec = ((SystemClock.elapsedRealtime() - observedStrictSessionStartElapsedMs) / 1000L).coerceAtLeast(0L)
+        val hrs = elapsedSec / 3600L
+        val mins = (elapsedSec % 3600L) / 60L
+        val secs = elapsedSec % 60L
+        return String.format(Locale.US, "%02d:%02d:%02d", hrs, mins, secs)
+    }
+
+    private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
+        // Clear stale view references from prior renders
+        telemetryTimeLabel = null
+        telemetry24hLabel = null
+        nextHourlyNowLabel = null
+        homeStrictSessionTimerTv = null
+        accInterruptionCountdownTv = null
+        accInterruptionSubtitleTv = null
+        accInterruptionTelemetryTv = null
+
+        val p = EverydayTropicalTheme.palette(this)
+        val todayDateStr = db.nowDate()
+        val isTablet = isWideLayout()
+
         val camOk   = st.optInt("wakeup_camera") == 1
         val btOk    = st.optInt("wakeup_bt") == 1
         val trkOk   = st.optInt("wakeup_track") == 1
         val bathOk  = st.optString("bath_status").startsWith("BATH COMPLETE")
         val gymOk   = st.optString("gym_status").startsWith("GYM COMPLETE")
         val hourlyN = st.optInt("hourly_completed", 0)
-        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone(db.scheduleTimezone())).apply { timeInMillis = db.authoritativeNowMs() }
+        val verifiedPts = st.optInt("verified_points", score)
+        val provisionalPts = st.optInt("provisional_points", 0)
+        val syncStatusStr = st.optString("sync_status", "PENDING SYNC")
+        val isSynced = syncStatusStr.contains("SYNCED", ignoreCase = true)
 
+        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone(db.scheduleTimezone())).apply {
+            timeInMillis = db.authoritativeNowMs()
+        }
         val greetHour = cal.get(Calendar.HOUR_OF_DAY)
         val greeting = when {
             greetHour < 12 -> "Good morning"
@@ -3376,246 +4391,213 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             greetHour < 21 -> "Good evening"
             else -> "Good night"
         }
-        val dateBadgeStr = android.text.format.DateFormat.format("EEE, MMM dd", cal).toString()
+        val dateDisplay = android.text.format.DateFormat.format("EEEE, MMM dd", cal).toString()
         val h12 = cal.get(Calendar.HOUR).let { if (it == 0) 12 else it }
         val m = cal.get(Calendar.MINUTE)
-        val s = cal.get(Calendar.SECOND)
         val amPm = if (cal.get(Calendar.AM_PM) == Calendar.AM) "AM" else "PM"
-        val compactUi = isCompactPhoneLayout()
-        val timeBadgeStr = if (compactUi) {
-            String.format(Locale.US, "%d:%02d %s", h12, m, amPm)
-        } else {
-            String.format(Locale.US, "%d:%02d:%02d %s", h12, m, s, amPm)
-        }
+        val timeDisplay12h = String.format(Locale.US, "%d:%02d %s", h12, m, amPm)
 
-        // Real application state (no hardcoded 14-day fallback)
-        val streakDays = st.optInt("streak_days", 0).coerceAtLeast(0)
-        val verifiedPts = st.optInt("verified_points", score)
-        val provisionalPts = st.optInt("provisional_points", 0)
-        val syncStatusStr = st.optString("sync_status", "PENDING SYNC")
-        val isOnlinePaired = db.getConfigValue("pairing_status", "OFFLINE") == "ONLINE"
-        val isSynced = syncStatusStr.contains("SYNCED")
-
-        val widthDp = currentWindowWidthDp()
-        val isTablet = isWideLayout()
-        val sectionGap = dp(if (isTablet) 12 else 8)
+        // Strict Session real controller state
+        val isMonitoring = AndroidStrictMonitoringService.isServiceRunning
+        val monitorState = AndroidStrictMonitoringService.currentMonitoringState
+        val isStrictSessionActive = isMonitoring || monitorState !in setOf(
+            AndroidStrictMonitoringService.STATE_ANDROID_NOT_JOINED,
+            AndroidStrictMonitoringService.STATE_ANDROID_SESSION_COMPLETED,
+            "○ IDLE", "", "OFF"
+        )
+        val sessionId = AndroidStrictMonitoringService.currentSessionId
+        val hasUsage = StrictSessionUsageMonitor.hasUsagePermission(this)
+        val reg = db.getDeviceRegistration()
+        val isRegistered = db.isDeviceRegistered()
+        val pairingStatus = db.getConfigValue("pairing_status", if (isRegistered) "REGISTERED" else "OFFLINE")
+        val isLanOn = HardwareDeviceVerifier.isNetworkOrWifiAvailable(this)
+        val windowsOnline = isRegistered && (pairingStatus.equals("ONLINE", ignoreCase = true) || isLanOn || isDevMode)
+        val windowsPcName = reg?.optString("paired_pc_name")?.takeIf { it.isNotBlank() } ?: "Windows PC"
+        val iosDeviceName = db.getConfigValue("ios_device_name", "").trim()
+        val iosStatus = db.getConfigValue("ios_media_status", "").trim()
+            .ifBlank { db.getConfigValue("ios_status", "").trim() }
 
         // ════════════════════════════════════════════════════════
-        // 1. GREETING & MASCOT HERO CARD (Reference Section B)
+        // 1. HERO SECTION — TROPICAL ENTRANCE
         // ════════════════════════════════════════════════════════
-        val mascotHeroCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val padH = dp(if (isTablet) 18 else 12)
-            val padV = dp(if (isTablet) 14 else 10)
-            setPadding(padH, padV, padH, dp(if (isTablet) 12 else 9))
-            background = surfaceBg(CLR_SURFACE, 18, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = sectionGap }
+        val (routineStatusLabel, routineStatusTone) = when {
+            isStrictSessionActive -> "Strict Active" to TropicalDesignComponents.BadgeTone.GOLD
+            FamilyModeManager.isFamilyModeActive(this) -> "Family Time" to TropicalDesignComponents.BadgeTone.SUCCESS
+            !camOk -> "Wake-Up Pending" to TropicalDesignComponents.BadgeTone.WARNING
+            verifiedPts >= 80 -> "Target Reached" to TropicalDesignComponents.BadgeTone.SUCCESS
+            else -> "Routine Active" to TropicalDesignComponents.BadgeTone.SUCCESS
         }
 
-        // Top Row: Info (Left) + Living Mascot Avatar with Radial Glow (Right)
-        val heroTopRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-
-        val mascotTextCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
-        }
-
-        // Badges: Date Pill & Digital Time Pill (with crisp vector icons)
-        val badgeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(if (isTablet) 8 else 5)
-            }
-        }
-
-        val datePillWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(7), dp(2.5f), dp(7), dp(2.5f))
-            background = surfaceBg("#101A26", 99, "#1E2F42", 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = dp(6)
-            }
-            applySpringTouch {
-                StrictCalendarUi.showCalendar(this@MainActivity, db)
-            }
-        }
-        datePillWrap.addView(VectorIconView(this, "CALENDAR", CLR_CYAN, 1.5f).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(if (isTablet) 12 else 10), dp(if (isTablet) 12 else 10)).apply { rightMargin = dp(4) }
-        })
-        datePillWrap.addView(TextView(this).apply {
-            text = dateBadgeStr
-            textSize = if (isTablet) 10.5f else 9.5f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            tag = "telemetry_type"
-            setTextColor(Color.parseColor("#CBD5E1"))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        })
-
-        val timePillWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(7), dp(2.5f), dp(7), dp(2.5f))
-            background = surfaceBg("#07221B", 99, CLR_GREEN, 1)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        timePillWrap.addView(VectorIconView(this, "CLOCK", CLR_GREEN, 1.5f).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(if (isTablet) 12 else 10), dp(if (isTablet) 12 else 10)).apply { rightMargin = dp(4) }
-        })
-        val timePillTv = TextView(this).apply {
-            text = timeBadgeStr
-            textSize = if (isTablet) 10.5f else 9.5f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            tag = "telemetry_type"
-            setTextColor(Color.parseColor(CLR_GREEN))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        heroTimePill = timePillTv
-        timePillWrap.addView(timePillTv)
-
-        badgeRow.addView(datePillWrap)
-        badgeRow.addView(timePillWrap)
-        mascotTextCol.addView(badgeRow)
-
-        // Dynamic Greeting
-        mascotTextCol.addView(TextView(this).apply {
-            text = greeting
-            textSize = if (isTablet) 24f else 18.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-            letterSpacing = -0.02f
-        })
-
-        // Subtitle
-        mascotTextCol.addView(TextView(this).apply {
-            text = "Let's stay disciplined today!"
-            textSize = if (isTablet) 12.5f else 11f
-            setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            setPadding(0, dp(1), 0, dp(if (isTablet) 8 else 4))
-        })
-
-        // AI Status row with neon green dot
-        val aiStatusRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        aiStatusRow.addView(View(this).apply {
-            background = surfaceBg(if (isSynced) CLR_GREEN else CLR_AMBER, 99)
-            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(6) }
-        })
-        val aiStatusTv = TextView(this).apply {
-            text = "StrictBot • $strictBotState • ${if (isSynced) "Synced" else "Local mode"}"
-            textSize = if (isTablet) 11.5f else 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-        }
-        currentBotStatusLabel = aiStatusTv
-        aiStatusRow.addView(aiStatusTv)
-        mascotTextCol.addView(aiStatusRow)
-        heroTopRow.addView(mascotTextCol)
-
-        // Right side: StrictBot Mascot with Radial Ambient & Thruster Glow
-        val mascotSizeDp = when {
-            isTablet -> 118
-            widthDp < 360f -> 72
-            else -> 82
-        }
-        val mascotImg = ImageView(this).apply {
-            setImageResource(R.drawable.strict_bot_mascot)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        }
-        currentMascotView = mascotImg
-        val mascotContainer = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(mascotSizeDp), dp(mascotSizeDp))
-            addView(MascotGlowView(this@MainActivity).apply {
-                layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            })
-            addView(mascotImg)
-            applySpringTouch {
+        val heroHandles = HomeDashboardUi.buildHeroSection(
+            context = this,
+            data = HomeDashboardUi.HeroData(
+                dateDisplay = dateDisplay,
+                timeDisplay = timeDisplay12h,
+                greeting = greeting,
+                motivationalLine = buildStrictBotContextLine(score, camOk, btOk, trkOk, bathOk, gymOk, hourlyN),
+                routineStatusLabel = routineStatusLabel,
+                routineStatusTone = routineStatusTone,
+                botStateText = "StrictBot · ${if (isSynced) "Synced" else "Local mode"}",
+                isSynced = isSynced
+            ),
+            isTablet = isTablet,
+            onOpenStrictBot = {
                 dispatchStrictBotEvent("STRICTBOT_ACTION")
                 showStrictBotPanel()
-            }
-        }
-        heroTopRow.addView(mascotContainer)
-        mascotHeroCard.addView(heroTopRow)
-        val assistantActions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
-        }
-        assistantActions.addView(makeSecondaryButton("Ask StrictBot", CLR_GREEN) { showStrictBotPanel() }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(5) }
-        })
-        assistantActions.addView(makeSecondaryButton("Summary", CLR_CYAN) { showTodaysSummaryDialog() }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        mascotHeroCard.addView(assistantActions)
-        contentContainer.addView(mascotHeroCard)
-        buildStrictSessionLiveCard()?.let { contentContainer.addView(it) }
+            },
+            onOpenSummary = { showTodaysSummaryDialog() }
+        )
+        heroTimePill = heroHandles.liveClockTv
+        currentBotStatusLabel = heroHandles.botStatusTv
+        currentMascotView = heroHandles.mascotView
+        contentContainer.addView(heroHandles.view)
 
         // ════════════════════════════════════════════════════════
-        // 1B. ACCESSIBILITY INTERRUPTION COUNTDOWN BANNER
+        // 2. STRICT SESSION STATUS — HIGH PRIORITY
         // ════════════════════════════════════════════════════════
+        val phase = AndroidStrictMonitoringService.currentSessionPhase
+        val phoneAllowed = AndroidStrictMonitoringService.isPhoneUsageAllowed
+        val phaseLabel = when (phase) {
+            "FOCUS_ACTIVE" -> "Focus Active"
+            "FOCUS_BUFFER" -> "Transition Buffer"
+            "PROOF_SUBMISSION_OPEN" -> "Proof Window"
+            "SESSION_PAUSED" -> "Paused"
+            "APPROVED_EXAM_PROTECTION" -> "Exam Protection"
+            "FAMILY_TIME" -> "Family Time"
+            else -> phase.replace("_", " ")
+        }
+        val phaseTone = when (phase) {
+            "FOCUS_ACTIVE" -> TropicalDesignComponents.BadgeTone.GOLD
+            "FOCUS_BUFFER", "SESSION_PAUSED" -> TropicalDesignComponents.BadgeTone.WARNING
+            "PROOF_SUBMISSION_OPEN", "FAMILY_TIME" -> TropicalDesignComponents.BadgeTone.SUCCESS
+            else -> TropicalDesignComponents.BadgeTone.NEUTRAL
+        }
+        val androidMonitorText = when {
+            !hasUsage -> "Permission Required"
+            isStrictSessionActive && monitorState == AndroidStrictMonitoringService.STATE_ANDROID_MONITORING_ACTIVE -> "Monitoring Active"
+            isStrictSessionActive && monitorState in setOf(
+                AndroidStrictMonitoringService.STATE_ANDROID_SCREEN_LOCKED,
+                AndroidStrictMonitoringService.STATE_ANDROID_LOCKED_SLEEPING
+            ) -> "Screen Locked"
+            isStrictSessionActive && monitorState == AndroidStrictMonitoringService.STATE_ANDROID_APP_USAGE_DETECTED -> "App Usage Detected"
+            isStrictSessionActive -> monitorState.replace("ANDROID_", "").replace("_", " ")
+            else -> "Ready"
+        }
+        val windowsLabel = when {
+            windowsOnline -> "Connected"
+            isRegistered -> "Offline"
+            else -> "Not Paired"
+        }
+        val latestVerificationLabel = run {
+            val lastSyncIso = StrictSessionUsageMonitor.lastSyncTimestampIso
+            val lockSt = StrictSessionUsageMonitor.phoneLockStatus.lowercase(Locale.US).replaceFirstChar { it.uppercase() }
+            if (lastSyncIso.isNotBlank()) {
+                val parsedTime = runCatching {
+                    SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).parse(lastSyncIso)
+                        ?.let { SimpleDateFormat("h:mm a", Locale.US).format(it) }
+                }.getOrNull() ?: lastSyncIso
+                "$lockSt · Synced $parsedTime"
+            } else {
+                "$lockSt · ${StrictSessionUsageMonitor.lastUnlockTimeDisplay.ifBlank { "No unlocks" }}"
+            }
+        }
+        val sessionTimerDisplay = if (isStrictSessionActive) computeLiveStrictSessionTimerDisplay() else "00:00:00"
+        val sessionTimerSubtitle = if (phoneAllowed) {
+            "Phone access currently allowed · Session ${sessionId.ifBlank { "Active" }}"
+        } else {
+            "Phone usage restricted during focus · Session ${sessionId.ifBlank { "Active" }}"
+        }
+
+        val strictHandles = HomeDashboardUi.buildStrictSessionPanel(
+            context = this,
+            data = HomeDashboardUi.StrictSessionData(
+                isActive = isStrictSessionActive,
+                sessionId = sessionId,
+                phaseLabel = phaseLabel,
+                phaseTone = phaseTone,
+                timerDisplay = sessionTimerDisplay,
+                timerSubtitle = sessionTimerSubtitle,
+                windowsLabel = windowsLabel,
+                windowsOnline = windowsOnline,
+                androidMonitoringLabel = androidMonitorText,
+                androidHealthy = hasUsage && monitorState != AndroidStrictMonitoringService.STATE_ANDROID_APP_USAGE_DETECTED,
+                iosLabel = if (iosDeviceName.isNotBlank() || iosStatus.isNotBlank()) {
+                    listOf(iosDeviceName, iosStatus).filter { it.isNotBlank() }.joinToString(" · ")
+                } else null,
+                latestVerificationLabel = latestVerificationLabel,
+                hasUsagePermission = hasUsage
+            ),
+            onViewStatus = {
+                val intent = Intent(this@MainActivity, StrictSessionActiveActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra("session_id", sessionId)
+                }
+                startActivity(intent)
+            },
+            onGrantUsage = { StrictSessionUsageMonitor.openUsageAccessSettings(this@MainActivity) }
+        )
+        homeStrictSessionTimerTv = strictHandles.timerTv
+        contentContainer.addView(strictHandles.view)
+
+        val accReminderDecision = AccessibilityPermissionReminderManager.getCurrentDecision(this)
+        contentContainer.addView(
+            AccessibilityPermissionFlashCardUi.buildDashboardStatusCard(
+                context = this,
+                decision = accReminderDecision,
+                onActionClicked = {
+                    AccessibilityPermissionReminderManager.onEnableAccessibilityClicked(this)
+                }
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+        )
+
+        if (!FirebaseAuthManager.isSignedIn(this)) {
+            contentContainer.addView(
+                FirebaseCloudSettingsUi.buildStatusSummaryCard(this) {
+                    liveSnapshotAt = 0L
+                    refreshUi()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(12) }
+                }
+            )
+        }
+
+        // Preserved Accessibility Interruption Countdown Banner (only when interrupted)
         val accStatus = AccessibilityGraceManager.getUiStatus(this)
         if (accStatus.isInterrupted) {
             val bannerCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                val padH = dp(if (isTablet) 18 else 14)
-                val padV = dp(if (isTablet) 14 else 12)
-                setPadding(padH, padV, padH, padV)
-                background = surfaceBg("#2A1212", 16, "#FF4444", 2)
+                setPadding(dp(15), dp(13), dp(15), dp(13))
+                background = surfaceBg(p.errorSoft, 18, p.error, 1)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = sectionGap }
+                ).apply { bottomMargin = dp(14) }
             }
-
             val bannerHeader = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
-
-            val warnIcon = TextView(this).apply {
-                text = "⚠️"
-                textSize = if (isTablet) 24f else 20f
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    rightMargin = dp(10)
-                }
-            }
-            bannerHeader.addView(warnIcon)
-
             val bannerTitleCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
             }
-
-            val bannerTitle = TextView(this).apply {
+            bannerTitleCol.addView(TextView(this).apply {
                 text = when (accStatus.missingAccessType) {
-                    AccessibilityGraceManager.MISSING_TYPE_USAGE_ACCESS -> "StrictRoutines Usage Access is OFF"
-                    AccessibilityGraceManager.MISSING_TYPE_BOTH -> "StrictRoutines Permissions Missing"
-                    else -> "StrictRoutines Accessibility is OFF"
+                    AccessibilityGraceManager.MISSING_TYPE_USAGE_ACCESS -> "Usage Access Interrupted"
+                    AccessibilityGraceManager.MISSING_TYPE_BOTH -> "Monitoring Permissions Missing"
+                    else -> "Accessibility Service Interrupted"
                 }
-                textSize = if (isTablet) 16f else 14.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor("#FF5555"))
-            }
-            bannerTitleCol.addView(bannerTitle)
-
+                textSize = 14.5f
+                typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+                setTextColor(Color.parseColor(p.error))
+            })
             val bannerSubtitle = TextView(this).apply {
                 tag = "acc_interruption_subtitle"
                 val remSec = (accStatus.remainingGraceMs / 1000).coerceAtLeast(0)
@@ -3625,13 +4607,11 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     "Grace period active — deadline: $deadlineStr"
                 } else {
                     val overdueSec = accStatus.overdueSeconds
-                    val overdueMm = overdueSec / 60
-                    val overdueSs = overdueSec % 60
-                    val overdueFmt = String.format(Locale.US, "-%02d:%02d", overdueMm, overdueSs)
-                    "Grace expired — $overdueFmt overdue • Penalty: ${accStatus.recordedPenaltyPoints} pt(s)"
+                    val overdueFmt = String.format(Locale.US, "-%02d:%02d", overdueSec / 60, overdueSec % 60)
+                    "Grace expired — $overdueFmt overdue · Penalty: ${accStatus.recordedPenaltyPoints} pt(s)"
                 }
-                textSize = if (isTablet) 12f else 11f
-                setTextColor(Color.parseColor("#CCCCCC"))
+                textSize = 12f
+                setTextColor(Color.parseColor(p.textPrimary))
             }
             bannerTitleCol.addView(bannerSubtitle)
             bannerHeader.addView(bannerTitleCol)
@@ -3639,22 +4619,17 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             val countdownBadge = TextView(this).apply {
                 tag = "acc_interruption_countdown"
                 val remSec = (accStatus.remainingGraceMs / 1000).coerceAtLeast(0)
-                if (remSec > 0) {
-                    val mm = remSec / 60
-                    val ss = remSec % 60
-                    text = String.format(Locale.US, "%02d:%02d", mm, ss)
-                    setTextColor(Color.parseColor("#FFAA00"))
+                text = if (remSec > 0) {
+                    String.format(Locale.US, "%02d:%02d", remSec / 60, remSec % 60)
                 } else {
                     val overdueSec = accStatus.overdueSeconds
-                    val mm = overdueSec / 60
-                    val ss = overdueSec % 60
-                    text = String.format(Locale.US, "-%02d:%02d", mm, ss)
-                    setTextColor(Color.parseColor("#FF4444"))
+                    String.format(Locale.US, "-%02d:%02d", overdueSec / 60, overdueSec % 60)
                 }
-                textSize = if (isTablet) 20f else 17f
-                setTypeface(typeface, Typeface.BOLD)
-                setPadding(dp(8), dp(4), dp(8), dp(4))
-                background = surfaceBg("#3D1B1B", 8, "#FF5555", 1)
+                textSize = 16f
+                typeface = EverydayTropicalTheme.monoBold(this@MainActivity)
+                setTextColor(Color.parseColor(if (remSec > 0) p.amber else p.error))
+                setPadding(dp(9), dp(4), dp(9), dp(4))
+                background = surfaceBg(p.surfaceSolid, 10, p.error, 1)
             }
             bannerHeader.addView(countdownBadge)
             bannerCard.addView(bannerHeader)
@@ -3663,419 +4638,482 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             val usageSecs = ((accStatus.confirmedUsageDurationMs % 60000) / 1000).toInt()
             val telemetryLine = TextView(this).apply {
                 tag = "acc_interruption_telemetry"
-                text = "State: ${accStatus.accessState.name} • Confirmed restricted usage: ${usageMinutes}m ${usageSecs}s • Penalty: ${accStatus.recordedPenaltyPoints} pts"
-                textSize = if (isTablet) 11.5f else 10.5f
-                setTextColor(Color.parseColor("#AAAAAA"))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(8)
-                    bottomMargin = dp(10)
-                }
+                text = "State: ${accStatus.accessState.name} · Restricted usage: ${usageMinutes}m ${usageSecs}s · Penalty: ${accStatus.recordedPenaltyPoints} pts"
+                textSize = 11.5f
+                setTextColor(Color.parseColor(p.textSecondary))
+                setPadding(0, dp(6), 0, dp(10))
             }
             bannerCard.addView(telemetryLine)
 
-            if (accStatus.canOpenAccessibilitySettings && accStatus.canOpenUsageAccessSettings) {
-                val btnRow = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                }
-                val accBtn = makePrimaryButton("ACCESSIBILITY", "#FF4444", true) {
-                    try {
-                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
-                    } catch (e: Exception) {
-                        Toast.makeText(this, "Could not open settings: ${e.message}", Toast.LENGTH_SHORT).show()
+            val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            if (accStatus.canOpenAccessibilitySettings) {
+                btnRow.addView(
+                    TropicalDesignComponents.primaryButton(this, "Open Accessibility", useGold = false) {
+                        runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }) }
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (accStatus.canOpenUsageAccessSettings) rightMargin = dp(6)
+                        }
                     }
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) }
-                }
-                val usageBtn = makePrimaryButton("USAGE ACCESS", "#FF4444", true) {
-                    try {
-                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
-                    } catch (e: Exception) {
-                        Toast.makeText(this, "Could not open settings: ${e.message}", Toast.LENGTH_SHORT).show()
-                    }
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(4) }
-                }
-                btnRow.addView(accBtn)
-                btnRow.addView(usageBtn)
-                bannerCard.addView(btnRow)
-            } else if (accStatus.canOpenUsageAccessSettings) {
-                val usageBtn = makePrimaryButton("OPEN USAGE ACCESS SETTINGS", "#FF4444", true) {
-                    try {
-                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
-                    } catch (e: Exception) {
-                        Toast.makeText(this, "Could not open settings: ${e.message}", Toast.LENGTH_SHORT).show()
-                    }
-                }
-                bannerCard.addView(usageBtn)
-            } else {
-                val settingsBtn = makePrimaryButton("OPEN ACCESSIBILITY SETTINGS", "#FF4444", true) {
-                    try {
-                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
-                    } catch (e: Exception) {
-                        Toast.makeText(this, "Could not open settings: ${e.message}", Toast.LENGTH_SHORT).show()
-                    }
-                }
-                bannerCard.addView(settingsBtn)
+                )
             }
-
+            if (accStatus.canOpenUsageAccessSettings) {
+                btnRow.addView(
+                    TropicalDesignComponents.primaryButton(this, "Usage Access", useGold = true) {
+                        runCatching { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }) }
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                )
+            }
+            bannerCard.addView(btnRow)
             accInterruptionCountdownTv = countdownBadge
             accInterruptionSubtitleTv = bannerSubtitle
             accInterruptionTelemetryTv = telemetryLine
-
             contentContainer.addView(bannerCard)
         }
 
         // ════════════════════════════════════════════════════════
-        // 2. DIGITAL CLOCK TELEMETRY CARD (Reference Section C)
+        // 3. DAILY PROGRESS OVERVIEW — POINTS TODAY & AVAILABLE COINS
         // ════════════════════════════════════════════════════════
-        val digitalClockCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            val padH = dp(if (isTablet) 16 else 12)
-            val padV = dp(if (isTablet) 11 else 8)
-            setPadding(padH, padV, padH, padV)
-            background = surfaceBg(CLR_SURFACE, 16, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = sectionGap }
-            applySpringTouch { showDeviceCenterDialog() }
-        }
-
-        // Left squircle badge with neon mint clock vector icon
-        val clockBadgeSz = if (isTablet) 42 else 34
-        val clockIconBadge = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(clockBadgeSz), dp(clockBadgeSz)).apply { rightMargin = dp(10) }
-            background = surfaceBg(CLR_ELEVATED, 10, "#1A2B3C", 1)
-        }
-        clockIconBadge.addView(VectorIconView(this, "CLOCK", CLR_GREEN, 1.8f).apply {
-            val isz = if (isTablet) 20 else 17
-            layoutParams = FrameLayout.LayoutParams(dp(isz), dp(isz), Gravity.CENTER)
-        })
-        digitalClockCard.addView(clockIconBadge)
-
-        // Center column: title + 12h time
-        val clockTextCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        clockTextCol.addView(TextView(this).apply {
-            text = if (isTablet) "SYSTEM CLOCK (DIGITAL)" else "SYSTEM CLOCK"
-            textSize = if (isTablet) 10.5f else 9.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            letterSpacing = 0.06f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        })
-        val clockTimeTv = TextView(this).apply {
-            text = timeBadgeStr
-            textSize = if (isTablet) 19f else 16f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            tag = "telemetry_type"
-            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-            setPadding(0, dp(1), 0, 0)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        telemetryTimeLabel = clockTimeTv
-        clockTextCol.addView(clockTimeTv)
-        digitalClockCard.addView(clockTextCol)
-
-        // Right column: 12-hour time pill & status
-        val clockRightCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = dp(8)
+        val cachedOverview = CoinsMarketplaceManager.getCachedOverview(this)
+        val hasCachedWallet = cachedOverview.optJSONObject("wallet") != null
+        val cachedWallet = CoinsMarketplaceManager.CoinWallet.fromJson(cachedOverview.optJSONObject("wallet"))
+        // Quiet non-blocking marketplace wallet refresh at most once per 60 seconds
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (nowElapsed - lastHomeWalletRefreshMs > 60_000L) {
+            lastHomeWalletRefreshMs = nowElapsed
+            CoinsMarketplaceManager.fetchOverviewAsync(this) { fresh ->
+                val freshWallet = CoinsMarketplaceManager.CoinWallet.fromJson(fresh.optJSONObject("wallet"))
+                if (freshWallet.availableCoins != cachedWallet.availableCoins || !hasCachedWallet) {
+                    uiHandler.post {
+                        if (!isFinishing && !isDestroyed && activeTab == "HOME") {
+                            renderCurrentUi()
+                        }
+                    }
+                }
             }
         }
-        val pill24h = TextView(this).apply {
-            text = timeBadgeStr
-            textSize = if (isTablet) 11f else 9.5f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            tag = "telemetry_type"
-            setTextColor(Color.parseColor(CLR_CYAN))
-            setPadding(dp(7), dp(2.5f), dp(7), dp(2.5f))
-            background = surfaceBg("#0A1E2B", 99, "#143448", 1)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+
+        val displayScore = PositivePointsLedgerPolicy.enforceNonNegativeDelta(score)
+        val displayVerifiedPts = PositivePointsLedgerPolicy.enforceNonNegativeDelta(verifiedPts)
+        val pointsSubtitle = buildString {
+            if (provisionalPts > 0) append("+$provisionalPts pending review")
+            else if (displayVerifiedPts < 60) append("Audio unlock (60 pts): ${60 - displayVerifiedPts} remaining")
+            else if (displayVerifiedPts < 80) append("YouTube unlock (80 pts): ${80 - displayVerifiedPts} remaining")
+            else append("Daily reward thresholds met")
         }
-        telemetry24hLabel = pill24h
-        clockRightCol.addView(pill24h)
-        clockRightCol.addView(TextView(this).apply {
-            text = if (isSynced) "● Strict sync" else "● Local clock"
-            textSize = if (isTablet) 10f else 8.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(if (isSynced) CLR_GREEN else CLR_AMBER))
-            setPadding(0, dp(2), 0, 0)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        })
-        digitalClockCard.addView(clockRightCol)
 
-        // Sliders/tune vector icon button
-        val tuneSz = if (isTablet) 38 else 32
-        val tuneBtn = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(tuneSz), dp(tuneSz))
-            background = surfaceBg(CLR_ELEVATED, 99, "#1A2B3C", 1)
-            applySpringTouch { showDeviceCenterDialog() }
+        val effectivePointsToNextCoin = if (cachedWallet.pointsToNextCoin == 150 && displayVerifiedPts > 0) {
+            (150 - (displayVerifiedPts % 150)).let { if (it == 0) 150 else it }
+        } else {
+            cachedWallet.pointsToNextCoin
         }
-        tuneBtn.addView(VectorIconView(this, "SLIDERS", CLR_GREEN, 1.7f).apply {
-            val isz = if (isTablet) 17 else 14
-            layoutParams = FrameLayout.LayoutParams(dp(isz), dp(isz), Gravity.CENTER)
-        })
-        digitalClockCard.addView(tuneBtn)
-        contentContainer.addView(digitalClockCard)
 
-
+        contentContainer.addView(
+            HomeDashboardUi.buildDailyProgressOverview(
+                context = this,
+                data = HomeDashboardUi.DailyProgressData(
+                    pointsToday = displayScore,
+                    dailyTarget = 100,
+                    verifiedPoints = displayVerifiedPts,
+                    provisionalPoints = provisionalPts,
+                    progressAccentHex = scoreColor(displayScore),
+                    pointsSubtitle = pointsSubtitle,
+                    availableCoins = cachedWallet.availableCoins,
+                    coinDebt = cachedWallet.coinDebt,
+                    pointsToNextCoin = effectivePointsToNextCoin,
+                    coinsLoaded = hasCachedWallet
+                ),
+                onOpenPointsLedger = {
+                    activeTab = "TRANSACTIONS"
+                    refreshUi()
+                },
+                onOpenMarketplace = {
+                    activeTab = "REWARDS"
+                    refreshUi()
+                }
+            )
+        )
 
         // ════════════════════════════════════════════════════════
-        // 3. TODAY'S SCORE — one full-width card
+        // 3A. COLLEGE ATTENDANCE & MUSIC PASS QUICK VERIFICATION
         // ════════════════════════════════════════════════════════
-        val badgeBoxSz = if (isTablet) 28 else 24
-        val scoreCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = dp(if (isTablet) 15 else 10)
-            setPadding(pad, pad, pad, pad)
-            background = surfaceBg(CLR_SURFACE, 16, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = sectionGap
+        val savedPlaces = VerifiedPlacesManager.getSavedPlaces(this)
+        val hasLocPerm = VerifiedPlacesManager.hasLocationPermission(this)
+        val pendingPlacesSync = VerifiedPlacesManager.pendingSyncCount(this)
+        val lastVerObj = VerifiedPlacesManager.getLastVerificationSummary(this)
+        val curFix = homeLastLocationFix
+        val registeredCollege = savedPlaces.firstOrNull {
+            it.category == VerifiedPlacesManager.PlaceCategory.COLLEGE
+        }
+        val nowElapsedForPass = android.os.SystemClock.elapsedRealtime()
+        val collegePass = CollegeMusicPassManager.getOrRolloverTodayPass(
+            context = this,
+            nowWallMs = System.currentTimeMillis(),
+            nowElapsedMs = nowElapsedForPass
+        )
+
+        contentContainer.addView(
+            HomeDashboardUi.buildCollegeAttendanceQuickCard(
+                context = this,
+                data = HomeDashboardUi.CollegeQuickVerifyData(
+                    collegePlace = registeredCollege,
+                    hasLocationPermission = hasLocPerm,
+                    isChecking = homeLocationChecking,
+                    lastFix = curFix,
+                    musicPass = collegePass,
+                    remainingSeconds = collegePass.remainingSeconds(nowElapsedForPass),
+                    pendingSyncCount = pendingPlacesSync
+                ),
+                onVerifyCollegeLocation = {
+                    val targetCollege = registeredCollege ?: return@buildCollegeAttendanceQuickCard
+                    if (!VerifiedPlacesManager.hasLocationPermission(this)) {
+                        requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION), 9102)
+                        return@buildCollegeAttendanceQuickCard
+                    }
+                    homeLocationChecking = true
+                    homeLastGpsCheckMs = System.currentTimeMillis()
+                    refreshUi()
+                    VerifiedPlacesManager.captureActivityLocationFix(
+                        context = this,
+                        selectedPlace = targetCollege,
+                        requirePlaceConfirmed = true
+                    ) { fix ->
+                        runOnUiThread {
+                            homeLocationChecking = false
+                            homeLastLocationFix = fix
+                            if (fix.status == VerifiedPlacesManager.GlobalLocationStatus.VERIFIED) {
+                                CollegeMusicPassManager.onCollegeLocationVerified(
+                                    context = this,
+                                    collegePlaceId = targetCollege.placeId,
+                                    childUid = FirebaseAuthManager.currentUserId(this),
+                                    higherPriorityRestrictionActive = false
+                                )
+                                Toast.makeText(
+                                    this,
+                                    "College location verified! 120-min Music Pass active.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    this,
+                                    fix.explanation.ifBlank { "College location could not be verified." },
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            if (activeTab == "HOME" && !isFinishing && !isDestroyed) {
+                                refreshUi()
+                            }
+                        }
+                    }
+                },
+                onRegisterCollege = {
+                    startActivity(Intent(this, VerifiedPlacesActivity::class.java))
+                },
+                onGrantPermission = {
+                    requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION), 9102)
+                },
+                onManagePlaces = {
+                    startActivity(Intent(this, VerifiedPlacesActivity::class.java))
+                }
+            )
+        )
+
+        // ════════════════════════════════════════════════════════
+        // 3B. GLOBAL LOCATION & VERIFIED PLACES (CENTRAL REGISTRY)
+        // ════════════════════════════════════════════════════════
+
+        if (hasLocPerm && !homeLocationChecking && System.currentTimeMillis() - homeLastGpsCheckMs > 45_000L) {
+            homeLocationChecking = true
+            homeLastGpsCheckMs = System.currentTimeMillis()
+            VerifiedPlacesManager.captureActivityLocationFix(
+                context = this,
+                selectedPlace = null,
+                requirePlaceConfirmed = false
+            ) { fix ->
+                runOnUiThread {
+                    homeLocationChecking = false
+                    homeLastLocationFix = fix
+                    if (activeTab == "HOME" && !isFinishing && !isDestroyed) {
+                        refreshUi()
+                    }
+                }
             }
-            applySpringTouch {
-                activeTab = "TRANSACTIONS"
-                refreshUi()
-            }
         }
-        val scoreTopRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        scoreTopRow.addView(TextView(this).apply {
-            text = "TODAY'S SCORE"
-            textSize = if (isTablet) 10.5f else 9.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            letterSpacing = 0.05f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        val starBadge = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(badgeBoxSz), dp(badgeBoxSz))
-            background = surfaceBg("#0E1D2C", 8, "#18334A", 1)
-        }
-        starBadge.addView(VectorIconView(this, "STAR", CLR_CYAN, 1.6f).apply {
-            val isz = if (isTablet) 15 else 13
-            layoutParams = FrameLayout.LayoutParams(dp(isz), dp(isz), Gravity.CENTER)
-        })
-        scoreTopRow.addView(starBadge)
-        scoreCard.addView(scoreTopRow)
 
-        val scoreNumRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM
-            setPadding(0, dp(if (isTablet) 6 else 2), 0, dp(if (isTablet) 8 else 4))
+        val gpsStatusLabel = when {
+            !hasLocPerm -> VerifiedPlacesManager.GlobalLocationStatus.LOCATION_REQUIRED.badgeText
+            homeLocationChecking && curFix == null -> "CHECKING GPS"
+            curFix != null -> curFix.status.badgeText
+            savedPlaces.isEmpty() -> VerifiedPlacesManager.GlobalLocationStatus.LOCATION_REQUIRED.badgeText
+            else -> VerifiedPlacesManager.GlobalLocationStatus.GPS_UNAVAILABLE.badgeText
         }
-        scoreNumRow.addView(TextView(this).apply {
-            text = "$verifiedPts"
-            textSize = if (isTablet) 32f else 28f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-        })
-        scoreNumRow.addView(TextView(this).apply {
-            text = if (provisionalPts > 0) " / 100 (+$provisionalPts)" else " / 100"
-            textSize = if (isTablet) 12.5f else 11f
-            setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            setPadding(dp(3), 0, 0, dp(3))
-        })
-        scoreNumRow.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        })
-        scoreNumRow.addView(TextView(this).apply {
-            text = when {
-                verifiedPts < 60 -> "${60 - verifiedPts} points to music"
-                verifiedPts < 80 -> "${80 - verifiedPts} points to video & social"
-                else -> "All four apps unlocked"
-            }
-            textSize = if (isTablet) 12f else 10.5f
-            setTextColor(Color.parseColor(if (verifiedPts >= 80) CLR_GREEN else CLR_CYAN))
-            gravity = Gravity.END
-            maxLines = 2
-            maxWidth = dp(if (isTablet) 220 else 145)
-            setPadding(dp(10), 0, 0, dp(3))
-        })
-        scoreCard.addView(scoreNumRow)
+        val gpsTone = when {
+            curFix?.status == VerifiedPlacesManager.GlobalLocationStatus.VERIFIED -> TropicalDesignComponents.BadgeTone.SUCCESS
+            curFix?.status == VerifiedPlacesManager.GlobalLocationStatus.OUTSIDE_REGISTERED_GEOFENCE ||
+                curFix?.status == VerifiedPlacesManager.GlobalLocationStatus.NEEDS_REVIEW -> TropicalDesignComponents.BadgeTone.WARNING
+            !hasLocPerm || savedPlaces.isEmpty() -> TropicalDesignComponents.BadgeTone.GOLD
+            else -> TropicalDesignComponents.BadgeTone.NEUTRAL
+        }
+        val syncStatusLabel = if (pendingPlacesSync > 0) {
+            "${VerifiedPlacesManager.GlobalLocationStatus.SAVED_OFFLINE.badgeText} · ${VerifiedPlacesManager.GlobalLocationStatus.AWAITING_SYNC.badgeText}"
+        } else {
+            "SYNCED"
+        }
+        val syncTone = if (pendingPlacesSync > 0) {
+            TropicalDesignComponents.BadgeTone.WARNING
+        } else {
+            TropicalDesignComponents.BadgeTone.SUCCESS
+        }
+        val accuracyLabel = when {
+            !hasLocPerm -> "Permission Required"
+            curFix?.accuracyMeters != null -> String.format(Locale.US, "Available (±%.0fm)", curFix.accuracyMeters)
+            homeLocationChecking -> "Acquiring fix…"
+            else -> "GPS Unavailable"
+        }
+        val currentLocSummary = when {
+            !hasLocPerm -> "Grant foreground Location permission to verify places"
+            curFix != null -> curFix.explanation
+            savedPlaces.isEmpty() -> "No place registered yet"
+            else -> "${savedPlaces.size} place(s) registered · Current GPS has not been verified yet; tap to check"
+        }
+        val lastVerLabel = if (lastVerObj != null) {
+            val pn = lastVerObj.optString("place_name").ifBlank { "Location" }
+            val ts = lastVerObj.optString("verified_at_ist").ifBlank { lastVerObj.optString("verified_at_utc") }
+            val accVal = if (lastVerObj.has("accuracy_meters")) String.format(Locale.US, " (±%.0fm)", lastVerObj.optDouble("accuracy_meters")) else ""
+            "Live GPS matched $pn · $ts$accVal"
+        } else {
+            "No successful live GPS check recorded yet"
+        }
 
-        // Full-width weight-based mint green progress bar
-        val scoreBarWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = surfaceBg(CLR_FLOATING, 99)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(if (isTablet) 6 else 4))
-        }
-        val scoreFrac = (verifiedPts / 100f).coerceIn(0f, 1f)
-        scoreBarWrap.addView(View(this).apply {
-            background = surfaceBg(CLR_GREEN, 99)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, scoreFrac)
-        })
-        scoreBarWrap.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, (1f - scoreFrac).coerceAtLeast(0f))
-        })
-        scoreCard.addView(scoreBarWrap)
-        addScoreDeductionSummary(scoreCard, st)
-        contentContainer.addView(scoreCard)
+        contentContainer.addView(
+            HomeDashboardUi.buildLocationVerifiedPlacesCard(
+                context = this,
+                data = HomeDashboardUi.LocationVerifiedPlacesData(
+                    places = savedPlaces,
+                    hasPermission = hasLocPerm,
+                    gpsStatusLabel = gpsStatusLabel,
+                    gpsTone = gpsTone,
+                    currentLocationSummary = currentLocSummary,
+                    gpsAccuracyLabel = accuracyLabel,
+                    syncStatusLabel = syncStatusLabel,
+                    syncTone = syncTone,
+                    lastVerificationLabel = lastVerLabel,
+                    pendingSyncCount = pendingPlacesSync
+                ),
+                onManagePlaces = {
+                    val intent = Intent(this@MainActivity, VerifiedPlacesActivity::class.java).apply {
+                        putExtra(VerifiedPlacesActivity.EXTRA_SUGGEST_COLLEGE, !VerifiedPlacesManager.hasConfirmedCollege(this@MainActivity))
+                    }
+                    NavigationTransitions.startActivityWithTransition(this@MainActivity, intent, VerifiedPlacesActivity.REQUEST_CODE)
+                },
+                onRegisterCurrentLocation = {
+                    val intent = Intent(this@MainActivity, VerifiedPlacesActivity::class.java).apply {
+                        putExtra(VerifiedPlacesActivity.EXTRA_SUGGEST_COLLEGE, !VerifiedPlacesManager.hasConfirmedCollege(this@MainActivity))
+                        putExtra(VerifiedPlacesActivity.EXTRA_AUTO_FETCH_GPS, true)
+                    }
+                    NavigationTransitions.startActivityWithTransition(this@MainActivity, intent, VerifiedPlacesActivity.REQUEST_CODE)
+                },
+                onRefreshGps = {
+                    if (!VerifiedPlacesManager.hasLocationPermission(this@MainActivity)) {
+                        requestPermissions(
+                            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                            721
+                        )
+                    } else {
+                        homeLastGpsCheckMs = 0L
+                        refreshUi()
+                    }
+                }
+            )
+        )
 
         // ════════════════════════════════════════════════════════
-        // 4. NEXT HOURLY CHECK CARD (Reference Section E)
+        // 4. TODAY'S SCHEDULE (FILTERED TO NON-COMPLETED UPCOMING TASKS)
         // ════════════════════════════════════════════════════════
-        val countdown = db.getCurrentCountdownState(db.nowDate(), setOf("HOURLY"))
+        val allActivities = db.getDailyActivities(todayDateStr)
+        cachedHomeActivities = allActivities
+        val completedStatuses = setOf("VERIFIED", "APPROVED", "COMPLETED", "SKIPPED")
+        val nowMs = db.authoritativeNowMs()
+
+        val countdown = db.getCurrentCountdownState(todayDateStr, setOf("HOURLY"))
         val isWakeUpCountdown = countdown.type.equals("WAKE_UP", ignoreCase = true) ||
             countdown.activityId?.contains("WAKEUP", ignoreCase = true) == true
-        val hourSlotDefault = String.format(Locale.US, "%02d:00 - %02d:00", greetHour, (greetHour + 1) % 24)
-        val slotRegex = Regex("\\b\\d{2}:\\d{2}\\s*-\\s*\\d{2}:\\d{2}\\b")
-        val fallbackSlotDisplay = (slotRegex.find(countdown.title ?: "")?.value ?: hourSlotDefault)
-            .split("-").joinToString(" – ") { DisciplineScoringRules.formatTime12h(it.trim()).trimStart('0') }
         val windowStartLabel = countdown.windowStart?.let { windowClock12h(it) }
         val windowEndLabel = countdown.windowEnd?.let { windowClock12h(it) }
         val activeSlotDisplay = if (!windowStartLabel.isNullOrBlank() && !windowEndLabel.isNullOrBlank()) {
             "$windowStartLabel – $windowEndLabel"
         } else {
-            fallbackSlotDisplay
-        }
-
-        val hourlyCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            val padH = dp(if (isTablet) 16 else 12)
-            val padV = dp(if (isTablet) 13 else 9)
-            setPadding(padH, padV, padH, padV)
-            background = surfaceBg(CLR_SURFACE, 16, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = sectionGap }
-            applySpringTouch {
-                if (isWakeUpCountdown) showWakeUpVerificationDialog() else showHourlySubmissionDialog()
+            val hourSlotDefault = String.format(Locale.US, "%02d:00 - %02d:00", greetHour, (greetHour + 1) % 24)
+            hourSlotDefault.split("-").joinToString(" – ") {
+                DisciplineScoringRules.formatTime12h(it.trim()).trimStart('0')
             }
         }
 
-        // Left alarm vector icon badge with amber notification dot
-        val alarmBoxSz = if (isTablet) 44 else 36
-        val alarmBadge = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(alarmBoxSz), dp(alarmBoxSz)).apply { rightMargin = dp(10) }
-            background = surfaceBg(CLR_ELEVATED, 10, "#1A2B3C", 1)
+        val pendingActivities = allActivities.filter { act ->
+            act.status.uppercase(Locale.US) !in completedStatuses &&
+                !act.status.equals("MISSED", ignoreCase = true)
+        }.sortedBy { act ->
+            val startMs = runCatching { db.parseIsoToMs(act.windowStart) }.getOrDefault(Long.MAX_VALUE)
+            if (startMs > 0L) startMs else Long.MAX_VALUE
         }
-        alarmBadge.addView(VectorIconView(this, "ALARM", CLR_AMBER, 1.8f).apply {
-            val isz = if (isTablet) 21 else 17
-            layoutParams = FrameLayout.LayoutParams(dp(isz), dp(isz), Gravity.CENTER)
-        })
-        alarmBadge.addView(View(this).apply {
-            background = surfaceBg(CLR_AMBER, 99)
-            layoutParams = FrameLayout.LayoutParams(dp(7), dp(7), Gravity.TOP or Gravity.END).apply {
-                topMargin = dp(2.5f); rightMargin = dp(2.5f)
-            }
-        })
-        hourlyCard.addView(alarmBadge)
 
-        // Center: labels + slot + NOW
-        val hourlyCenterCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        hourlyCenterCol.addView(TextView(this).apply {
-            text = if (isWakeUpCountdown) "MORNING WAKE-UP CHECK" else "HOURLY ATTENDANCE"
-            textSize = if (isTablet) 11f else 9.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            letterSpacing = 0.05f
-        })
-        val windowRange = TextView(this).apply {
-            text = activeSlotDisplay
-            textSize = if (isTablet) 18f else 15f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            tag = "telemetry_type"
-            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-            setPadding(0, dp(1), 0, dp(1))
-            maxLines = 1
-            if (Build.VERSION.SDK_INT >= 26) setAutoSizeTextTypeUniformWithConfiguration(11, if (isTablet) 18 else 15, 1, TypedValue.COMPLEX_UNIT_SP)
-        }
-        homeWindowRangeLabel = windowRange
-        hourlyCenterCol.addView(windowRange)
-        val nowTv = TextView(this).apply {
-            text = "NOW: $timeBadgeStr"
-            textSize = if (isTablet) 10.5f else 9.5f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            tag = "telemetry_type"
-            setTextColor(Color.parseColor(CLR_CYAN))
-        }
-        nextHourlyNowLabel = nowTv
-        hourlyCenterCol.addView(nowTv)
-        hourlyCard.addView(hourlyCenterCol)
-
-        // Right: OPENS IN + Countdown pill
-        val hourlyRightCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-        }
-        val opensInTv = TextView(this).apply {
-            text = if (countdown.hasActiveWindow) "WINDOW OPEN" else "OPENS IN"
-            textSize = if (isTablet) 10.5f else 9.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_DIM))
-        }
-        homeWindowOpensInLabel = opensInTv
-        hourlyRightCol.addView(opensInTv)
-
-        val countdownPillWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(3.5f), dp(8), dp(3.5f))
-            background = surfaceBg("#092022", 99, "#143836", 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) }
-        }
-        countdownPillWrap.addView(View(this).apply {
-            background = surfaceBg(CLR_GREEN, 99)
-            layoutParams = LinearLayout.LayoutParams(dp(5), dp(5)).apply { rightMargin = dp(5) }
-        })
-        val cdTv = TextView(this).apply {
-            text = if (countdown.hasActiveWindow) "OPEN" else "--:--"
-            textSize = if (isTablet) 12.5f else 11f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            tag = "telemetry_type"
-            setTextColor(Color.parseColor(CLR_GREEN))
-        }
-        homeWindowCountdownLabel = cdTv
-        countdownPillWrap.addView(cdTv)
-        hourlyRightCol.addView(countdownPillWrap)
-
-        // Action button when window is active
-        val actionBtn = TextView(this).apply {
-            text = if (isWakeUpCountdown) "☀️ Verify Wake-Up" else "⚡ Submit Proof"
-            textSize = if (isTablet) 11.5f else 10.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#070A0C"))
-            background = surfaceBg(CLR_GREEN, 10)
-            setPadding(dp(9), dp(4), dp(9), dp(4))
-            visibility = if (countdown.hasActiveWindow) View.VISIBLE else View.GONE
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) }
-            applySpringTouch {
-                if (isWakeUpCountdown) showWakeUpVerificationDialog() else showHourlySubmissionDialog()
+        val featuredIsCompleted = countdown.state.uppercase(Locale.US) in completedStatuses
+        val featuredNext: HomeDashboardUi.ScheduleEntry? = if (!featuredIsCompleted && (countdown.hasActiveWindow || countdown.secondsUntilOpen > 0L || !countdown.activityId.isNullOrBlank())) {
+            HomeDashboardUi.ScheduleEntry(
+                title = countdown.title?.takeIf { it.isNotBlank() }
+                    ?: if (isWakeUpCountdown) "Morning Wake-Up Check" else "Hourly Discipline Check",
+                timeRange = activeSlotDisplay,
+                categoryLabel = if (isWakeUpCountdown) "Wake-Up Verification" else "Attendance & Proof",
+                pointsLabel = if (countdown.points > 0) "+${countdown.points} pts" else "",
+                isOpenNow = countdown.hasActiveWindow,
+                isUrgent = countdown.isWarning,
+                actionLabel = if (isWakeUpCountdown) "Verify Wake-Up" else "Submit Proof",
+                onClick = {
+                    if (isWakeUpCountdown) showWakeUpVerificationDialog() else showHourlySubmissionDialog()
+                }
+            )
+        } else {
+            pendingActivities.firstOrNull()?.let { act ->
+                val sLbl = act.windowStart.takeIf { it.isNotBlank() }?.let { windowClock12h(it) } ?: act.scheduledTime
+                val eLbl = act.windowEnd.takeIf { it.isNotBlank() }?.let { windowClock12h(it) } ?: ""
+                val range = if (sLbl.isNotBlank() && eLbl.isNotBlank()) "$sLbl – $eLbl" else sLbl.ifBlank { "Scheduled today" }
+                HomeDashboardUi.ScheduleEntry(
+                    title = act.title.ifBlank { act.type.replace("_", " ") },
+                    timeRange = range,
+                    categoryLabel = act.type.replace("_", " "),
+                    pointsLabel = if (act.configuredPoints > 0) "+${act.configuredPoints} pts" else "",
+                    isOpenNow = act.status.equals("OPEN", ignoreCase = true),
+                    isUrgent = false,
+                    actionLabel = "Open",
+                    onClick = {
+                        activeTab = "CHALLENGES"
+                        refreshUi()
+                    }
+                )
             }
         }
-        homeWindowActionBtn = actionBtn
-        hourlyRightCol.addView(actionBtn)
 
-        hourlyCard.addView(hourlyRightCol)
-        contentContainer.addView(hourlyCard)
+        val upcomingList = pendingActivities
+            .filter { act -> act.activityId != countdown.activityId }
+            .take(3)
+            .map { act ->
+                val sLbl = act.windowStart.takeIf { it.isNotBlank() }?.let { windowClock12h(it) } ?: act.scheduledTime
+                val eLbl = act.windowEnd.takeIf { it.isNotBlank() }?.let { windowClock12h(it) } ?: ""
+                val range = if (sLbl.isNotBlank() && eLbl.isNotBlank()) "$sLbl – $eLbl" else sLbl.ifBlank { "Today" }
+                val actStartMs = runCatching { db.parseIsoToMs(act.windowStart) }.getOrDefault(0L)
+                val actEndMs = runCatching { db.parseIsoToMs(act.windowEnd) }.getOrDefault(0L)
+                val openNow = actStartMs > 0L && actEndMs > 0L && nowMs in actStartMs..actEndMs
+                HomeDashboardUi.ScheduleEntry(
+                    title = act.title.ifBlank { act.type.replace("_", " ") },
+                    timeRange = range,
+                    categoryLabel = when (act.type.uppercase(Locale.US)) {
+                        "WAKE_UP" -> "Morning Check"
+                        "HOURLY" -> "Hourly Proof"
+                        "GYM" -> "Gym Session"
+                        "BATH" -> "Routine Proof"
+                        else -> act.type.replace("_", " ")
+                    },
+                    pointsLabel = if (act.configuredPoints > 0) "+${act.configuredPoints} pts" else "",
+                    isOpenNow = openNow,
+                    isUrgent = false,
+                    actionLabel = "Open",
+                    onClick = {
+                        when (act.type.uppercase(Locale.US)) {
+                            "WAKE_UP" -> showWakeUpVerificationDialog()
+                            "HOURLY" -> showHourlySubmissionDialog()
+                            "GYM" -> { activeTab = "HEALTH"; refreshUi() }
+                            else -> { activeTab = "CHALLENGES"; refreshUi() }
+                        }
+                    }
+                )
+            }
 
-        // 4B. Sleep Data is now integrated into Morning Schedule Configuration per system rules.
-
-        cachedHomeActivities = db.getDailyActivities(db.nowDate())
+        val scheduleHandles = HomeDashboardUi.buildTodaysScheduleSection(
+            context = this,
+            featuredNext = featuredNext,
+            upcomingEntries = upcomingList,
+            countdownInitialState = if (countdown.hasActiveWindow) "WINDOW OPEN" else "OPENS IN",
+            countdownInitialValue = if (countdown.hasActiveWindow) "OPEN" else "--:--",
+            onOpenFullSchedule = {
+                activeTab = "CHALLENGES"
+                refreshUi()
+            }
+        )
+        homeWindowRangeLabel = scheduleHandles.windowRangeTv
+        homeWindowOpensInLabel = scheduleHandles.windowStateTv
+        homeWindowCountdownLabel = scheduleHandles.windowCountdownTv
+        homeWindowActionBtn = scheduleHandles.windowActionBtn
+        contentContainer.addView(scheduleHandles.view)
 
         // ════════════════════════════════════════════════════════
-        // 6 & 7. ACTIVE RESTRICTIONS & CONNECTED DEVICES
-        // Responsive: 2-column grid on tablets (≥600dp), stacked on phones (<600dp)
+        // 5. QUICK ACTIONS (COMPACT GRID FOR 6 CORE DESTINATIONS)
+        // ════════════════════════════════════════════════════════
+        val hydrationSummary = HydrationManager.getDailySummary(this)
+        val isFamActive = FamilyModeManager.isFamilyModeActive(this)
+        val famSession = FamilyModeManager.getCurrentSession(this)
+        val famRemMs = if (famSession != null) FamilyModeRules.remainingMs(famSession, System.currentTimeMillis()) else 0L
+        val gymRoutineObj = runCatching { GymRoutineClient.routine(db) }.getOrNull()
+        val gymTodayStatus = when {
+            gymOk -> "Completed today"
+            gymRoutineObj?.optString("status") == "PAUSED" -> "Routine paused"
+            else -> "Workout & routine"
+        }
+
+        val quickActions = listOf(
+            HomeDashboardUi.QuickActionItem(
+                iconSymbol = "🥗",
+                label = "Diet & Journal",
+                subLabel = "Meals & nutrition",
+                onClick = { activeTab = "HEALTH"; refreshUi() }
+            ),
+            HomeDashboardUi.QuickActionItem(
+                iconSymbol = "💧",
+                label = "Water Intake",
+                subLabel = "${hydrationSummary.acceptedChecks} logged · +${hydrationSummary.pointsEarnedToday} pts",
+                onClick = { activeTab = "HEALTH"; refreshUi() }
+            ),
+            HomeDashboardUi.QuickActionItem(
+                iconSymbol = "🏡",
+                label = "Family Mode",
+                subLabel = if (isFamActive) "Active · ${FamilyModeRules.formatRemaining(famRemMs)}" else "Protect time",
+                highlightAccent = isFamActive,
+                onClick = { startActivity(Intent(this@MainActivity, FamilyModeActivity::class.java)) }
+            ),
+            HomeDashboardUi.QuickActionItem(
+                iconSymbol = "🏋",
+                label = "Gym",
+                subLabel = gymTodayStatus,
+                highlightAccent = gymOk,
+                onClick = { activeTab = "HEALTH"; refreshUi() }
+            ),
+            HomeDashboardUi.QuickActionItem(
+                iconSymbol = "✓",
+                label = "Attendance",
+                subLabel = "$hourlyN checks today",
+                highlightAccent = countdown.hasActiveWindow,
+                onClick = {
+                    if (isWakeUpCountdown) showWakeUpVerificationDialog() else showHourlySubmissionDialog()
+                }
+            ),
+            HomeDashboardUi.QuickActionItem(
+                iconSymbol = "✦",
+                label = "Marketplace",
+                subLabel = "${cachedWallet.availableCoins} Coins",
+                onClick = { activeTab = "REWARDS"; refreshUi() }
+            )
+        )
+        contentContainer.addView(HomeDashboardUi.buildQuickActionsGrid(this, quickActions, isTablet))
+
+        // ════════════════════════════════════════════════════════
+        // 6. ACTIVE RESTRICTIONS & REWARDS (EXPANDABLE)
         // ════════════════════════════════════════════════════════
         val remoteLocks = db.getRemoteAppLocks()
-        val ytDecision = DisciplineScoringRules.evaluateRestrictionDecision(score, "YouTube", appLocks = remoteLocks, isEducationalUnlockActive = db.isEducationalUnlockActive(), context = this, db = db)
+        val ytDecision = DisciplineScoringRules.evaluateRestrictionDecision(
+            score, "YouTube", appLocks = remoteLocks,
+            isEducationalUnlockActive = db.isEducationalUnlockActive(), context = this, db = db
+        )
         val igDecision = DisciplineScoringRules.evaluateRestrictionDecision(score, "Instagram", appLocks = remoteLocks, context = this, db = db)
         val spDecision = DisciplineScoringRules.evaluateRestrictionDecision(score, "Spotify", appLocks = remoteLocks, context = this, db = db)
         val ytAllowed = !ytDecision.isRestricted
@@ -4084,224 +5122,180 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         val allUnlocked = ytAllowed && igAllowed && spAllowed
         val ptsNeeded = (80 - verifiedPts).coerceAtLeast(0)
 
-        val rewardStatusCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = dp(if (isTablet) 14 else 10)
-            setPadding(pad, dp(if (isTablet) 12 else 9), pad, dp(if (isTablet) 12 else 9))
-            background = surfaceBg(CLR_SURFACE, 16, CLR_BORDER, 1)
-            layoutParams = if (isTablet) {
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { rightMargin = dp(6) }
-            } else {
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = sectionGap }
-            }
-            applySpringTouch {
-                activeTab = "REWARDS"
-                refreshUi()
+        val appSummaries = mutableListOf(
+            HomeDashboardUi.AppRestrictionSummary("YouTube", ytAllowed, "${ytDecision.restrictionConfig} · ${ytDecision.platformEnforcement}"),
+            HomeDashboardUi.AppRestrictionSummary("Instagram", igAllowed, "${igDecision.restrictionConfig} · ${igDecision.platformEnforcement}"),
+            HomeDashboardUi.AppRestrictionSummary("Spotify", spAllowed, "${spDecision.restrictionConfig} · ${spDecision.platformEnforcement}")
+        )
+        // Include any additional configured remote-locked apps beyond the primary 3
+        val lockKeys = remoteLocks.keys()
+        while (lockKeys.hasNext()) {
+            val appKey = lockKeys.next()
+            val rawVal = remoteLocks.opt(appKey)
+            if (rawVal !is Boolean) continue
+            val locked = rawVal
+            val lower = appKey.lowercase(Locale.US)
+            if (lower !in setOf("youtube", "instagram", "spotify") && appKey.isNotBlank()) {
+                val pretty = appKey.replace("_", " ").replaceFirstChar { it.uppercase() }
+                appSummaries.add(
+                    HomeDashboardUi.AppRestrictionSummary(
+                        appName = pretty,
+                        isAllowed = !locked,
+                        detailLine = if (locked) "Configured remote restriction active" else "Allowed under current policy"
+                    )
+                )
             }
         }
 
-        val rewTitleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val unlockHeadline = when {
+            allUnlocked -> "All entertainment & audio apps are unlocked today."
+            ytAllowed && igAllowed -> "Video unlocked · ${(60 - verifiedPts).coerceAtLeast(0)} pts needed for Spotify (60 pts)."
+            ytAllowed -> "YouTube unlocked · $ptsNeeded pts needed for Instagram (80 pts)."
+            else -> "$ptsNeeded pts needed for YouTube & Instagram (80 pts) · Spotify unlocks at 60 pts."
         }
-        rewTitleRow.addView(TextView(this).apply {
-            text = "ACTIVE RESTRICTIONS & REWARDS"
-            textSize = if (isTablet) 10.5f else 9.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            letterSpacing = 0.06f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        rewardStatusCard.addView(rewTitleRow)
 
-        val rewAppsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(9), 0, dp(4))
-        }
-        rewAppsRow.addView(TextView(this).apply {
-            text = "YouTube: ${if (ytAllowed) "✅ Allowed" else "🔒 Restricted"}\n(Config: ${ytDecision.restrictionConfig} • ${ytDecision.platformEnforcement})"
-            textSize = if (isTablet) 11f else 10f
-            setTextColor(Color.parseColor(if (ytAllowed) CLR_GREEN else CLR_RED))
-            setTypeface(typeface, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        rewAppsRow.addView(TextView(this).apply {
-            text = "Instagram: ${if (igAllowed) "✅ Allowed" else "🔒 Restricted"}\n(Config: ${igDecision.restrictionConfig} • ${igDecision.platformEnforcement})"
-            textSize = if (isTablet) 11f else 10f
-            setTextColor(Color.parseColor(if (igAllowed) CLR_GREEN else CLR_RED))
-            setTypeface(typeface, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        rewAppsRow.addView(TextView(this).apply {
-            text = "Spotify: ${if (spAllowed) "✅ Allowed" else "🔒 Restricted"}\n(Config: ${spDecision.restrictionConfig} • ${spDecision.platformEnforcement})"
-            textSize = if (isTablet) 11f else 10f
-            setTextColor(Color.parseColor(if (spAllowed) CLR_GREEN else CLR_RED))
-            setTypeface(typeface, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        rewardStatusCard.addView(rewAppsRow)
-
-        rewardStatusCard.addView(TextView(this).apply {
-            text = if (allUnlocked) {
-                "All entertainment & audio privileges unlocked for today."
-            } else if (ytAllowed && igAllowed) {
-                "Video unlocked • Score $score/60 for Spotify audio access."
-            } else if (ytAllowed) {
-                "YouTube unlocked • $ptsNeeded points needed for Instagram."
-            } else {
-                "$ptsNeeded points needed to unlock YouTube & Instagram (80 pts), Spotify (60 pts)."
-            }
-            textSize = if (isTablet) 11f else 10.5f
-            setTextColor(Color.parseColor(if (allUnlocked) CLR_GREEN else CLR_AMBER_LIGHT))
-            setPadding(0, dp(2), 0, 0)
-        })
-
-        // Early Sleep Reward (EARLY_SLEEP_ONE_VIDEO) section
-        val todayDateStr = db.nowDate()
         val earlySleepReward = db.evaluateAndSyncEarlySleepReward(todayDateStr, isDevMode)
         val esStatus = earlySleepReward.optString("status", "SLEEP_DATA_PENDING")
         val esOnset = earlySleepReward.optString("sleep_onset", "--").ifBlank { "--" }
         val esWake = earlySleepReward.optString("wake_up", "--").ifBlank { "--" }
-        val esEligible = earlySleepReward.optBoolean("eligible", false) || esStatus in listOf("ELIGIBLE", "VIDEO_SELECTED", "PLAYING", "REWARD_CONSUMED")
-        val esConsumed = esStatus == "REWARD_CONSUMED"
+        val esBadge = when (esStatus) {
+            "REWARD_CONSUMED" -> "Consumed"
+            "VIDEO_SELECTED", "PLAYING" -> "Active"
+            "ELIGIBLE" -> "Eligible"
+            "NOT_ELIGIBLE" -> "Not Eligible"
+            else -> "Pending Sleep Data"
+        }
+        val esDetail = "Onset: $esOnset · Wake: $esWake — " + when (esStatus) {
+            "REWARD_CONSUMED" -> "One-time daily reward consumed."
+            "ELIGIBLE", "VIDEO_SELECTED", "PLAYING" -> "Eligible (<12:15 AM onset & <9:30 AM wake)."
+            "NOT_ELIGIBLE" -> earlySleepReward.optString("reason", "Cutoff not met.")
+            else -> "Awaiting Mi Fitness wearable sleep record."
+        }
 
-        val esDivider = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
-                topMargin = dp(8)
-                bottomMargin = dp(8)
+        val activeEntitlements = mutableListOf<HomeDashboardUi.ActiveEntitlementSummary>()
+        val cachedPurchases = cachedOverview.optJSONArray("purchases") ?: JSONArray()
+        for (i in 0 until cachedPurchases.length()) {
+            val pkg = cachedPurchases.optJSONObject(i) ?: continue
+            val pkgStatus = pkg.optString("status", "")
+            if (pkgStatus.equals("ACTIVE", ignoreCase = true) || pkgStatus.equals("PURCHASED", ignoreCase = true)) {
+                val remSec = pkg.optInt("remaining_seconds", -1)
+                val detail = when {
+                    remSec > 0 -> "${remSec / 60}m ${remSec % 60}s left"
+                    pkgStatus.equals("PURCHASED", ignoreCase = true) -> "Ready to activate on first use"
+                    else -> pkgStatus
+                }
+                activeEntitlements.add(
+                    HomeDashboardUi.ActiveEntitlementSummary(
+                        packageName = pkg.optString("product_name", "Access Pass"),
+                        statusDetail = detail
+                    )
+                )
             }
-            setBackgroundColor(Color.parseColor(CLR_BORDER))
         }
-        rewardStatusCard.addView(esDivider)
 
-        val esTitleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        esTitleRow.addView(TextView(this).apply {
-            text = "EARLY SLEEP REWARD • 1 YOUTUBE VIDEO"
-            textSize = if (isTablet) 10f else 9f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            letterSpacing = 0.05f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        esTitleRow.addView(TextView(this).apply {
-            text = when (esStatus) {
-                "REWARD_CONSUMED" -> "CONSUMED • LOCKED"
-                "VIDEO_SELECTED", "PLAYING" -> "VIDEO ACTIVE"
-                "ELIGIBLE" -> "1 VIDEO AVAILABLE"
-                "NOT_ELIGIBLE" -> "NOT ELIGIBLE"
-                else -> "SLEEP DATA PENDING"
-            }
-            textSize = if (isTablet) 10f else 9f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(when {
-                esConsumed -> CLR_RED
-                esStatus in listOf("ELIGIBLE", "VIDEO_SELECTED", "PLAYING") -> CLR_GREEN
-                esStatus == "NOT_ELIGIBLE" -> CLR_TEXT_DIM
-                else -> CLR_AMBER_LIGHT
-            }))
-        })
-        rewardStatusCard.addView(esTitleRow)
+        contentContainer.addView(
+            HomeDashboardUi.buildRestrictionsAndRewardsSection(
+                context = this,
+                data = HomeDashboardUi.RestrictionsRewardsData(
+                    apps = appSummaries,
+                    unlockHeadline = unlockHeadline,
+                    allUnlocked = allUnlocked,
+                    earlySleepBadge = esBadge,
+                    earlySleepDetail = esDetail,
+                    activeEntitlements = activeEntitlements
+                ),
+                initiallyExpanded = homeRestrictionsExpanded,
+                onToggleExpanded = { expanded -> homeRestrictionsExpanded = expanded },
+                onOpenRewards = {
+                    activeTab = "REWARDS"
+                    refreshUi()
+                }
+            )
+        )
 
-        val esDetailText = TextView(this).apply {
-            text = "Onset: $esOnset • Wake: $esWake • Source: Mi Fitness Wearable\n" + when {
-                esConsumed -> "One-time daily reward consumed to completion. YouTube is locked again."
-                esStatus in listOf("ELIGIBLE", "VIDEO_SELECTED", "PLAYING") -> "Eligible (Onset < 12:15 AM & Wake < 9:30 AM). Independent of 80 points."
-                esStatus == "NOT_ELIGIBLE" -> (earlySleepReward.optString("reason", "Sleep onset or wake-up cutoff not met."))
-                else -> "Sleep data pending from Mi Fitness wearable. Connect or submit sleep report."
-            }
-            textSize = if (isTablet) 10.5f else 9.5f
-            setTextColor(Color.parseColor(CLR_TEXT_MUTED))
-            setPadding(0, dp(4), 0, 0)
-        }
-        rewardStatusCard.addView(esDetailText)
+        // ════════════════════════════════════════════════════════
+        // 7. CONNECTED DEVICES (COMPACT SYNC PANEL)
+        // ════════════════════════════════════════════════════════
+        val lastSyncTime = db.getConfigValue("last_sync_time", "").ifBlank { "Not synced yet" }
+        val pendingCloudQueue = runCatching { db.getPendingCloudSyncQueue(50).size }.getOrDefault(0)
+        val pendingProofsList = runCatching { db.getPendingProofs() }.getOrDefault(emptyList())
+        val pendingSyncTotal = pendingCloudQueue + pendingProofsList.size
+        val lastSyncError = db.getConfigValue("last_sync_error", "").trim().takeIf { it.isNotBlank() }
+            ?: if (isRegistered && !windowsOnline) "Windows host unreachable — changes stay queued locally." else null
 
-        // Connected Devices summary card
-        val isLanOn = HardwareDeviceVerifier.isNetworkOrWifiAvailable(this)
-        val isRegistered = db.isDeviceRegistered()
-        val lastSyncTime = db.getConfigValue("last_sync_time", "")
+        val winTone = when {
+            windowsOnline -> TropicalDesignComponents.BadgeTone.SUCCESS
+            isRegistered -> TropicalDesignComponents.BadgeTone.WARNING
+            else -> TropicalDesignComponents.BadgeTone.NEUTRAL
+        }
+        val androidTone = when {
+            !hasUsage -> TropicalDesignComponents.BadgeTone.WARNING
+            isStrictSessionActive -> TropicalDesignComponents.BadgeTone.SUCCESS
+            else -> TropicalDesignComponents.BadgeTone.NEUTRAL
+        }
 
-        val devCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = dp(if (isTablet) 14 else 10)
-            setPadding(pad, dp(if (isTablet) 12 else 9), pad, dp(if (isTablet) 12 else 9))
-            background = surfaceBg(CLR_SURFACE, 16, CLR_BORDER, 1)
-            layoutParams = if (isTablet) {
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { leftMargin = dp(6) }
-            } else {
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
-            }
-            applySpringTouch { showDeviceCenterDialog() }
-        }
-        val devTitleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        devTitleRow.addView(TextView(this).apply {
-            text = "CONNECTED DEVICES"
-            textSize = if (isTablet) 10.5f else 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            letterSpacing = 0.06f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        devTitleRow.addView(TextView(this).apply {
-            text = if (isSynced) "● Strict sync" else "○ Offline"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(if (isSynced) CLR_GREEN else CLR_AMBER))
-        })
-        devCard.addView(devTitleRow)
+        contentContainer.addView(
+            HomeDashboardUi.buildConnectedDevicesPanel(
+                context = this,
+                data = HomeDashboardUi.ConnectedDevicesData(
+                    windowsName = windowsPcName,
+                    windowsStateLabel = windowsLabel,
+                    windowsTone = winTone,
+                    androidStateLabel = androidMonitorText,
+                    androidTone = androidTone,
+                    iosStateLabel = if (iosDeviceName.isNotBlank() || iosStatus.isNotBlank()) {
+                        listOf(iosDeviceName, iosStatus).filter { it.isNotBlank() }.joinToString(" · ")
+                    } else null,
+                    lastSyncLabel = lastSyncTime,
+                    pendingSyncCount = pendingSyncTotal,
+                    errorSummary = lastSyncError,
+                    isOnline = windowsOnline
+                ),
+                onOpenDeviceManagement = {
+                    activeTab = "DEVICES"
+                    refreshUi()
+                }
+            )
+        )
 
-        val devStatusRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(9), 0, dp(4))
+        // ════════════════════════════════════════════════════════
+        // 8. UP NEXT (SINGLE CLOSING FOCUS ACTION)
+        // ════════════════════════════════════════════════════════
+        val upNextData = when {
+            pendingProofsList.isNotEmpty() -> HomeDashboardUi.UpNextData(
+                eyebrow = "Up Next · Pending Evidence",
+                title = "${pendingProofsList.size} Proof Submission${if (pendingProofsList.size == 1) "" else "s"} Pending",
+                subtitle = "Open Tasks to check AI validation progress or retry upload.",
+                actionLabel = "Review",
+                tone = TropicalDesignComponents.BadgeTone.WARNING,
+                onAction = { activeTab = "CHALLENGES"; refreshUi() }
+            )
+            isFamActive -> HomeDashboardUi.UpNextData(
+                eyebrow = "Up Next · Active Session",
+                title = "Family Mode In Progress",
+                subtitle = "${FamilyModeRules.formatRemaining(famRemMs)} remaining · Tap to view lock screen.",
+                actionLabel = "Open",
+                tone = TropicalDesignComponents.BadgeTone.SUCCESS,
+                onAction = { startActivity(Intent(this@MainActivity, FamilyModeActivity::class.java)) }
+            )
+            featuredNext != null -> HomeDashboardUi.UpNextData(
+                eyebrow = if (featuredNext.isOpenNow) "Up Next · Action Open" else "Up Next",
+                title = featuredNext.title,
+                subtitle = "${featuredNext.timeRange} · ${featuredNext.categoryLabel}",
+                actionLabel = if (featuredNext.isOpenNow) featuredNext.actionLabel else "View",
+                tone = if (featuredNext.isOpenNow) TropicalDesignComponents.BadgeTone.GOLD else TropicalDesignComponents.BadgeTone.SUCCESS,
+                onAction = featuredNext.onClick
+            )
+            else -> HomeDashboardUi.UpNextData(
+                eyebrow = "Up Next",
+                title = "Review Daily Summary",
+                subtitle = "All scheduled checks are complete. Review today's verified ledger or marketplace.",
+                actionLabel = "Summary",
+                tone = TropicalDesignComponents.BadgeTone.SUCCESS,
+                onAction = { showTodaysSummaryDialog() }
+            )
         }
-        val winStatusText = when {
-            isRegistered && (isOnlinePaired || isLanOn || isDevMode) -> "Windows: ● Online"
-            isRegistered -> "Windows: ○ Offline"
-            else -> "Windows: ○ Not Paired"
-        }
-        val winColor = if (isRegistered && (isOnlinePaired || isLanOn || isDevMode)) CLR_GREEN else if (isRegistered) CLR_AMBER else CLR_TEXT_DIM
-        devStatusRow.addView(TextView(this).apply {
-            text = winStatusText
-            textSize = if (isTablet) 12f else 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(winColor))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        devStatusRow.addView(TextView(this).apply {
-            text = "Wi-Fi Sync: ${if (isSynced) "✓ Synced" else "Queued"}"
-            textSize = if (isTablet) 12f else 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(if (isSynced) CLR_GREEN else CLR_AMBER))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        devCard.addView(devStatusRow)
-
-        devCard.addView(TextView(this).apply {
-            text = if (lastSyncTime.isNotEmpty()) "Last synchronized at $lastSyncTime" else "Tap to manage device pairing & sync"
-            textSize = if (isTablet) 11f else 10.5f
-            setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            setPadding(0, dp(2), 0, 0)
-        })
-
-        if (isTablet) {
-            val bottomSplitRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
-            }
-            bottomSplitRow.addView(rewardStatusCard)
-            bottomSplitRow.addView(devCard)
-            contentContainer.addView(bottomSplitRow)
-        } else {
-            contentContainer.addView(rewardStatusCard)
-            contentContainer.addView(devCard)
-        }
+        contentContainer.addView(HomeDashboardUi.buildUpNextCard(this, upNextData))
 
         updateCountdownViews()
     }
@@ -4653,9 +5647,125 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     }
 
     // ════════════════════════════════════════════════════════
-    // CHALLENGES TAB — Premium interactive task flow
+    // SCHEDULE & TASKS TAB — Redesigned tropical daily planner
     // ════════════════════════════════════════════════════════
 
+    private fun renderScheduleTasksTab(st: org.json.JSONObject, score: Int) {
+        // Detach stale legacy handles before binding redesigned live views
+        windowStatusBadge = null
+        windowTitleLabel = null
+        windowActionBtn = null
+        windowCountdownLabel = null
+        hourlyAttachmentButton = null
+        trackProgressBar = null
+
+        val reportDate = db.nowDate()
+        val snapshot = ScheduleTasksUi.captureSnapshot(
+            context = this,
+            db = db,
+            st = st,
+            score = score,
+            isDevMode = isDevMode,
+            currentFilterKey = dailyReportFilter,
+            windowClock24h = { iso -> windowClock(iso) },
+            windowClock12h = { iso -> windowClock12h(iso) }
+        )
+
+        val callbacks = ScheduleTasksUi.Callbacks(
+            onOpenStrictSession = { sessionId ->
+                val intent = Intent(this@MainActivity, StrictSessionActiveActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra("session_id", sessionId)
+                }
+                startActivity(intent)
+            },
+            onOpenDevices = {
+                activeTab = "DEVICES"
+                refreshUi()
+            },
+            onTriggerNextAction = { next ->
+                val raw = next.rawActivity
+                when {
+                    next.activityType.equals("WAKE_UP", ignoreCase = true) -> showWakeUpVerificationDialog()
+                    next.activityType.equals("GYM", ignoreCase = true) -> showGymProofDialog(raw)
+                    next.activityType.equals("TRAVEL", ignoreCase = true) -> showTravelProofDialog(raw)
+                    else -> showHourlySubmissionDialog(raw)
+                }
+            },
+            onOpenWakeUpVerification = { showWakeUpVerificationDialog() },
+            onVerifyBluetooth = { verifyBluetoothNow() },
+            onPlayMotivationTrack = { playMotivationTrack() },
+            onSubmitHourlyProof = { activity -> showHourlySubmissionDialog(activity) },
+            onSubmitGymProof = { activity -> showGymProofDialog(activity) },
+            onFinishGymEarly = { activity ->
+                db.finishGymEarly(activity.activityId)
+                val updated = db.getDailyActivities(reportDate).firstOrNull { it.activityId == activity.activityId } ?: activity
+                showGymProofDialog(updated)
+                refreshUi()
+            },
+            onViewWorkoutAnalysis = { activity ->
+                MiFitnessGymWorkoutController.showGymProofDetailsDialog(this@MainActivity, db, activity)
+            },
+            onSubmitTravelProof = { activity -> showTravelProofDialog(activity) },
+            onConfigureBath = { isEditing -> showBathScheduleConfirmationDialog(isEditing = isEditing) },
+            onSkipGym = { gymActivityId -> confirmGymSkip(gymActivityId, reportDate, isDevMode) },
+            onFilterChanged = { filter ->
+                dailyReportFilter = filter.storageKey
+            },
+            onQuickBookCollegeExam = {
+                val options = arrayOf(
+                    "Prebook Exam (1–4 Tests)",
+                    "Prebook College Attendance",
+                    "Submit College Attendance Evidence"
+                )
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("College & Exam Booking")
+                    .setItems(options) { _, which ->
+                        when (which) {
+                            0 -> showExamPrebookingDialog()
+                            1 -> startActivity(
+                                Intent(this@MainActivity, PrebookingImportActivity::class.java)
+                                    .putExtra("PREBOOK_KIND", "COLLEGE_ATTENDANCE")
+                                    .putExtra("ATTENDANCE_MODE", "NORMAL")
+                            )
+                            2 -> showCollegeEvidenceDialog()
+                        }
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            },
+            onOpenCollegeEvidence = { showCollegeEvidenceDialog() },
+            onOpenRetrospectiveClaim = { showRetrospectiveClaimDialog() },
+            onQuickBookMovie = {
+                startActivity(
+                    Intent(this@MainActivity, PrebookingImportActivity::class.java)
+                        .putExtra("PREBOOK_KIND", "MOVIE")
+                )
+            },
+            onQuickBookTravel = {
+                startActivity(
+                    Intent(this@MainActivity, PrebookingImportActivity::class.java)
+                        .putExtra("PREBOOK_KIND", "TRAVEL")
+                )
+            },
+            onQuickBookEmergencyTravel = { showEmergencyTravelBookingDialog() },
+            onQuickBookOfficialEvent = { showOfficialEventBookingDialog() },
+            onOpenMovieBookingDetails = { booking -> showMovieBookingDetailsDialog(booking) },
+            onOpenEventAudit = { ev -> showEventAudit(ev) },
+            onBindCountdownViews = { _, countdownLabel, _, _ ->
+                // Bind only the numeric countdown label so periodic ticks stay live
+                // without overwriting the refined tropical badge/title/button styling.
+                windowCountdownLabel = countdownLabel
+            },
+            onBindTrackProgressBar = { progressBar ->
+                trackProgressBar = progressBar
+            }
+        )
+
+        contentContainer.addView(ScheduleTasksUi.createView(this, snapshot, callbacks))
+    }
+
+    @Suppress("unused")
     private fun renderChallengesTab(st: org.json.JSONObject, score: Int) {
         val verifiedScore = st.optInt("verified_points", score).coerceAtMost(100)
         val provisionalPoints = st.optInt("provisional_points", 0).coerceAtLeast(0)
@@ -4740,7 +5850,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             })
         }
         contentContainer.addView(auditCard)
-        buildStrictSessionLiveCard()?.let { contentContainer.addView(it) }
+        contentContainer.addView(buildStrictSessionLiveCard())
 
         // ── Authoritative Time-Window Countdown Card ───────
         contentContainer.addView(buildWindowCountdownCard())
@@ -6279,11 +7389,9 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 showActivityProofDialog("TRAVEL")
             })
         }
-        contentContainer.addView(buildTravelPrebookingSection())
+        contentContainer.addView(buildUnifiedPrebookingSection())
         contentContainer.addView(buildEmergencyTravelSection())
-        contentContainer.addView(buildMoviePrebookingSection())
         contentContainer.addView(buildOfficialEventPrebookingSection())
-        contentContainer.addView(buildExamPrebookingSection())
         contentContainer.addView(buildDailyPracticeTestSection())
 
         val gymOccurrence = reportActivities.firstOrNull { it.type == "GYM" && it.status in listOf("OPEN", "UPCOMING", "NOTIFIED", "SCHEDULED") }
@@ -6291,15 +7399,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         val gymSkipped = gymOccurrence?.status == "SKIPPED" || st.optString("gym_status").contains("SKIPPED") || st.optInt("gym_penalty_points", 0) > 0
         if (gymOccurrence != null && !gymSkipped && gymOccurrence.status !in listOf("VERIFIED", "COMPLETED", "MISSED", "CLOSED", "EXPIRED")) {
             val skipBtn = makeSecondaryButton(if (gymSkipState == "PENDING") "Skip requested · pending sync" else "Skip Gym · configured penalty", CLR_RED) {
-                val queued = db.completeGymSession(db.nowDate(), isDevMode, 0, skipped = true)
-                refreshUi() // Disable repeated taps as soon as the durable request is saved.
-                if (queued) Thread {
-                    db.flushSyncEventsQueue(this@MainActivity)
-                    runOnUiThread {
-                        refreshUi()
-                        Toast.makeText(this@MainActivity, "Skip status: ${db.getSyncEventState("gym_skip_${gymOccurrence.activityId}_${if (isDevMode) 1 else 0}").first}. Only a confirmed server transaction changes points.", Toast.LENGTH_LONG).show()
-                    }
-                }.start()
+                confirmGymSkip(gymOccurrence.activityId, reportDate, isDevMode)
             }
             skipBtn.isEnabled = gymSkipState != "PENDING"
             contentContainer.addView(skipBtn)
@@ -6317,20 +7417,12 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 val pts = ev.getInt("points")
                 contentContainer.addView(buildEventRow(ev.getString("timestamp"), ev.getString("event_type"),
                     ev.getString("description"), pts) {
-                    AlertDialog.Builder(this).setTitle("Audit: ${ev.getString("event_type")}")
-                        .setMessage(ev.getJSONObject("audit").toString(2))
-                        .setPositiveButton("Close", null).show()
+                    showEventAudit(ev)
                 })
             }
         }
 
-        // ── Gym Routine Statistics Dashboard (Extreme bottom of Tasks) ──
-        contentContainer.addView(GymRoutineUi.createTasksDashboard(this, db, {
-            activeTab = "PROFILE"
-            refreshUi()
-        }, {
-            showDeviceCenterDialog()
-        }))
+
     }
 
     // ── Premium task card (standalone full or compact half) ─
@@ -6434,7 +7526,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     }
 
     // ── Empty state ────────────────────────────────────────
-    private fun buildEmptyState(icon: String, heading: String, sub: String): LinearLayout =
+    internal fun buildEmptyState(icon: String, heading: String, sub: String): LinearLayout =
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -7128,12 +8220,13 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     private fun showEducationalUnlockRequestDialog() {
         val input = EditText(this).apply {
             hint = "e.g. Need to watch Python algorithms lecture for university exam"
-            setHintTextColor(Color.parseColor("#64748B"))
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setHintTextColor(Color.parseColor(CLR_TEXT_MUTED))
+            setTextColor(Color.parseColor(CLR_TEXT))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = surfaceBg("#0A0B10", 8, "#334155", 1)
+            background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
             minLines = 3
+            minHeight = dp(96)
             gravity = Gravity.TOP or Gravity.START
         }
 
@@ -7277,323 +8370,80 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     }
 
     private fun renderDevicesTab(st: org.json.JSONObject, score: Int) {
-        // 2. Windows PC Direct Pairing (Local LAN / QR code pairing)
-        contentContainer.addView(sectionHeading("WINDOWS PC DIRECT PAIRING", "+ Pair device") {
-            showDeviceCenterDialog()
-        })
-        val isRegistered = db.isDeviceRegistered()
-        val reg = db.getDeviceRegistration()
-        val isLanOn = HardwareDeviceVerifier.isNetworkOrWifiAvailable(this)
-        val pairingStatus = db.getConfigValue("pairing_status", if (isRegistered) "REGISTERED" else "NOT_REGISTERED")
-        val isTablet = isWideLayout()
-        val manufacturer = android.os.Build.MANUFACTURER.trim()
-        val model = android.os.Build.MODEL.trim()
-        val deviceName = reg?.optString("device_name")?.trim()?.takeIf { it.isNotBlank() }?.let { registeredName ->
-            val manufacturerPrefix = "$manufacturer "
-            if (manufacturer.isNotEmpty() && registeredName.startsWith(manufacturerPrefix, ignoreCase = true) &&
-                registeredName.substring(manufacturerPrefix.length).startsWith(manufacturer, ignoreCase = true)) {
-                registeredName.substring(manufacturerPrefix.length)
-            } else registeredName
-        } ?: if (manufacturer.isNotEmpty() && model.startsWith(manufacturer, ignoreCase = true)) model
-            else listOf(manufacturer, model).filter { it.isNotBlank() }.joinToString(" ")
-        val pcName = reg?.optString("paired_pc_name", "Windows PC")?.takeIf { it.isNotBlank() } ?: "Windows PC"
-        val lastSync = db.getConfigValue("last_sync_time", "Never")
-        val hostOnline = isRegistered && pairingStatus.equals("ONLINE", ignoreCase = true)
-
-        // 1. Current Connection Status Banner
-        val hero = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = surfaceBg(CLR_SURFACE, 18, if (hostOnline) CLR_GREEN else CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(16) }
-        }
-
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
-        }
-        topRow.addView(TextView(this).apply {
-            text = when {
-                isRegistered && hostOnline -> "✓ REGISTERED • ONLINE"
-                isRegistered && pairingStatus.equals("OFFLINE", ignoreCase = true) -> "✓ REGISTERED • OFFLINE"
-                isRegistered -> "✓ REGISTERED DEVICE"
-                pairingStatus.equals("REVOKED", ignoreCase = true) -> "⛔ DEVICE REVOKED"
-                else -> "⚠️ UNREGISTERED DEVICE"
-            }
-            textSize = 13.5f; setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(if (hostOnline) CLR_GREEN else if (pairingStatus.equals("REVOKED", ignoreCase = true)) CLR_RED else if (isRegistered) CLR_CYAN else CLR_AMBER))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        topRow.addView(TextView(this).apply {
-            text = if (isLanOn) "● NETWORK READY" else "○ OFFLINE"
-            textSize = 10f; setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(if (isLanOn) CLR_CYAN else CLR_TEXT_DIM))
-        })
-        hero.addView(topRow)
-
-        hero.addView(TextView(this).apply {
-            text = if (isRegistered)
-                "$deviceName is paired with $pcName. Last confirmed sync: $lastSync"
-            else
-                "Pair this Android device with your Windows StrictRoutines app to sync records."
-            textSize = 11f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) }
-        })
-
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        val syncBtn = makeSecondaryButton("🔄 SYNC NOW", CLR_GREEN) {
-            triggerServerSync()
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) } }
-        btnRow.addView(syncBtn)
-
-        if (isRegistered) {
-
-
-
-            val revokeBtn = makeSecondaryButton("⚠️ REVOKE", CLR_RED) {
-                AlertDialog.Builder(this)
-                    .setTitle("Revoke Device Registration?")
-                    .setMessage("This will permanently unpair this Android device from $pcName. You will need to pair again to sync records.")
-                    .setPositiveButton("REVOKE") { _, _ ->
-                        db.revokeDeviceRegistration(this@MainActivity, notifyServer = true)
-                        haptic(3)
-                        Toast.makeText(this@MainActivity, "Device Registration Revoked", Toast.LENGTH_SHORT).show()
-                        refreshUi()
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6) } }
-            btnRow.addView(revokeBtn)
-        } else {
-            val detailsBtn = makeSecondaryButton("⚙️ DETAILS", CLR_CYAN) {
-                showDeviceCenterDialog()
-            }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6) } }
-            btnRow.addView(detailsBtn)
-        }
-
-        hero.addView(btnRow)
-        // 2. Connect New Device Card (Always accessible on Devices tab)
-        val connectCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = surfaceBg(CLR_SURFACE, 18, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(16) }
-        }
-
-        connectCard.addView(TextView(this).apply {
-            text = "Pair a Windows device"
-            textSize = 14f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) }
-        })
-        connectCard.addView(TextView(this).apply {
-            text = "Use the QR code or pairing code shown in the Windows Device Center."
-            textSize = 11f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) }
-        })
-
-        val scanQrBtn = makePrimaryButton("SCAN QR CODE", CLR_GREEN, widthMatchParent = true) { _ ->
-            launchBuiltInQrScanner()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) }
-        }
-        connectCard.addView(scanQrBtn)
-
-        connectCard.addView(TextView(this).apply {
-            text = "Or enter the code shown on your Windows application:"
-            textSize = 11f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
-        })
-
-        connectCard.addView(TextView(this).apply {
-            text = "PAIRING CODE (6-DIGIT PIN OR SR-XXXX-XXXX)"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_CYAN))
-            letterSpacing = 0.08f
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) }
-        })
-
-        val inlineKeyInput = EditText(this).apply {
-            hint = "Pairing code"
-            textSize = 17f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            tag = "telemetry_type"
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor(CLR_TEXT_DIM))
-            inputType = android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-            background = surfaceBg(CLR_SURFACE_LOW, 14, CLR_BORDER, 1)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            filters = arrayOf(android.text.InputFilter.AllCaps(), android.text.InputFilter.LengthFilter(16))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
-        }
-        connectCard.addView(inlineKeyInput)
-
-        val inlineFeedback = TextView(this).apply {
-            text = ""
-            textSize = 11f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor(CLR_AMBER))
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
-        }
-        connectCard.addView(inlineFeedback)
-
-        val connectDevBtn = makePrimaryButton("CONNECT DEVICE", CLR_GREEN, widthMatchParent = true) { _ ->
-            val key = inlineKeyInput.text.toString().trim()
-            if (key.length < 6) {
-                inlineFeedback.visibility = View.VISIBLE
-                inlineFeedback.setTextColor(Color.parseColor(CLR_AMBER))
-                inlineFeedback.text = "Please enter the 6-digit PIN or Pairing Code (SR-XXXX-XXXX) shown on Windows."
-                haptic(2)
-                return@makePrimaryButton
-            }
-            inlineFeedback.visibility = View.VISIBLE
-            inlineFeedback.setTextColor(Color.parseColor(CLR_CYAN))
-            inlineFeedback.text = "Scanning Wi-Fi & connecting to StrictRoutines PC..."
-            val pcEndpoint = ""
-            Thread {
-                val (ok, msg) = db.performPairingHandshake(pcEndpoint, key, this@MainActivity)
-                runOnUiThread {
-                    if (ok) {
-                        haptic(1)
-                        inlineFeedback.setTextColor(Color.parseColor(CLR_GREEN))
-                        inlineFeedback.text = "✓ $msg"
-                        triggerBotMessage("Device permanently paired with PC!", "SUCCESS")
-                        Toast.makeText(this@MainActivity, "✓ Device Connected!\n$msg", Toast.LENGTH_LONG).show()
-                        refreshUi()
+        val snapshot = DevicesPairingUi.captureSnapshot(this, db, st)
+        val devicesView = DevicesPairingUi.createView(
+            context = this,
+            initialSnapshot = snapshot,
+            callbacks = DevicesPairingUi.Callbacks(
+                onBack = {
+                    activeTab = "HOME"
+                    refreshUi()
+                },
+                onScanQrCode = {
+                    launchBuiltInQrScanner()
+                },
+                onSubmitManualPairing = { code, onStage, onComplete ->
+                    Thread({
+                        val (ok, msg) = db.performPairingHandshake(
+                            serverEndpoint = "",
+                            sessionKey = code,
+                            context = this@MainActivity,
+                            onStage = { stageKey ->
+                                DevicesPairingState.PairingStage.fromKey(stageKey)?.let(onStage)
+                            }
+                        )
+                        runOnUiThread {
+                            if (ok) {
+                                haptic(1)
+                                triggerBotMessage("Device permanently paired with PC!", "SUCCESS")
+                                Toast.makeText(this@MainActivity, "Device connected: $msg", Toast.LENGTH_LONG).show()
+                            } else {
+                                haptic(3)
+                            }
+                            onComplete(ok, msg)
+                        }
+                    }, "Windows-ManualPairing").start()
+                },
+                onSyncNow = {
+                    triggerServerSync()
+                },
+                onUpdatePcAddress = { newEndpoint ->
+                    if (db.updateServerEndpoint(newEndpoint)) {
+                        Thread({
+                            val (ok, status) = db.sendHeartbeat(this@MainActivity)
+                            runOnUiThread {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    if (ok) "Connected to PC ($status)" else "Address saved, PC currently unreachable ($status)",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                refreshUi()
+                            }
+                        }, "Windows-TestEndpoint").start()
                     } else {
-                        haptic(3)
-                        inlineFeedback.setTextColor(Color.parseColor(CLR_RED))
-                        inlineFeedback.text = "✕ $msg"
-                        Toast.makeText(this@MainActivity, "Pairing failed: $msg", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this@MainActivity, "Invalid PC address format", Toast.LENGTH_SHORT).show()
                     }
-                }
-            }.start()
-        }
-        connectCard.addView(connectDevBtn)
-
-        if (isTablet) {
-            val deviceCards = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(8)
-                }
-            }
-            hero.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = dp(8)
-            }
-            connectCard.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = dp(8)
-            }
-            deviceCards.addView(hero)
-            deviceCards.addView(connectCard)
-            contentContainer.addView(deviceCards)
-        } else {
-            hero.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
-            }
-            connectCard.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
-            }
-            contentContainer.addView(hero)
-            contentContainer.addView(connectCard)
-        }
-
-        // Strict Session Companion & Usage Access Card
-        val companionCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = surfaceBg(CLR_SURFACE, 18, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(16) }
-        }
-        val compRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
-        }
-        compRow.addView(TextView(this).apply {
-            text = "STRICT SESSION COMPANION"
-            textSize = 12f; setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_CYAN))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        val isMonitoring = AndroidStrictMonitoringService.isServiceRunning
-        val monitorState = AndroidStrictMonitoringService.currentMonitoringState
-        compRow.addView(TextView(this).apply {
-            text = if (isMonitoring) "● $monitorState" else "○ IDLE"
-            textSize = 11f; setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(if (isMonitoring) CLR_GREEN else CLR_TEXT_DIM))
-        })
-        companionCard.addView(compRow)
-
-        val hasUsage = StrictSessionUsageMonitor.hasUsagePermission(this)
-        companionCard.addView(TextView(this).apply {
-            text = if (hasUsage) "✓ Usage Access Permission Granted (UsageStats monitoring active)"
-                   else "⚠️ Usage Access Required: Strict Session mobile monitoring requires PACKAGE_USAGE_STATS permission."
-            textSize = 11f
-            setTextColor(Color.parseColor(if (hasUsage) CLR_TEXT_SECONDARY else CLR_AMBER))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
-        })
-        if (!hasUsage) {
-            companionCard.addView(makeSecondaryButton("⚙️ GRANT USAGE ACCESS", CLR_AMBER) {
-                StrictSessionUsageMonitor.openUsageAccessSettings(this@MainActivity)
-            })
-        }
-        contentContainer.addView(companionCard)
-
-        // 3. Current pairing details; credentials and network endpoints stay out of the user-facing page.
-        contentContainer.addView(sectionHeading("PAIRING STATUS"))
-        val specsCard = designCard(paddingDp = 14, cornerDp = 18).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(16) }
-        }
-        val rows = listOf(
-            Triple("This device", deviceName, CLR_TEXT_PRIMARY),
-            Triple("Platform", reg?.optString("device_type")?.takeIf { it.isNotBlank() } ?: "ANDROID", CLR_TEXT_SECONDARY),
-            Triple("Paired computer", if (isRegistered) pcName else "Not paired", if (isRegistered) CLR_TEXT_PRIMARY else CLR_TEXT_DIM),
-            Triple("Connection", when {
-                !isRegistered -> "Not registered"
-                pairingStatus.equals("ONLINE", ignoreCase = true) -> "Online"
-                pairingStatus.equals("OFFLINE", ignoreCase = true) -> "Offline"
-                pairingStatus.equals("REVOKED", ignoreCase = true) -> "Revoked"
-                else -> "Registered"
-            }, when {
-                hostOnline -> CLR_GREEN
-                pairingStatus.equals("REVOKED", ignoreCase = true) -> CLR_RED
-                isRegistered -> CLR_CYAN
-                else -> CLR_TEXT_DIM
-            }),
-            Triple("Network", if (isLanOn) "Connected" else "Offline", if (isLanOn) CLR_CYAN else CLR_TEXT_DIM),
-            Triple("Last confirmed sync", lastSync, CLR_TEXT_SECONDARY)
+                },
+                onUnpairDevice = {
+                    db.revokeDeviceRegistration(this@MainActivity, notifyServer = true)
+                    haptic(3)
+                    Toast.makeText(this@MainActivity, "Windows device unpaired. Local history preserved.", Toast.LENGTH_SHORT).show()
+                    refreshUi()
+                },
+                onOpenStrictSessionDetails = { sessionId ->
+                    val intent = Intent(this@MainActivity, StrictSessionActiveActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        putExtra("session_id", sessionId)
+                    }
+                    startActivity(intent)
+                },
+                onRequestRefresh = {
+                    refreshUi()
+                },
+                nowMsProvider = { db.authoritativeNowMs() }
+            )
         )
-        rows.forEachIndexed { _, (k, v, clr) ->
-            val r = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(6), 0, dp(6))
-            }
-            r.addView(TextView(this).apply {
-                text = k; textSize = 12f; setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            r.addView(TextView(this).apply {
-                text = v; textSize = 11.5f; setTypeface(Typeface.MONOSPACE, Typeface.NORMAL)
-                setTextColor(Color.parseColor(clr))
-            })
-            specsCard.addView(r)
-        }
-        contentContainer.addView(specsCard)
+        contentContainer.addView(devicesView)
     }
 
     private fun formatRelativeTime(timestampStr: String?): String {
@@ -7918,8 +8768,8 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         if (type.contains("PROOF")) {
             ProofApprovalReceiptDialog.show(this, db, event)
         } else {
-            AlertDialog.Builder(this).setTitle("Event Audit: " + type)
-                .setMessage(event.toString(2)).setPositiveButton("Close", null).show()
+            AlertDialog.Builder(this).setTitle(EventAuditPresentation.title(event))
+                .setMessage(EventAuditPresentation.details(event)).setPositiveButton("Close", null).show()
         }
     }
 
@@ -8029,785 +8879,713 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     // ════════════════════════════════════════════════════════
 
     private fun renderRewardsTab(st: org.json.JSONObject, score: Int) {
-        val verifiedScore = st.optInt("verified_points", score).coerceAtMost(100)
-        val provisionalPoints = st.optInt("provisional_points", 0).coerceAtLeast(0)
-        val currentStreak = st.optInt("streak_days", 0).coerceAtLeast(0)
-        val threshold = DisciplineScoringRules.CONFIGURED_RESTRICTED_APPS
-            .firstOrNull { it.displayName == "YouTube" }?.requiredScore ?: 80
-        val remoteLocks = db.getRemoteAppLocks()
-        val youtubeAllowed = !DisciplineScoringRules.evaluateRestrictionDecision(score, "YouTube", appLocks = remoteLocks, isEducationalUnlockActive = db.isEducationalUnlockActive()).isRestricted
-        val instagramAllowed = !DisciplineScoringRules.evaluateRestrictionDecision(score, "Instagram", appLocks = remoteLocks).isRestricted
-        val isTablet = isWideLayout()
+        gymModeCountdownRunnable?.let { uiHandler.removeCallbacks(it) }
+        gymModeCountdownRunnable = null
 
-        contentContainer.addView(sectionHeading("TODAY'S REWARD STATUS", db.nowDate()))
-        val summary = designCard(paddingDp = 16, cornerDp = 18).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
-            }
-        }
-        val summaryTop = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val scoreColumn = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        scoreColumn.addView(TextView(this).apply {
-            text = "VERIFIED DISCIPLINE SCORE"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            letterSpacing = 0.06f
-        })
-        scoreColumn.addView(TextView(this).apply {
-            text = "$verifiedScore / 100 pts"
-            textSize = 25f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(scoreColor(verifiedScore)))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(3)
-            }
-        })
-        summaryTop.addView(scoreColumn)
-        val streakBlock = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-        }
-        streakBlock.addView(TextView(this).apply {
-            text = "CURRENT STREAK"
-            textSize = 9f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            gravity = Gravity.END
-        })
-        streakBlock.addView(TextView(this).apply {
-            text = "$currentStreak days"
-            textSize = 16f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_CYAN))
-            gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(4)
-            }
-        })
-        summaryTop.addView(streakBlock)
-        summary.addView(summaryTop)
-        val thresholdText = "Music unlocks at 60 • YouTube & Instagram at 80"
-        summary.addView(TextView(this).apply {
-            text = thresholdText
-            textSize = 10.5f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
-            }
-        })
-        summary.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = threshold.coerceAtLeast(1)
-            progress = verifiedScore.coerceIn(0, max)
-            progressTintList = ColorStateList.valueOf(Color.parseColor(CLR_GREEN))
-            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor(CLR_SURFACE_LOW))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6)).apply {
-                topMargin = dp(9)
-            }
-        })
-        if (provisionalPoints > 0) {
-            summary.addView(TextView(this).apply {
-                text = "+$provisionalPoints provisional points pending confirmation"
-                textSize = 10f
-                setTextColor(Color.parseColor(CLR_CYAN))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(7)
-                }
-            })
-        }
-        contentContainer.addView(summary)
-
-        contentContainer.addView(sectionHeading("APP PRIVILEGES", "${DisciplineScoringRules.CONFIGURED_RESTRICTED_APPS.map { it.displayName }.distinct().size} configured"))
-        val isGymModeActive = db.isGymModeMusicAllowed()
-        val privilegeList = listOf(
-            Triple("▶", "YouTube", youtubeAllowed),
-            Triple("◎", "Instagram", instagramAllowed),
-            Triple("♫", "Samsung Music", !DisciplineScoringRules.evaluateRestrictionDecision(score, "Samsung Music", appLocks = remoteLocks, isGymModeActive = isGymModeActive).isRestricted),
-            Triple("♫", "Spotify", !DisciplineScoringRules.evaluateRestrictionDecision(score, "Spotify", appLocks = remoteLocks, isGymModeActive = isGymModeActive).isRestricted)
-        ).filter { entry ->
-            DisciplineScoringRules.CONFIGURED_RESTRICTED_APPS.any { it.displayName == entry.second }
-        }
-        val privilegeCards = privilegeList.map { (icon, brand, allowed) ->
-            val appThreshold = DisciplineScoringRules.CONFIGURED_RESTRICTED_APPS
-                .firstOrNull { it.displayName == brand }?.requiredScore ?: threshold
-            val card = designCard(paddingDp = if (isTablet) 14 else 10, cornerDp = 16, strokeHex = if (allowed) CLR_GREEN else CLR_BORDER).apply {
-                layoutParams = if (isTablet) {
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { bottomMargin = dp(8) }
-                } else {
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
-                }
-                applySpringTouch(scaleDown = 0.98f) { testAppAccessDialog(brand, score, allowed) }
-            }
-            val titleRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            titleRow.addView(TextView(this).apply {
-                text = icon
-                textSize = 17f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(if (brand == "YouTube") "#FF6B6B" else "#D889FF"))
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(10) }
-            })
-            titleRow.addView(TextView(this).apply {
-                text = brand
-                textSize = 14f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            titleRow.addView(designStatusPill(if (allowed) "AVAILABLE" else "RESTRICTED", if (allowed) CLR_GREEN else CLR_TEXT_SECONDARY))
-            card.addView(titleRow)
-            val isGymUnlockedThisApp = isGymModeActive && (brand == "Samsung Music" || brand == "Spotify")
-            card.addView(TextView(this).apply {
-                visibility = if (isTablet) View.VISIBLE else View.GONE
-                text = if (isGymUnlockedThisApp) "Unlocked by active GYM Mode music session."
-                    else if (allowed) "Access is currently permitted by the active restriction state."
-                    else "$appThreshold verified points required; active restrictions remain in effect."
-                textSize = 10.5f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(8)
-                }
-            })
-            card.addView(TextView(this).apply {
-                text = if (isGymUnlockedThisApp) "Unlocked via GYM Mode"
-                else if (!isTablet) {
-                    if (allowed) "Unlocked • $appThreshold-point threshold"
-                    else "Unlocks at $appThreshold • ${(appThreshold - verifiedScore).coerceAtLeast(0)} points remaining"
-                } else if (verifiedScore >= appThreshold) "Score threshold met" else "${appThreshold - verifiedScore} verified points to threshold"
-                textSize = 9.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(if (allowed) CLR_GREEN else CLR_CYAN))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(7)
-                }
-            })
-            card
-        }
-        if (privilegeCards.isEmpty()) {
-            contentContainer.addView(buildEmptyState("◈", "No configured privileges", "Configured app privileges will appear here."))
-        } else if (isTablet) {
-            privilegeCards.chunked(2).forEach { pair ->
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.TOP
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                }
-                pair.forEachIndexed { index, card ->
-                    if (index > 0) (card.layoutParams as? LinearLayout.LayoutParams)?.leftMargin = dp(8)
-                    row.addView(card)
-                }
-                contentContainer.addView(row)
-            }
-        } else {
-            privilegeCards.forEach { contentContainer.addView(it) }
-        }
-
-        // ── Single-Video YouTube Reward Section ──
-        contentContainer.addView(renderSingleVideoRewardSection(isTablet))
-
-        // ── GYM Mode Section ──
-        contentContainer.addView(renderGymModeSection(isTablet))
-
-        // Streak milestone row adapted from StrictFocus, driven by the user's actual saved streak.
-        contentContainer.addView(sectionHeading("STREAK MILESTONES", "$currentStreak day streak"))
-        val milestonesCard = designCard(paddingDp = 14, cornerDp = 16).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-        }
-        milestonesCard.addView(TextView(this).apply {
-            text = "Discipline milestones"
-            textSize = 14f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
-        })
-        val milestoneRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        listOf(7 to "Recruit", 14 to "Enforcer", 30 to "Iron Will").forEachIndexed { index, milestone ->
-            val (days, title) = milestone
-            val unlocked = currentStreak >= days
-            val badge = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(dp(5), dp(9), dp(5), dp(9))
-                background = surfaceBg(CLR_ELEVATED, 12, if (unlocked) CLR_GREEN else CLR_BORDER, 1)
-                contentDescription = "$days day milestone: $title, ${if (unlocked) "unlocked" else "locked"}"
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (index > 0) leftMargin = dp(8)
-                }
-            }
-            badge.addView(TextView(this).apply {
-                text = if (unlocked) "✦" else "✧"
-                textSize = 18f
-                gravity = Gravity.CENTER
-                setTextColor(Color.parseColor(if (unlocked) CLR_GREEN else CLR_TEXT_DIM))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(3)
-                }
-            })
-            badge.addView(TextView(this).apply {
-                text = "$days DAYS"
-                textSize = 10f
-                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-                tag = "telemetry_type"
-                gravity = Gravity.CENTER
-                setTextColor(Color.parseColor(if (unlocked) CLR_GREEN else CLR_TEXT_SECONDARY))
-            })
-            badge.addView(TextView(this).apply {
-                text = title
-                textSize = 9.5f
-                gravity = Gravity.CENTER
-                setTextColor(Color.parseColor(CLR_TEXT_DIM))
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-            milestoneRow.addView(badge)
-        }
-        milestonesCard.addView(milestoneRow)
-        contentContainer.addView(milestonesCard)
-
-        val events = db.getScoreEvents(db.nowDate(), isDevMode)
-        contentContainer.addView(sectionHeading("TODAY'S POINT ACTIVITY", if (events.length() > 0) "${events.length()} events" else ""))
-        if (events.length() == 0) {
-            val emptyActivity = designCard(orientation = LinearLayout.HORIZONTAL, paddingDp = 12, cornerDp = 14).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(8)
-                }
-            }
-            emptyActivity.addView(TextView(this).apply {
-                text = "✦"
-                textSize = 16f
-                setTextColor(Color.parseColor(CLR_CYAN))
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(10) }
-            })
-            val emptyActivityCopy = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            emptyActivityCopy.addView(TextView(this).apply {
-                text = "No point activity yet"
-                textSize = 12f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-            })
-            emptyActivityCopy.addView(TextView(this).apply {
-                text = "Completed tasks and verified submissions will appear here."
-                textSize = 10f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(2)
-                }
-            })
-            emptyActivity.addView(emptyActivityCopy)
-            contentContainer.addView(emptyActivity)
-        } else {
-            val firstRecent = (events.length() - 10).coerceAtLeast(0)
-            for (i in events.length() - 1 downTo firstRecent) {
-                val event = events.getJSONObject(i)
-                val eventType = event.optString("event_type", "Score event")
-                val row = buildEventRow(
-                    event.optString("timestamp"),
-                    LedgerSyncRules.transactionTitle(eventType),
-                    event.optString("description"),
-                    event.optInt("points")
-                ) {
+        val rewardsView = RewardsDashboardUi.createLiveView(
+            context = this,
+            db = db,
+            st = st,
+            score = score,
+            isAdminMode = isAdminMode,
+            isDevMode = isDevMode,
+            callbacks = RewardsDashboardUi.Callbacks(
+                onOpenNotifications = {
+                    val notifStatus = DisciplinePermissionManager.evaluateCapabilityStatus(
+                        this@MainActivity,
+                        PermissionCapability.NOTIFICATIONS
+                    )
+                    if (notifStatus != CapabilityStatus.GRANTED) {
+                        DisciplinePermissionManager.requestCapabilityFromSystem(
+                            this@MainActivity,
+                            PermissionCapability.NOTIFICATIONS,
+                            onGranted = { refreshUi() }
+                        )
+                    } else {
+                        showTodaysSummaryDialog()
+                    }
+                },
+                onOpenProfile = {
+                    activeTab = "PROFILE"
+                    refreshUi()
+                },
+                onOpenFullPointsHistory = {
+                    activeTab = "TRANSACTIONS"
+                    refreshUi()
+                },
+                onOpenEventAudit = { event ->
                     showEventAudit(event)
+                },
+                onChooseMonitoredApps = {
+                    DisciplinePermissionManager.showTargetAppMonitoringSettings(this@MainActivity)
+                },
+                onOpenEnforcementSettings = { openUsageAccess ->
+                    RewardsDashboardUi.openEnforcementSettings(this@MainActivity, openUsageAccess)
+                },
+                onShowGymProof = { targetGym ->
+                    showGymProofDialog(targetGym)
+                },
+                onActivateGymMode = { gymActivityId, onResult ->
+                    showGymLocationPickerThenRun { chosenPlace, fix ->
+                        Thread({
+                            val res = db.activateGymMode(
+                                gymActivityId,
+                                context = this@MainActivity,
+                                gymPlaceId = chosenPlace?.placeId.orEmpty(),
+                                gymPlaceName = chosenPlace?.placeName.orEmpty(),
+                                locationContext = fix?.toJson()
+                            )
+                            runOnUiThread { onResult(res) }
+                        }, "GymMode-Activate").start()
+                    }
+                },
+                onDeactivateGymModeEarly = {
+                    gymModeCountdownRunnable?.let { uiHandler.removeCallbacks(it) }
+                    db.deactivateGymModeEarly(context = this@MainActivity)
+                    Toast.makeText(this@MainActivity, "GYM Mode music access deactivated.", Toast.LENGTH_SHORT).show()
+                    refreshUi()
+                },
+                onAttachDailyGymDecision = { container, date ->
+                    addDailyGymDecisionViews(container, date, "Gym today")
+                },
+                onTestAppAccess = { appName, allowed ->
+                    testAppAccessDialog(appName, score, allowed)
+                },
+                onRequestRefresh = {
+                    refreshUi()
                 }
-                contentContainer.addView(row)
-            }
-        }
-
-        contentContainer.addView(sectionHeading("PERMISSIONS"))
-        val hasUsage = TargetAppMonitoringPolicy.canReadUsage(this)
-        val permCard = designCard(orientation = LinearLayout.HORIZONTAL, paddingDp = 14, cornerDp = 16, strokeHex = if (hasUsage) CLR_GREEN else CLR_BORDER).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2)
-                bottomMargin = dp(10)
-            }
-        }
-        val permInfo = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        permInfo.addView(TextView(this).apply {
-            text = "OPTIONAL APP MONITORING"
-            textSize = 12.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-        })
-        permInfo.addView(TextView(this).apply {
-            text = TargetAppMonitoringPolicy.monitoringStatus(this@MainActivity)
-            textSize = 10f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(3)
-            }
-        })
-        permCard.addView(permInfo)
-        permCard.addView(makeSecondaryButton("CHOOSE APPS", if (hasUsage) CLR_GREEN else CLR_CYAN) {
-            DisciplinePermissionManager.showTargetAppMonitoringSettings(this)
-        })
-        contentContainer.addView(permCard)
-
-        // Accessibility Enforcement & Grace Status Card (Section 7)
-        val graceStatus = AccessibilityGraceManager.getUiStatus(this)
-        val accEnabled = HardwareDeviceVerifier.isAccessibilityServiceEnabled(this, StrictAccessibilityService::class.java)
-        val isAccConnected = StrictAccessibilityService.activeInstance != null
-
-        val strokeColor = when {
-            graceStatus.statusText.startsWith("Penalty recorded") -> CLR_AMBER
-            graceStatus.isInterrupted -> CLR_AMBER
-            accEnabled && isAccConnected -> CLR_GREEN
-            else -> CLR_BORDER
-        }
-
-        val accCard = designCard(orientation = LinearLayout.VERTICAL, paddingDp = 14, cornerDp = 16, strokeHex = strokeColor).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2)
-                bottomMargin = dp(10)
-            }
-        }
-
-        val accHeaderRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-
-        val accTitleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        accTitleCol.addView(TextView(this).apply {
-            text = "ACCESSIBILITY ENFORCEMENT & MONITORING"
-            textSize = 12.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-        })
-
-        accTitleCol.addView(TextView(this).apply {
-            text = graceStatus.statusText
-            textSize = 10.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(if (graceStatus.isInterrupted) CLR_AMBER else if (accEnabled && isAccConnected) CLR_GREEN else CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(3)
-            }
-        })
-        accHeaderRow.addView(accTitleCol)
-
-        val btnLabel = when {
-            graceStatus.missingAccessType == AccessibilityGraceManager.MISSING_TYPE_USAGE_ACCESS -> "USAGE ACCESS"
-            graceStatus.missingAccessType == AccessibilityGraceManager.MISSING_TYPE_BOTH -> "SETTINGS"
-            else -> "ACCESSIBILITY"
-        }
-        val settingsBtn = makeSecondaryButton(btnLabel, if (graceStatus.isInterrupted) CLR_AMBER else CLR_CYAN) {
-            try {
-                val intent = if (graceStatus.missingAccessType == AccessibilityGraceManager.MISSING_TYPE_USAGE_ACCESS) {
-                    Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
-                } else {
-                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                }
-                startActivity(intent.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
-            } catch (_: Exception) {}
-        }
-        accHeaderRow.addView(settingsBtn)
-        accCard.addView(accHeaderRow)
-
-        if (graceStatus.isInterrupted && graceStatus.interruptedAtWallMs > 0L) {
-            val sdf = java.text.SimpleDateFormat("HH:mm:ss", Locale.US)
-            val detailsTv = TextView(this).apply {
-                text = "Interrupted: ${sdf.format(java.util.Date(graceStatus.interruptedAtWallMs))}  |  Grace deadline: ${sdf.format(java.util.Date(graceStatus.graceDeadlineWallMs))}\nConfirmed usage: ${graceStatus.confirmedUsageDurationMs / 1000}s  |  Penalties: ${graceStatus.recordedPenaltyPoints} point(s)"
-                textSize = 9.5f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(8)
-                }
-            }
-            accCard.addView(detailsTv)
-        }
-
-        contentContainer.addView(accCard)
+            )
+        )
+        contentContainer.addView(rewardsView)
     }
 
     // ════════════════════════════════════════════════════════
     // PROFILE TAB
     // ════════════════════════════════════════════════════════
 
+    internal fun showFaceBiometricSecurityDialog() {
+        val status = FaceTemplateStore.getPublicStatus(this)
+        val pal = EverydayTropicalTheme.palette(this)
+        if (!status.enrolled) {
+            startActivityForResult(
+                Intent(this, FaceRegistrationActivity::class.java),
+                FaceRegistrationActivity.REQUEST_CODE
+            )
+            return
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            background = surfaceBg(pal.surfaceSolid, 16, pal.accentGold, 1)
+        }
+        container.addView(TextView(this).apply {
+            text = "Registered Face Protection"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = EverydayTropicalTheme.serifBold(this@MainActivity)
+            setTextColor(Color.parseColor(pal.textPrimary))
+        })
+        container.addView(TextView(this).apply {
+            text = "One AES-256-GCM encrypted face template is active (${status.registeredAtIso.take(19)} · ${status.frameCount} live frames).\n\nReplacing or deleting your registered face requires Administrator PIN confirmation."
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(Color.parseColor(pal.textSecondary))
+            setPadding(0, dp(8), 0, dp(14))
+        })
+
+        val pinInput = EditText(this).apply {
+            hint = "Administrator PIN"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            setTextColor(Color.parseColor(pal.textPrimary))
+            setHintTextColor(Color.parseColor(pal.textDim))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = surfaceBg(pal.elevated, 10, pal.border, 1)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(12)
+            }
+        }
+        container.addView(pinInput)
+
+        var dlg: AlertDialog? = null
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        btnRow.addView(TropicalDesignComponents.primaryButton(this, "Replace Face", useGold = true) {
+            val pin = pinInput.text?.toString().orEmpty().trim()
+            if (!db.verifyAdminPin(pin)) {
+                Toast.makeText(this, "Incorrect Administrator PIN.", Toast.LENGTH_SHORT).show()
+                return@primaryButton
+            }
+            dlg?.dismiss()
+            startActivityForResult(
+                Intent(this, FaceRegistrationActivity::class.java).apply {
+                    putExtra(FaceRegistrationActivity.EXTRA_ADMIN_REPLACE_AUTHORIZED, true)
+                    putExtra(FaceRegistrationActivity.EXTRA_ADMIN_PIN, pin)
+                    putExtra(FaceRegistrationActivity.EXTRA_REPLACE_REASON, "Admin-authorized biometric template replacement")
+                },
+                FaceRegistrationActivity.REQUEST_CODE
+            )
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+        })
+        btnRow.addView(TropicalDesignComponents.destructiveButton(this, "Delete") {
+            val pin = pinInput.text?.toString().orEmpty().trim()
+            if (!db.verifyAdminPin(pin)) {
+                Toast.makeText(this, "Incorrect Administrator PIN.", Toast.LENGTH_SHORT).show()
+                return@destructiveButton
+            }
+            Thread {
+                val (ok, msg) = FaceTemplateStore.deleteOnBackendAndLocal(this, adminPin = pin, actor = "administrator")
+                uiHandler.post {
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    if (ok) {
+                        dlg?.dismiss()
+                        refreshUi()
+                    }
+                }
+            }.start()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f)
+        })
+        container.addView(btnRow)
+
+        dlg = AlertDialog.Builder(this).setView(container).create().apply {
+            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            show()
+        }
+    }
+
     private fun renderProfileTab(st: org.json.JSONObject, score: Int) {
         val levelTitle = DisciplineScoringRules.evaluateDisciplineLevel(score * 3)
-
-        // Profile header
-        val profileHero = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(20), dp(28), dp(20), dp(24))
-            background = gradientBg(CLR_SURFACE_LOW, CLR_SURFACE, 28)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        }
-        val avatarImg = ImageView(this).apply {
-            setImageResource(R.drawable.app_logo)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            background = surfaceBg(CLR_ELEVATED, 99, CLR_INDIGO, 2)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            layoutParams = LinearLayout.LayoutParams(dp(80), dp(80)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(14)
-            }
-        }
-        avatarImg.scaleX = 0f; avatarImg.scaleY = 0f
-        profileHero.addView(avatarImg)
-        avatarImg.animate().scaleX(1f).scaleY(1f).setDuration(DUR_SPRING)
-            .setInterpolator(OvershootInterpolator(1.8f)).start()
-
-        val userName = db.getUserDisplayName()
-        profileHero.addView(TextView(this).apply {
-            text = userName; textSize = 20f; setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE); gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(2) }
-        })
-        profileHero.addView(TextView(this).apply {
-            text = "PRIMARY ADMINISTRATOR • $levelTitle"; textSize = 11f; setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_INDIGO)); gravity = Gravity.CENTER
-            letterSpacing = 0.08f
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) }
-        })
-
-        // Stat row
-        val statRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        listOf(
-            Triple(score.toString(), "Score", scoreColor(score)),
-            Triple("${st.optInt("hourly_completed", 0)}", "Hours", CLR_BLUE),
-            Triple("${st.optInt("streak_days", 0)}d", "Streak", CLR_GREEN)
-        ).forEachIndexed { i, (value, label, color) ->
-            if (i > 0) {
-                statRow.addView(View(this).apply {
-                    background = surfaceBg(CLR_TEXT_DIM, 2)
-                    layoutParams = LinearLayout.LayoutParams(dp(1), dp(32))
-                })
-            }
-            val statCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            statCol.addView(TextView(this).apply {
-                text = value; textSize = 22f; setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(color)); gravity = Gravity.CENTER
-            })
-            statCol.addView(TextView(this).apply {
-                text = label; textSize = 9f; setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY)); gravity = Gravity.CENTER
-                letterSpacing = 0.06f
-            })
-            statRow.addView(statCol)
-        }
-        profileHero.addView(statRow)
-        contentContainer.addView(profileHero)
-        contentContainer.addView(DemoAccessSettingsCard.create(this) { db.getScore(db.nowDate(), false) })
-        contentContainer.addView(StrictRecordsPowerSettingsCard.create(this) { refreshUi() })
-        contentContainer.addView(AiHealthSettingsCard.create(this) { refreshUi() })
-
-        // Settings rows
         val nextDayState = db.getNextDayScheduleState()
         val nextDateStr = nextDayState.optString("schedule_date", db.getNextCalendarDate())
         val isNextDayLocked = nextDayState.optBoolean("is_locked", false)
         val todayDate = db.nowDate()
-        val (canEditBath, editBathReason) = db.canEditTodayBathPlan(todayDate)
         val isBathPlanConfirmed = db.isBathScheduleConfirmed(todayDate)
         val bathPlan = if (isBathPlanConfirmed) db.getDailyBathPlan(todayDate) else null
         val committedBathTimesDisplay = bathPlan?.optJSONArray("selected_bath_times")?.let { arr ->
             (0 until arr.length()).map { DisciplineScoringRules.formatTime12h(arr.optString(it)) }.joinToString(", ")
         } ?: ""
 
-        val bathSettingsTitle = if (isBathPlanConfirmed) "🚿 Today's Bath Plan (Locked)" else "🚿 Configure Today's Bath Plan"
-        val bathSettingsSubtitle = if (!isBathPlanConfirmed) {
-            "Today's plan unconfirmed • Tap to configure"
-        } else {
-            if (committedBathTimesDisplay.isNotBlank()) "Today's bath time is locked ($committedBathTimesDisplay)" else "Today's bath time is locked"
-        }
-        contentContainer.addView(sectionHeading("SETTINGS"))
-        contentContainer.addView(GymRoutineUi.createEntry(this, db) { showDeviceCenterDialog() })
-        listOf(
-            Triple("📅 Strict Calendar", "Monthly view • Daily schedules, Gym routine & verifications") {
-                StrictCalendarUi.showCalendar(this, db)
-            },
-            Triple("📅 Schedule & Routine",
-                if (isNextDayLocked) "Tomorrow ($nextDateStr) • LOCKED (SCHEDULED)" else "Configure tomorrow ($nextDateStr) • Wake-Up 6:00–10:00 AM") {
-                showNextDayRoutinePlannerDialog()
-            },
-            Triple(bathSettingsTitle, bathSettingsSubtitle) {
-                showBathScheduleConfirmationDialog(isEditing = isBathPlanConfirmed)
-            },
-            Triple("▦ Widgets", "Home-screen previews, sizes, content and appearance") {
-                startActivity(Intent(this, StrictWidgetConfigurationActivity::class.java))
-            },
-            Triple("🎵 Wake-up Music",
-                WakeUpMusicManager.getCurrentTrack(this)?.let {
-                    val lockMsg = if (WakeUpMusicManager.isSelectionLocked(this)) "Locked until ${it.lockUntilDate}" else "Selection available"
-                    "${it.title} • $lockMsg"
-                } ?: "Default motivation track • Monthly locked selection") {
-                showWakeUpMusicSettingsDialog()
-            },
-            Triple("🛡 Mode", if (isDevMode) "Developer mode active" else "Production mode") {
-                isDevMode = !isDevMode; refreshUi()
-            },
-            Triple("📊 Selected-App Monitoring", TargetAppMonitoringPolicy.monitoringStatus(this)) {
-                DisciplinePermissionManager.showTargetAppMonitoringSettings(this)
-            },
-            Triple("⏱ Scheduler & Alarm Diagnostics", "Next window, alarms, permissions & boot recovery") {
-                showSchedulerDiagnosticsDialog()
-            },
-            Triple("🛡 Permissions & Access Center", "${DisciplinePermissionManager.getGrantedCount(this)}/${DisciplinePermissionManager.getTotalCount()} Verified") {
-                DisciplinePermissionManager.showPermissionSetupSheet(this) { refreshUi() }
-            },
-            Triple("🔑 Admin Console & Permissions", if (db.isDefaultAdminPin()) "Initial key (1234) active • PIN required" else "Protected admin controls • PIN required") {
-                promptAdminPinDialog()
-            },
-            Triple("⚙️ Change Admin Access Key", if (db.isDefaultAdminPin()) "Initial setup key (1234) • Change key" else "Custom security PIN configured") {
-                promptChangeAdminPinDialog()
-            },
-            Triple("📱 Device Center & PC Pairing", if (db.isDeviceRegistered()) "● Registered" else "○ Not Paired") {
-                showDeviceCenterDialog()
-            },
-            Triple("🔄 Sync Mesh", "Force sync records with PC") { triggerServerSync() },
-            Triple("🐞 Report a Bug", "Submit an issue, unexpected behavior, or diagnostic logs") {
-                showReportBugDialog()
-            }
-        ).forEach { (title, sub, action) ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = surfaceBg(CLR_SURFACE, 18)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
-                applySpringTouch { action() }
-            }
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            col.addView(TextView(this).apply {
-                text = title; textSize = 14f; setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-            })
-            col.addView(TextView(this).apply {
-                text = sub; textSize = 10.5f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            })
-            row.addView(col)
-            row.addView(TextView(this).apply {
-                text = "›"; textSize = 18f
-                setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            })
-            contentContainer.addView(row)
-        }
+        val track = WakeUpMusicManager.getCurrentTrack(this)
+        val musicTitle = track?.title ?: "Default motivation track"
+        val musicLockNote = track?.let {
+            if (WakeUpMusicManager.isSelectionLocked(this)) "Locked until ${it.lockUntilDate}" else "Selection available"
+        } ?: "Monthly locked selection"
 
-        // Consolidated All Verification Settings
-        contentContainer.addView(sectionHeading("ALL VERIFICATION SETTINGS"))
-        listOf(
-            Triple("🧪 Test Wake-Up Verification", "Practice 3-step verification • Camera, earbuds & audio (zero score impact)") {
-                WakeUpVerificationController.showWakeUpVerificationDialog(this, db, isDevMode = true) { refreshUi() }
-            },
-            Triple("🌙 Test Mi Sleep Data Demo", "Upload Mi Fitness screenshot • Test OCR extraction & algorithm points (zero score impact)") {
-                MiFitnessSleepController.showSleepDemoTestDialog(this, db)
-            },
-            Triple("🏋️ Mi Fitness Gym Sandbox", "Upload workout screenshot • Test OCR extraction, metrics & session matching (zero score impact)") {
-                MiFitnessGymWorkoutController.showGymWorkoutDemoTestDialog(this, db)
-            },
-            Triple("🤖 Taufa AI Validation Demo", "Test Hourly Attendance AI evaluation • Category, description & up to 10 photos (zero score impact)") {
-                showTaufaAiValidationDemoDialog()
-            },
-            Triple("🔍 Test Image & Text Analysis", "Diagnostic mode • Test multi-image OCR & visual duplicate checks (zero score impact)") {
-                showImageAnalysisDiagnosticsDialog()
-            },
-            Triple("🎧 Configured Earbuds", db.getEarbudsConfig()) {
-                DisciplinePermissionManager.showEarbudsSelectionDialog(this) { refreshUi() }
-            },
-            Triple("🔬 Internal Diagnostics & Test", "Hardware checks, LAN ping & YouTube test") {
-                DisciplinePermissionManager.showDiagnosticsScreen(this, score) { refreshUi() }
+        val auditItems = DisciplinePermissionManager.evaluateAllCapabilitiesAudit(this, db)
+        val capabilities = auditItems.map { item ->
+            val layers = buildString {
+                append("Permission: ").append(if (item.permissionGranted) "Granted" else "Not granted")
+                item.serviceRunning?.let { append(" · Service: ").append(if (it) "Running" else "Stopped") }
+                item.serviceOperational?.let { append(" · Operational: ").append(if (it) "Yes" else "No") }
+                item.backendAckReceived?.let { append(" · Sync Ack: ").append(if (it) "Received" else "Pending") }
             }
-        ).forEach { (title, sub, action) ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = surfaceBg(CLR_SURFACE, 18)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
-                applySpringTouch { action() }
+            val badgeTone = when (item.state) {
+                VerificationBadgeState.VERIFIED -> TropicalDesignComponents.BadgeTone.SUCCESS
+                VerificationBadgeState.ACTION_REQUIRED -> TropicalDesignComponents.BadgeTone.GOLD
+                VerificationBadgeState.NOT_GRANTED, VerificationBadgeState.ERROR -> TropicalDesignComponents.BadgeTone.WARNING
+                VerificationBadgeState.CHECKING -> TropicalDesignComponents.BadgeTone.GOLD
+                VerificationBadgeState.NOT_AVAILABLE, VerificationBadgeState.UNKNOWN -> TropicalDesignComponents.BadgeTone.NEUTRAL
             }
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            col.addView(TextView(this).apply {
-                text = title; textSize = 14f; setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-            })
-            col.addView(TextView(this).apply {
-                text = sub; textSize = 10.5f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            })
-            row.addView(col)
-            row.addView(TextView(this).apply {
-                text = "›"; textSize = 18f
-                setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            })
-            contentContainer.addView(row)
-        }
-
-        // Hardware & Capability Diagnostics
-        contentContainer.addView(sectionHeading("HARDWARE & CAPABILITY DIAGNOSTICS"))
-        val camGranted = DisciplinePermissionManager.isGranted(this, PermissionCapability.CAMERA)
-        val btGranted = DisciplinePermissionManager.isGranted(this, PermissionCapability.BLUETOOTH)
-        val usageGranted = DisciplinePermissionManager.isGranted(this, PermissionCapability.USAGE_STATS)
-        val notifGranted = DisciplinePermissionManager.isGranted(this, PermissionCapability.NOTIFICATIONS)
-        val alarmGranted = DisciplinePermissionManager.isGranted(this, PermissionCapability.EXACT_ALARM)
-        val battGranted = DisciplinePermissionManager.isGranted(this, PermissionCapability.BATTERY_OPTIMIZATION)
-        val musicNotifGranted = StrictMediaNotificationListener.isNotificationAccessGranted(this)
-        val btList = HardwareDeviceVerifier.getConnectedBluetoothAudioDevices(this)
-
-        val diagCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = surfaceBg(CLR_SURFACE, 20)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        data class DiagItem(val label: String, val status: String, val isOk: Boolean, val onAction: () -> Unit)
-        listOf(
-            DiagItem("📷 Camera Capability", if (camGranted) "GRANTED ✓" else "TAP TO GRANT ⚠", camGranted) {
-                DisciplinePermissionManager.ensureCapability(this, PermissionCapability.CAMERA, "Diagnostics Test") { refreshUi() }
-            },
-            DiagItem("🎧 Bluetooth Earphones", if (btGranted) "GRANTED ✓ (${if (btList.isNotEmpty()) btList.first() else "No audio device"})" else "TAP TO GRANT ⚠", btGranted) {
-                DisciplinePermissionManager.ensureCapability(this, PermissionCapability.BLUETOOTH, "Diagnostics Test") { refreshUi() }
-            },
-            DiagItem("📊 Selected-App Monitoring", TargetAppMonitoringPolicy.monitoringStatus(this), usageGranted) {
-                DisciplinePermissionManager.showTargetAppMonitoringSettings(this)
-            },
-            DiagItem("🎵 Background Music Restriction", if (musicNotifGranted) "ACTIVE ✓" else "TAP TO CONFIGURE (MEDIA LISTENER)", musicNotifGranted) {
-                DisciplinePermissionManager.ensureCapability(this, PermissionCapability.NOTIFICATION_LISTENER, "Background Music Restriction") { refreshUi() }
-            },
-            DiagItem("🔔 Discipline Alerts", if (notifGranted) "GRANTED ✓" else "TAP TO GRANT ⚠", notifGranted) {
-                DisciplinePermissionManager.ensureCapability(this, PermissionCapability.NOTIFICATIONS, "Diagnostics Test") { refreshUi() }
-            },
-            DiagItem("⏰ Exact Alarm Scheduling", if (alarmGranted) "GRANTED ✓" else "TAP TO GRANT ⚠", alarmGranted) {
-                DisciplinePermissionManager.ensureCapability(this, PermissionCapability.EXACT_ALARM, "Diagnostics Test") { refreshUi() }
-            },
-            DiagItem("⚡ Battery Optimization", if (battGranted) "EXEMPT ✓" else "TAP TO EXEMPT ⚠", battGranted) {
-                DisciplinePermissionManager.ensureCapability(this, PermissionCapability.BATTERY_OPTIMIZATION, "Diagnostics Test") { refreshUi() }
-            },
-            DiagItem("📁 Audit Evidence Store", db.exportLocalEvidencePackage(db.nowDate(), isDevMode).name, true) {}
-        ).forEach { item ->
-            val stackDiagnostic = DiagnosticLayoutRules.itemStacked(resources.displayMetrics.widthPixels / resources.displayMetrics.density - 64f, resources.configuration.fontScale, item.status.length)
-            val r = LinearLayout(this).apply {
-                orientation = if (stackDiagnostic) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
-                applySpringTouch { item.onAction() }
-            }
-            r.addView(TextView(this).apply {
-                text = item.label; textSize = 12f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                layoutParams = if (stackDiagnostic) LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                    else LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3f)
-            })
-            r.addView(TextView(this).apply {
-                text = item.status; textSize = 11f; setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(if (item.isOk) CLR_GREEN else CLR_AMBER))
-                maxLines = Int.MAX_VALUE
-                setSingleLine(false)
-                ellipsize = null
-                gravity = if (stackDiagnostic) Gravity.START else Gravity.END
-                layoutParams = if (stackDiagnostic) LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) }
-                    else LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f).apply { leftMargin = dp(12) }
-            })
-            diagCard.addView(r)
-        }
-        contentContainer.addView(diagCard)
-
-        // Administration & Control
-        contentContainer.addView(sectionHeading("ADMINISTRATION & CONTROL"))
-        val adminCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = surfaceBg(CLR_SURFACE, 20, if (isAdminMode) CLR_GREEN else CLR_INDIGO, 1)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(20) }
-            applySpringTouch {
-                if (isAdminMode) {
-                    activeTab = "ADMIN"
-                    refreshUi()
-                } else {
-                    promptAdminPinDialog()
+            SettingsHubUi.CapabilityStatusItem(
+                label = item.label,
+                status = item.explanation,
+                isOk = item.state == VerificationBadgeState.VERIFIED,
+                isRequired = item.isRequired,
+                stateLabel = item.state.label,
+                badgeTone = badgeTone,
+                operationalDetails = layers,
+                lastVerifiedLabel = DisciplinePermissionManager.formatVerifiedTimestamp(item.lastVerifiedMs),
+                actionLabel = item.repairLabel
+            ) {
+                when (item.capability) {
+                    PermissionCapability.USAGE_STATS -> DisciplinePermissionManager.showTargetAppMonitoringSettings(this)
+                    PermissionCapability.BLUETOOTH -> {
+                        if (item.permissionGranted && !HardwareDeviceVerifier.isBluetoothAdapterEnabled(this)) {
+                            DisciplinePermissionManager.requestEnableBluetooth(this) { refreshUi() }
+                        } else {
+                            DisciplinePermissionManager.ensureCapability(this, item.capability, "Permission Center") { refreshUi() }
+                        }
+                    }
+                    PermissionCapability.LOCAL_NETWORK_SYNC -> {
+                        if (!HardwareDeviceVerifier.isNetworkOrWifiAvailable(this)) {
+                            DisciplinePermissionManager.ensureCapability(this, item.capability, "Permission Center") { refreshUi() }
+                        } else {
+                            triggerServerSync()
+                            refreshUi()
+                        }
+                    }
+                    else -> DisciplinePermissionManager.ensureCapability(this, item.capability, "Permission Center") { refreshUi() }
                 }
             }
         }
-        val adminCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+
+        val reqGrantedCount = auditItems.count { it.isRequired && it.state == VerificationBadgeState.VERIFIED }
+        val reqTotalCount = auditItems.count { it.isRequired }.coerceAtLeast(1)
+        val totalGrantedCount = auditItems.count { it.state == VerificationBadgeState.VERIFIED }
+        val missingCapSummary = DisciplinePermissionManager.getMissingCapabilitySummary(this, db)
+        if (cachedAuditExportName.isBlank()) {
+            cachedAuditExportName = "DailyRecord_${db.nowDate()}_audit.json"
+            val exportDate = db.nowDate()
+            val devSnapshot = isDevMode
+            liveStateWorker.execute {
+                val exported = runCatching { db.exportLocalEvidencePackage(exportDate, devSnapshot).name }.getOrNull()
+                if (!exported.isNullOrBlank()) cachedAuditExportName = exported
+            }
         }
-        adminCol.addView(TextView(this).apply {
-            text = if (isAdminMode) "🛡 ADMIN MODE ACTIVE" else "🛡 ADMIN MODE CONSOLE"
-            textSize = 14f; setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(if (isAdminMode) CLR_GREEN else CLR_TEXT_PRIMARY))
-        })
-        adminCol.addView(TextView(this).apply {
-            text = if (isAdminMode) "Tap to open full Admin Dashboard" else "Secure proof review, scoring engine & device control (administrator key required)"
-            textSize = 10.5f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-        })
-        adminCard.addView(adminCol)
-        adminCard.addView(makeSecondaryButton(if (isAdminMode) "OPEN" else "LOGIN", if (isAdminMode) CLR_GREEN else CLR_INDIGO) {
-            if (isAdminMode) {
+
+        val timestamps = mapOf(
+            "wakeup_demo" to db.getConfigValue("last_tested_wakeup_demo", ""),
+            "sleep_demo" to db.getConfigValue("last_tested_sleep_demo", ""),
+            "gym_sandbox" to db.getConfigValue("last_tested_gym_sandbox", ""),
+            "ai_demo" to db.getConfigValue("last_tested_ai_demo", "")
+        ).filterValues { it.isNotBlank() }
+
+        val snapshot = SettingsHubUi.Snapshot(
+            displayName = db.getUserDisplayName(),
+            levelTitle = levelTitle,
+            score = score,
+            hoursCompleted = st.optInt("hourly_completed", 0),
+            streakDays = st.optInt("streak_days", 0),
+            isAdminMode = isAdminMode,
+            isDefaultAdminPin = db.isDefaultAdminPin(),
+            isDeviceRegistered = db.isDeviceRegistered(),
+            configuredEarbuds = db.getEarbudsConfig(),
+            permissionsGranted = totalGrantedCount,
+            permissionsTotal = auditItems.size,
+            monitoringStatus = TargetAppMonitoringPolicy.monitoringStatus(this),
+            nextDateStr = nextDateStr,
+            isNextDayLocked = isNextDayLocked,
+            isBathPlanConfirmed = isBathPlanConfirmed,
+            committedBathTimes = committedBathTimesDisplay,
+            wakeUpMusicTitle = musicTitle,
+            wakeUpMusicLockNote = musicLockNote,
+            auditExportName = cachedAuditExportName,
+            capabilityStatuses = capabilities,
+            lastTestedTimestamps = timestamps,
+            isDemoIsolationActive = DemoAccessManager.view(this).optBoolean("active", false),
+            requiredPermissionsGranted = reqGrantedCount,
+            requiredPermissionsTotal = reqTotalCount,
+            missingCapabilitiesSummary = missingCapSummary
+        )
+
+        val callbacks = SettingsHubUi.Callbacks(
+            onThemeChanged = { mode -> applyThemeModeLive(mode) },
+            onRefreshUi = { refreshUi() },
+            onOpenWidgets = { startActivity(Intent(this, StrictWidgetConfigurationActivity::class.java)) },
+            onOpenAdminLogin = {
+                isAdminMode = false
                 activeTab = "ADMIN"
                 refreshUi()
-            } else {
-                promptAdminPinDialog()
-            }
-        })
-        contentContainer.addView(adminCard)
+            },
+            onOpenAdminDashboard = {
+                activeTab = "ADMIN"
+                refreshUi()
+            },
+            onChangeAdminPin = { promptChangeAdminPinDialog() },
+            onManageFaceRegistration = { showFaceBiometricSecurityDialog() },
+            onOpenPermissionCenter = { DisciplinePermissionManager.showPermissionSetupSheet(this) { refreshUi() } },
+            onOpenSelectedAppMonitoring = { DisciplinePermissionManager.showTargetAppMonitoringSettings(this) },
+            onOpenBankingBreak = { DisciplinePermissionManager.showFinancialSafetySettings(this) { refreshUi() } },
+            onOpenDeviceCenter = {
+                activeTab = "DEVICES"
+                refreshUi()
+            },
+            onSyncMesh = { triggerServerSync() },
+            onConfigureEarbuds = { DisciplinePermissionManager.showEarbudsSelectionDialog(this) { refreshUi() } },
+            onOpenSchedulerDiagnostics = { showSchedulerDiagnosticsDialog() },
+            onOpenWakeUpMusic = { showWakeUpMusicSettingsDialog() },
+            onOpenFamilyMode = { startActivity(Intent(this@MainActivity, FamilyModeActivity::class.java)) },
+            onOpenStrictSession = { startActivity(Intent(this@MainActivity, StrictSessionActiveActivity::class.java)) },
+            onOpenSchedulePlanner = { showNextDayRoutinePlannerDialog() },
+            onOpenBathPlan = { isEditing -> showBathScheduleConfirmationDialog(isEditing = isEditing) },
+            onOpenDietHealth = {
+                activeTab = "HEALTH"
+                refreshUi()
+            },
+            onOpenWakeUpDemo = {
+                val stamp = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date())
+                db.setConfigValue("last_tested_wakeup_demo", stamp)
+                WakeUpVerificationController.showWakeUpVerificationDialog(this, db, isDevMode = true) { refreshUi() }
+            },
+            onOpenSleepDemo = {
+                val stamp = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date())
+                db.setConfigValue("last_tested_sleep_demo", stamp)
+                MiFitnessSleepController.showSleepDemoTestDialog(this, db)
+            },
+            onOpenGymSandbox = {
+                val stamp = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date())
+                db.setConfigValue("last_tested_gym_sandbox", stamp)
+                MiFitnessGymWorkoutController.showGymWorkoutDemoTestDialog(this, db)
+            },
+            onOpenAiDemo = {
+                showTaufaAiValidationDemoDialog()
+            },
+            onOpenInternalDiagnostics = {
+                DisciplinePermissionManager.showDiagnosticsScreen(this, score) { refreshUi() }
+            },
+            onReportBug = { showReportBugDialog() },
+            getCurrentScore = { db.getScore(db.nowDate(), false) },
+            onOpenParentConsent = { ParentConsentManager.showStudentConsentDialog(this) { refreshUi() } }
+        )
 
-        // Non-disturbing bug reporting footer in Settings & Profile
-        val settingsBugFooter = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(14), 0, dp(24))
-            applySpringTouch { showReportBugDialog() }
+        contentContainer.addView(SettingsHubUi.buildView(this, snapshot, callbacks))
+    }
+
+    internal fun launchAdminOwnerRegistration() {
+        runCatching {
+            startActivityForResult(
+                Intent(this, AdminOwnerRegistrationActivity::class.java),
+                requestAdminOwnerSetup
+            )
+        }.onFailure { err ->
+            Toast.makeText(this, "Could not open owner setup: ${err.message}", Toast.LENGTH_LONG).show()
         }
-        settingsBugFooter.addView(TextView(this).apply {
-            text = "🐞 Need Help or Found a Bug? Tap to Report"
-            textSize = 11.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_CYAN))
-        })
-        contentContainer.addView(settingsBugFooter)
+    }
+
+    private fun checkAdminOwnerRegistration(showPrompt: Boolean) {
+        if (AdminOwnerBootstrapManager.isOwnerRegisteredLocally(this)) {
+            appOwnerRegistered = true
+            return
+        }
+        AdminOwnerBootstrapManager.refreshStatus(this) { status ->
+            if (isFinishing || isDestroyed) return@refreshStatus
+            appOwnerRegistered = status.ownerRegistered
+            if (status.ownerRegistered) {
+                AdminOwnerBootstrapManager.markOwnerRegistered(this, status.ownerEmail, "", status.portalUrl)
+                isAdminMode = false
+            } else if (status.registrationOpen && showPrompt && !AdminOwnerBootstrapManager.wasRegistrationPromptShown(this)) {
+                AdminOwnerBootstrapManager.markRegistrationPromptShown(this)
+                launchAdminOwnerRegistration()
+            }
+            refreshUi()
+        }
+    }
+
+    private fun renderCoinsMarketplaceSection(): View {
+        val p = EverydayTropicalTheme.palette(this)
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        wrapper.addView(
+            TropicalDesignComponents.sectionHeader(
+                context = this,
+                title = "Tropical Coins Marketplace",
+                subtitle = "150 eligible points = 1 Coin · First-use package activation",
+                useGoldAccent = true
+            )
+        )
+        val card = TropicalDesignComponents.standardCard(
+            context = this,
+            paddingDp = 15f,
+            cornerDp = 18f,
+            accentGoldBorder = true,
+            bottomMarginDp = 10f
+        )
+        val bodyContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        card.addView(bodyContainer)
+        wrapper.addView(card)
+
+        fun renderOverview(ov: org.json.JSONObject) {
+            bodyContainer.removeAllViews()
+            val pal = EverydayTropicalTheme.palette(this)
+            val w = CoinsMarketplaceManager.CoinWallet.fromJson(ov.optJSONObject("wallet"))
+
+            // Wallet Hero Row (Available Coins & Points Balance)
+            val topMetrics = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+            topMetrics.addView(
+                TropicalDesignComponents.summaryMetricTile(
+                    context = this,
+                    label = "Available Coins",
+                    value = "${w.availableCoins}",
+                    accentHex = pal.accentGold,
+                    subtitle = "Spent: ${w.lifetimeCoinsSpent} · Debt: ${w.coinDebt}"
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        rightMargin = dp(6)
+                    }
+                }
+            )
+            topMetrics.addView(
+                TropicalDesignComponents.summaryMetricTile(
+                    context = this,
+                    label = "Eligible Points",
+                    value = "${w.currentEligiblePointsBalance}",
+                    accentHex = pal.green,
+                    subtitle = "Entitlement: ${w.eligibleCoinEntitlement} (${w.conversionThresholdPoints} pts/Coin)"
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        leftMargin = dp(6)
+                    }
+                }
+            )
+            bodyContainer.addView(topMetrics)
+
+            val syncRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+            syncRow.addView(TextView(this).apply {
+                text = "Live synced marketplace balances"
+                textSize = 11f
+                setTextColor(Color.parseColor(pal.textSecondary))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            syncRow.addView(
+                TropicalDesignComponents.secondaryButton(this, "↻ Sync", accentGold = true) {
+                    CoinsMarketplaceManager.fetchOverviewAsync(this) { fresh ->
+                        uiHandler.post { if (!isFinishing && !isDestroyed) renderOverview(fresh) }
+                    }
+                }
+            )
+            bodyContainer.addView(syncRow)
+
+            if (w.coinDebt > 0) {
+                bodyContainer.addView(
+                    TropicalDesignComponents.errorState(
+                        context = this,
+                        title = "Coin Debt Active (${w.coinDebt} Coin)",
+                        message = "Points deduction created a Coin debt. Earn points to clear debt before purchasing new packages."
+                    )
+                )
+            }
+
+            // Available Packages (YouTube & Instagram access packages)
+            val products = ov.optJSONArray("products") ?: org.json.JSONArray()
+            if (products.length() == 0) {
+                bodyContainer.addView(
+                    TropicalDesignComponents.emptyState(
+                        context = this,
+                        title = "Packages Syncing",
+                        message = "YouTube and Instagram Coin packages appear automatically when connected to Windows or Cloud."
+                    )
+                )
+            } else {
+                bodyContainer.addView(TextView(this).apply {
+                    text = "AVAILABLE ACCESS PACKAGES"
+                    textSize = 10.5f
+                    typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+                    setTextColor(Color.parseColor(pal.accentGold))
+                    letterSpacing = 0.06f
+                    setPadding(0, dp(2), 0, dp(8))
+                })
+                for (i in 0 until products.length()) {
+                    val prod = products.optJSONObject(i) ?: continue
+                    val pId = prod.optString("product_id")
+                    val pName = prod.optString("name", pId)
+                    val pPrice = prod.optInt("price_coins", 2)
+                    val durMin = prod.optInt("duration_minutes", 15)
+                    val isYoutube = pName.contains("YouTube", ignoreCase = true) || pId.contains("youtube", ignoreCase = true)
+                    val isInstagram = pName.contains("Instagram", ignoreCase = true) || pId.contains("instagram", ignoreCase = true)
+                    val tagLabel = when {
+                        isYoutube && isInstagram -> "YouTube · Instagram"
+                        isYoutube -> "YouTube Access"
+                        isInstagram -> "Instagram Access"
+                        else -> "Access Package"
+                    }
+
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        background = TropicalDesignComponents.cardDrawable(
+                            context = this@MainActivity,
+                            fillHex = pal.surfaceAlt,
+                            strokeHex = pal.border,
+                            cornerDp = 14f
+                        )
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(8) }
+                    }
+                    val col = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            rightMargin = dp(10)
+                        }
+                    }
+                    col.addView(TextView(this).apply {
+                        text = "$pName · $durMin min"
+                        textSize = 13.5f
+                        typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+                        setTextColor(Color.parseColor(pal.textPrimary))
+                    })
+                    col.addView(TextView(this).apply {
+                        text = "$tagLabel · First-use activation · $pPrice Coins"
+                        textSize = 11f
+                        setTextColor(Color.parseColor(pal.textSecondary))
+                        setPadding(0, dp(2), 0, 0)
+                    })
+                    row.addView(col)
+
+                    val canBuy = w.coinDebt == 0 && w.availableCoins >= pPrice
+                    val buyBtn = TropicalDesignComponents.primaryButton(
+                        context = this,
+                        label = if (canBuy) "Buy · $pPrice" else "$pPrice Coins",
+                        useGold = true,
+                        enabled = canBuy
+                    ) {
+                        CoinsMarketplaceManager.purchaseProductAsync(this@MainActivity, pId) { ok, msg, _ ->
+                            uiHandler.post {
+                                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                                if (ok) {
+                                    CoinsMarketplaceManager.fetchOverviewAsync(this@MainActivity) { fresh ->
+                                        uiHandler.post { renderOverview(fresh) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    row.addView(buyBtn)
+                    bodyContainer.addView(row)
+                }
+            }
+
+            // Purchased Packages, Active Package Timer & Expiration / Activation Deadlines
+            val purchases = ov.optJSONArray("purchases") ?: org.json.JSONArray()
+            if (purchases.length() > 0) {
+                bodyContainer.addView(TextView(this).apply {
+                    text = "PURCHASED & ACTIVE PACKAGES"
+                    textSize = 10.5f
+                    typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+                    setTextColor(Color.parseColor(pal.green))
+                    letterSpacing = 0.06f
+                    setPadding(0, dp(10), 0, dp(6))
+                })
+                for (i in 0 until minOf(6, purchases.length())) {
+                    val pkg = purchases.optJSONObject(i) ?: continue
+                    val pkgId = pkg.optString("purchase_id")
+                    val pkgName = pkg.optString("product_name")
+                    val status = pkg.optString("status")
+                    val consumed = pkg.optInt("total_consumed_seconds", 0)
+                    val remainingSec = pkg.optInt("remaining_seconds", -1)
+                    val expiresAt = pkg.optString("expires_at", "").ifBlank { pkg.optString("activation_deadline", "") }
+
+                    val pCard = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(11), dp(9), dp(11), dp(9))
+                        background = TropicalDesignComponents.cardDrawable(
+                            context = this@MainActivity,
+                            fillHex = pal.surfaceSolid,
+                            strokeHex = if (status == "ACTIVE") pal.accentGold else pal.border,
+                            cornerDp = 12f
+                        )
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(6) }
+                    }
+
+                    val pCol = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            rightMargin = dp(8)
+                        }
+                    }
+                    pCol.addView(TextView(this).apply {
+                        text = pkgName
+                        textSize = 12.5f
+                        typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+                        setTextColor(Color.parseColor(pal.textPrimary))
+                    })
+                    val detailParts = mutableListOf(status)
+                    if (remainingSec > 0) {
+                        detailParts.add("${remainingSec / 60}m ${remainingSec % 60}s left")
+                    } else if (consumed > 0) {
+                        detailParts.add("Used ${consumed / 60}m")
+                    }
+                    if (expiresAt.isNotBlank()) {
+                        detailParts.add("Deadline: ${expiresAt.take(16).replace("T", " ")}")
+                    }
+                    pCol.addView(TextView(this).apply {
+                        text = detailParts.joinToString(" · ")
+                        textSize = 10.5f
+                        setTextColor(Color.parseColor(pal.textSecondary))
+                        setPadding(0, dp(2), 0, 0)
+                    })
+                    pCard.addView(pCol)
+
+                    if ((status == "ACTIVATION_PENDING" || status == "PURCHASED") && consumed == 0) {
+                        pCard.addView(makeSecondaryButton("Refund", pal.error) {
+                            CoinsMarketplaceManager.refundPurchaseAsync(this@MainActivity, pkgId) { ok, msg ->
+                                uiHandler.post {
+                                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                                    if (ok) {
+                                        CoinsMarketplaceManager.fetchOverviewAsync(this@MainActivity) { fresh ->
+                                            uiHandler.post { renderOverview(fresh) }
+                                        }
+                                    }
+                                }
+                            }
+                        })
+                    } else {
+                        val badgeTone = when (status) {
+                            "ACTIVE" -> TropicalDesignComponents.BadgeTone.GOLD
+                            "ACTIVATION_PENDING", "PURCHASED" -> TropicalDesignComponents.BadgeTone.SUCCESS
+                            else -> TropicalDesignComponents.BadgeTone.NEUTRAL
+                        }
+                        pCard.addView(TropicalDesignComponents.statusBadge(this, status, badgeTone))
+                    }
+                    bodyContainer.addView(pCard)
+                }
+            }
+
+            // Coin History preview if present in backend response
+            val history = ov.optJSONArray("ledger") ?: ov.optJSONArray("history")
+            if (history != null && history.length() > 0) {
+                bodyContainer.addView(TextView(this).apply {
+                    text = "RECENT COIN HISTORY"
+                    textSize = 10.5f
+                    typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+                    setTextColor(Color.parseColor(pal.textSecondary))
+                    letterSpacing = 0.06f
+                    setPadding(0, dp(10), 0, dp(4))
+                })
+                for (i in 0 until minOf(4, history.length())) {
+                    val h = history.optJSONObject(i) ?: continue
+                    val desc = h.optString("reason", h.optString("description", "Coin transaction"))
+                    val delta = h.optInt("coins_delta", h.optInt("amount", 0))
+                    val hRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setPadding(0, dp(3), 0, dp(3))
+                    }
+                    hRow.addView(TextView(this).apply {
+                        text = desc
+                        textSize = 11f
+                        setTextColor(Color.parseColor(pal.textSecondary))
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    hRow.addView(TextView(this).apply {
+                        text = if (delta >= 0) "+$delta Coins" else "$delta Coins"
+                        textSize = 11f
+                        typeface = EverydayTropicalTheme.monoBold(this@MainActivity)
+                        tag = "telemetry_type"
+                        setTextColor(Color.parseColor(if (delta >= 0) pal.green else pal.accentGold))
+                    })
+                    bodyContainer.addView(hRow)
+                }
+            }
+        }
+
+        renderOverview(CoinsMarketplaceManager.getCachedOverview(this))
+        CoinsMarketplaceManager.fetchOverviewAsync(this) { fresh ->
+            uiHandler.post { if (!isFinishing && !isDestroyed) renderOverview(fresh) }
+        }
+        return wrapper
     }
 
     private fun renderSingleVideoRewardSection(isTablet: Boolean): View = YouTubeRewardCard(this, db)
@@ -9170,25 +9948,36 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 contentSection.addView(disabledBtn)
             } else {
                 val activateBtn = makePrimaryButton("ACTIVATE GYM MODE", CLR_GREEN, widthMatchParent = true) { btn ->
-                    AlertDialog.Builder(this)
-                        .setTitle("Activate GYM Mode?")
-                        .setMessage("Unlock Samsung Music and Spotify for your workout session.\n\n" +
-                                "• Scheduled Time: " + timing.scheduledTimeFormatted + "\n" +
-                                "• Scheduled Expiry: " + timing.scheduledExpiryFormatted + " (anchored to scheduled start)\n" +
-                                "• Remaining Lives: " + GymModeRules.formatLivesBadge(lives) + "\n\n" +
-                                "REQUIREMENT: You must complete your workout and submit valid Gym proof today. Missing the proof deadline or submitting fraudulent proof will deduct 1 life.")
-                        .setPositiveButton("ACTIVATE") { _, _ ->
-                            setPrimaryButtonLabel(btn, "ACTIVATING...")
-                            Thread({
-                                val res = db.activateGymMode(todayGymActId, context = this@MainActivity)
-                                runOnUiThread {
-                                    Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
-                                    if (res.success) refreshUi() else setPrimaryButtonLabel(btn, "ACTIVATE GYM MODE")
-                                }
-                            }, "GymMode-Activate").start()
-                        }
-                        .setNegativeButton("CANCEL", null)
-                        .show()
+                    showGymLocationPickerThenRun { chosenPlace, fix ->
+                        val locNote = fix?.explanation ?: "No confirmed gym location selected."
+                        AlertDialog.Builder(this)
+                            .setTitle("Activate GYM Mode?")
+                            .setMessage("Unlock Samsung Music and Spotify for your workout session.\n\n" +
+                                    "• Gym Place: " + (chosenPlace?.placeName ?: "Not Registered") + "\n" +
+                                    "• Location Status: " + locNote + "\n" +
+                                    "• Scheduled Time: " + timing.scheduledTimeFormatted + "\n" +
+                                    "• Scheduled Expiry: " + timing.scheduledExpiryFormatted + " (anchored to scheduled start)\n" +
+                                    "• Remaining Lives: " + GymModeRules.formatLivesBadge(lives) + "\n\n" +
+                                    "REQUIREMENT: You must complete your workout and submit valid Gym proof today. Missing the proof deadline or submitting fraudulent proof will deduct 1 life.")
+                            .setPositiveButton("ACTIVATE") { _, _ ->
+                                setPrimaryButtonLabel(btn, "ACTIVATING...")
+                                Thread({
+                                    val res = db.activateGymMode(
+                                        todayGymActId,
+                                        context = this@MainActivity,
+                                        gymPlaceId = chosenPlace?.placeId.orEmpty(),
+                                        gymPlaceName = chosenPlace?.placeName.orEmpty(),
+                                        locationContext = fix?.toJson()
+                                    )
+                                    runOnUiThread {
+                                        Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
+                                        if (res.success) refreshUi() else setPrimaryButtonLabel(btn, "ACTIVATE GYM MODE")
+                                    }
+                                }, "GymMode-Activate").start()
+                            }
+                            .setNegativeButton("CANCEL", null)
+                            .show()
+                    }
                 }
                 contentSection.addView(activateBtn)
             }
@@ -9232,9 +10021,20 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             "PRIVILEGES" -> { activeTab = "REWARDS"; refreshUi() }
             "SETTINGS", "PROFILE" -> { activeTab = "PROFILE"; refreshUi() }
             "BUG", "REPORT", "REPORT_BUG" -> showReportBugDialog()
-            // Opening admin navigation still uses the existing access flow. The
-            // assistant's administrator authorization is enforced independently on the PC.
-            "ADMIN" -> promptAdminPinDialog()
+            "ADMIN" -> {
+                if (appOwnerRegistered) {
+                    runCatching {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AdminOwnerBootstrapManager.portalUrlLocally(this))))
+                    }.onFailure {
+                        activeTab = "ADMIN"
+                        refreshUi()
+                    }
+                } else {
+                    isAdminMode = false
+                    activeTab = "ADMIN"
+                    refreshUi()
+                }
+            }
         }
     }
 
@@ -9247,368 +10047,17 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
 
     private fun showTodaysSummaryDialog(targetDate: String?) {
         dispatchStrictBotEvent("DAILY_SUMMARY_READY")
-        val date = targetDate ?: db.nowDate()
-        val summary = db.getTruthfulDailySummary(date, isDevMode)
-        val overview = summary.optJSONObject("activity_overview") ?: JSONObject()
-        val prodBreakdown = summary.optJSONObject("productivity_breakdown") ?: JSONObject()
-        val evReview = summary.optJSONObject("evidence_review") ?: JSONObject()
-        val scoreRewards = summary.optJSONObject("score_and_rewards") ?: JSONObject()
-        val strictBotSummary = summary.optString("strictbot_summary", "No activity records found for today yet.")
-        val observations = summary.optJSONArray("observations") ?: org.json.JSONArray()
-        val recommendations = summary.optJSONArray("recommendations") ?: org.json.JSONArray()
-        val formattedText = summary.optString("formatted_text", "")
-        val snapVer = summary.optInt("snapshot_version", 1)
-        val snapHash = summary.optString("snapshot_hash", "").take(10)
-
-        val scroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = true
-        }
-        val dialogView = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(18), dp(20), dp(18))
-            background = surfaceBg(CLR_MODAL, 22, CLR_BORDER, 1)
-        }
-        scroll.addView(dialogView)
-
-        var dialogRef: AlertDialog? = null
-
-        // Header row
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
-        }
-        headerRow.addView(ImageView(this).apply {
-            setImageResource(R.drawable.strict_bot_mascot)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(10) }
-        })
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleCol.addView(TextView(this).apply {
-            text = "STRICTRECORDS — DAILY SUMMARY"
-            textSize = 14f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            letterSpacing = 0.04f
-        })
-        titleCol.addView(TextView(this).apply {
-            text = "Snapshot v$snapVer ($snapHash)"
-            textSize = 10f
-            setTypeface(Typeface.MONOSPACE, Typeface.NORMAL)
-            tag = "telemetry_type"
-            setTextColor(Color.parseColor(CLR_CYAN))
-        })
-        headerRow.addView(titleCol)
-        dialogView.addView(headerRow)
-
-        // Date Navigation Row (View current day & historical previous days)
-        val dateNavRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(4), dp(6), dp(4))
-            background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(6)
-                bottomMargin = dp(8)
-            }
-        }
-
-        val prevBtn = makeSecondaryButton("◀ PREV", CLR_CYAN) {
-            val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone(db.scheduleTimezone()))
-            val parts = date.split("-")
-            if (parts.size == 3) {
-                cal.set(parts[0].toInt(), parts[1].toInt() - 1, parts[2].toInt())
-                cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
-                val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone(db.scheduleTimezone()) }
-                dialogRef?.dismiss()
-                showTodaysSummaryDialog(sdf.format(cal.time))
-            }
-        }.apply {
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-        }
-        dateNavRow.addView(prevBtn)
-
-        val dateDisplayTv = TextView(this).apply {
-            text = "📅 $date"
-            textSize = 12.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                val parts = date.split("-")
-                val y = parts.getOrNull(0)?.toIntOrNull() ?: 2026
-                val m = (parts.getOrNull(1)?.toIntOrNull() ?: 11) - 1
-                val d = parts.getOrNull(2)?.toIntOrNull() ?: 2
-                android.app.DatePickerDialog(this@MainActivity, { _, selY, selM, selD ->
-                    val selDate = String.format(Locale.US, "%04d-%02d-%02d", selY, selM + 1, selD)
-                    dialogRef?.dismiss()
-                    showTodaysSummaryDialog(selDate)
-                }, y, m, d).show()
-            }
-        }
-        dateNavRow.addView(dateDisplayTv)
-
-        val nextBtn = makeSecondaryButton("NEXT ▶", CLR_CYAN) {
-            val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone(db.scheduleTimezone()))
-            val parts = date.split("-")
-            if (parts.size == 3) {
-                cal.set(parts[0].toInt(), parts[1].toInt() - 1, parts[2].toInt())
-                cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
-                val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone(db.scheduleTimezone()) }
-                val nextStr = sdf.format(cal.time)
-                if (nextStr <= db.nowDate()) {
-                    dialogRef?.dismiss()
-                    showTodaysSummaryDialog(nextStr)
-                } else {
-                    Toast.makeText(this@MainActivity, "Cannot view summary for future dates.", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }.apply {
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-        }
-        dateNavRow.addView(nextBtn)
-        dialogView.addView(dateNavRow)
-
-        fun addSummarySectionCard(title: String, accentHex: String, lines: List<String>) {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = surfaceBg(CLR_SURFACE, 14, CLR_BORDER, 1)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
-            }
-            card.addView(TextView(this).apply {
-                text = title
-                textSize = 10.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(accentHex))
-                letterSpacing = 0.06f
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
-            })
-            lines.forEach { line ->
-                card.addView(TextView(this).apply {
-                    text = line
-                    textSize = 11.5f
-                    setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-                    setPadding(0, dp(2), 0, dp(2))
-                })
-            }
-            dialogView.addView(card)
-        }
-
-        // 1. Overall Daily Productivity Score evaluated by Taufa AI
-        val verifiedCount = overview.optInt("verified_count", 0)
-        val schedCount = overview.optInt("scheduled_count", 0)
-        val compCount = overview.optInt("completed_count", 0)
-        val pendingCount = overview.optInt("pending_review_count", 0)
-        val rejectedCount = overview.optInt("rejected_count", 0)
-        val missedCount = overview.optInt("missed_count", 0)
-
-        val taufaScore = if (schedCount > 0) ((verifiedCount.toDouble() / schedCount.toDouble()) * 100).toInt().coerceIn(0, 100) else 75
-        val gate2Eligible = taufaScore >= 70
-
-        addSummarySectionCard(
-            "TAUFA AI DAILY PRODUCTIVITY EVALUATION",
-            if (gate2Eligible) CLR_GREEN else CLR_AMBER,
-            listOf(
-                "• Overall Daily Productivity Score: $taufaScore%",
-                "• Evaluation: " + if (gate2Eligible) "High Academic Discipline (>= 70%)" else "Insufficient Evidence (< 70%)",
-                "• Gate 2 YouTube Override (9:40 PM – 10:00 PM IST): " + if (gate2Eligible) "ELIGIBLE" else "INELIGIBLE",
-                "• Designated Taufa Chat: 891a3c1e-eed2-460e-bc05-6b8ac94bec5b"
-            )
+        DailySummaryDashboardUi.show(
+            activity = this,
+            db = db,
+            isDevMode = isDevMode,
+            initialDate = targetDate,
+            onSpeakRequested = { text -> speakStrictBot(text) }
         )
-
-        // 2. Summary of Completed Study Sessions & Total Study Time Achieved
-        val focusSessionsCount = prodBreakdown.optJSONObject("focus_sessions")?.optInt("count", 0) ?: 0
-        val focusTrackedMinutes = prodBreakdown.optJSONObject("focus_sessions")?.optInt("tracked_minutes", 0) ?: 0
-        val studySessionsCount = prodBreakdown.optJSONObject("study_reading")?.optInt("count", 0) ?: 0
-        val codingSessionsCount = prodBreakdown.optJSONObject("coding_technical")?.optInt("count", 0) ?: 0
-        val totalTrackedMinutes = focusTrackedMinutes + (verifiedCount * 45)
-        val studyHrs = totalTrackedMinutes / 60
-        val studyMins = totalTrackedMinutes % 60
-
-        addSummarySectionCard(
-            "STUDY SESSIONS OVERVIEW",
-            CLR_CYAN,
-            listOf(
-                "• Total study time achieved: " + (if (studyHrs > 0) "${studyHrs}h ${studyMins}m" else "${studyMins}m") + " ($totalTrackedMinutes minutes tracked)",
-                "• Completed study sessions: ${verifiedCount} of $schedCount sessions verified",
-                "• Completion rate: ${overview.optDouble("completion_rate_pct", 0.0)}%"
-            )
-        )
-
-        // 3. Categorization of Activities
-        // - Technical / Coding, Aptitude, Reasoning, English, Core Academic
-        val allActs = db.getDailyActivities(date)
-        var countTech = 0; var compTech = 0
-        var countApt = 0; var compApt = 0
-        var countReason = 0; var compReason = 0
-        var countEng = 0; var compEng = 0
-        var countCore = 0; var compCore = 0
-
-        for (a in allActs) {
-            val t = (a.title ?: "").lowercase(Locale.ROOT)
-            val st = a.status.uppercase(Locale.ROOT)
-            val isDone = st in listOf("COMPLETED", "APPROVED", "VERIFIED")
-            when {
-                t.contains("code") || t.contains("coding") || t.contains("python") || t.contains("java") || t.contains("dsa") || t.contains("project") -> {
-                    countTech++; if (isDone) compTech++
-                }
-                t.contains("aptitude") || t.contains("quant") || t.contains("math") -> {
-                    countApt++; if (isDone) compApt++
-                }
-                t.contains("reason") || t.contains("logic") || t.contains("puzzle") -> {
-                    countReason++; if (isDone) compReason++
-                }
-                t.contains("english") || t.contains("verbal") || t.contains("reading") -> {
-                    countEng++; if (isDone) compEng++
-                }
-                else -> {
-                    countCore++; if (isDone) compCore++
-                }
-            }
-        }
-
-        addSummarySectionCard(
-            "ACTIVITY CATEGORIZATION",
-            CLR_INDIGO,
-            listOf(
-                "• Technical / Coding: $compTech/$countTech completed",
-                "• Aptitude: $compApt/$countApt completed",
-                "• Reasoning: $compReason/$countReason completed",
-                "• English: $compEng/$countEng completed",
-                "• Core Academic Subjects: $compCore/$countCore completed"
-            )
-        )
-
-        // 4. Verification Status of Proof Submissions (Verified, Pending, Rejected, Missed)
-        addSummarySectionCard(
-            "PROOF SUBMISSIONS VERIFICATION STATUS",
-            CLR_AMBER,
-            listOf(
-                "• Verified submissions: $verifiedCount",
-                "• Pending review: $pendingCount",
-                "• Rejected submissions: $rejectedCount",
-                "• Missed checkpoints: $missedCount",
-                "• Total evidence files processed: ${evReview.optInt("total_files", 0)}"
-            )
-        )
-
-        // 5. Detailed Hourly Breakdown Table (06:00 to 22:00)
-        val hourlySlotsList = listOf(
-            "06:00-07:00", "07:00-08:00", "08:00-09:00", "09:00-10:00",
-            "10:00-11:00", "11:00-12:00", "12:00-13:00", "13:00-14:00",
-            "14:00-15:00", "15:00-16:00", "16:00-17:00", "17:00-18:00",
-            "18:00-19:00", "19:00-20:00", "20:00-21:00", "21:00-22:00"
-        )
-
-        val hourlyCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = surfaceBg(CLR_SURFACE, 14, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
-        }
-        hourlyCard.addView(TextView(this).apply {
-            text = "HOURLY STUDY & DISCIPLINE BREAKDOWN (06:00 - 22:00)"
-            textSize = 10.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_CYAN))
-            letterSpacing = 0.06f
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
-        })
-
-        for (slot in hourlySlotsList) {
-            val matched = allActs.firstOrNull { it.title?.contains(slot) == true || (it.windowStart?.contains(slot.split("-")[0]) == true && it.type.contains("HOURLY")) }
-            val actName = matched?.title ?: "Discipline Check ($slot)"
-            val st = (matched?.status ?: "MISSED").uppercase(Locale.ROOT)
-            val valStatus = when {
-                st in listOf("VERIFIED", "APPROVED", "COMPLETED") -> "Verified"
-                st in listOf("PENDING", "SUBMITTED", "VALIDATING") -> "Pending"
-                st == "REJECTED" -> "Rejected"
-                else -> "Missed"
-            }
-            val statusColor = when (valStatus) {
-                "Verified" -> CLR_GREEN
-                "Pending" -> CLR_AMBER
-                "Rejected" -> CLR_RED
-                else -> CLR_TEXT_DIM
-            }
-
-            val slotRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(6), dp(4), dp(6), dp(4))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            }
-            slotRow.addView(TextView(this).apply {
-                text = slot
-                textSize = 10.5f
-                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                layoutParams = LinearLayout.LayoutParams(dp(82), ViewGroup.LayoutParams.WRAP_CONTENT)
-            })
-            slotRow.addView(TextView(this).apply {
-                text = actName
-                textSize = 11f
-                setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            slotRow.addView(designStatusPill(valStatus, statusColor))
-            hourlyCard.addView(slotRow)
-        }
-        dialogView.addView(hourlyCard)
-
-        // 6. Formatted Report Text Block
-        if (formattedText.isNotBlank()) {
-            dialogView.addView(TextView(this).apply {
-                text = formattedText
-                textSize = 10f
-                setTypeface(Typeface.MONOSPACE, Typeface.NORMAL)
-                tag = "telemetry_type"
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = surfaceBg(CLR_SURFACE_LOW, 12, CLR_BORDER, 1)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
-            })
-        }
-
-        // Action buttons
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) }
-        }
-        btnRow.addView(makeSecondaryButton("📋 COPY", CLR_CYAN) {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-            cm?.setPrimaryClip(android.content.ClipData.newPlainText("StrictRecords Daily Summary", formattedText.ifBlank { strictBotSummary }))
-            Toast.makeText(this, "Daily summary copied to clipboard ✓", Toast.LENGTH_SHORT).show()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
-        })
-        btnRow.addView(makeSecondaryButton("🔊 SPEAK", CLR_GREEN) {
-            speakStrictBot(strictBotSummary)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
-        })
-        btnRow.addView(makePrimaryButton("CLOSE", CLR_INDIGO) {
-            dialogRef?.dismiss()
-        })
-        dialogView.addView(btnRow)
-
-        dialogRef = AlertDialog.Builder(this)
-            .setView(scroll)
-            .setCancelable(true)
-            .create().apply {
-                window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                show()
-            }
     }
 
     // ── Floating bot message (contextual speech bubble) ────
-    private fun triggerBotMessage(message: String, state: String = "IDLE") {
+    internal fun triggerBotMessage(message: String, state: String = "IDLE") {
         strictBotState = state
         if (::strictBotChat.isInitialized && strictBotChat.isVisible) return
         val bubble = LinearLayout(this).apply {
@@ -9921,7 +10370,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             setTextColor(Color.parseColor(CLR_CYAN))
         })
         panel.addView(TextView(this).apply {
-            text = "Select up to 5 JPEG, PNG or WebP images (25 MiB each). OCR and visual labels run on-device. No attendance, proof review, history or points are written. Optional object detection may need its model download. ML Kit may send SDK performance metrics; your images and outputs are processed on-device."
+            text = "Select up to 5 JPEG, PNG or WebP images (25 MiB each). Gemma 4 E2B describes each image on this phone alongside OCR and visual labels. No PC or cloud inference, attendance approval or points changes. Optional object detection may need its model download. ML Kit may send SDK performance metrics; images and results are processed on-device."
             textSize = 12f
             setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
             setPadding(0, dp(10), 0, dp(10))
@@ -10007,53 +10456,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     }
 
     private fun refreshTaufaDemoPreviews() {
-        val container = taufaDemoPreviewsContainer ?: return
-        val scroll = taufaDemoPreviewsScrollView
-        container.removeAllViews()
-        taufaDemoStatusView?.text = "Sample Photos (${taufaDemoAttachments.size}/10):"
-        if (taufaDemoAttachments.isEmpty()) {
-            scroll?.visibility = View.GONE
-            return
-        }
-        scroll?.visibility = View.VISIBLE
-        val itemsCopy = taufaDemoAttachments.toList()
-        itemsCopy.forEachIndexed { index, item ->
-            val frame = FrameLayout(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(68), dp(68)).apply { rightMargin = dp(8) }
-            }
-            val iv = ImageView(this).apply {
-                layoutParams = FrameLayout.LayoutParams(dp(62), dp(62)).apply { gravity = Gravity.BOTTOM or Gravity.START }
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                background = surfaceBg("#1E293B", 8, "#475569", 1)
-                try {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
-                    val bmp = BitmapFactory.decodeByteArray(item.bytes, 0, item.bytes.size, opts)
-                    if (bmp != null) setImageBitmap(bmp)
-                } catch (_: Throwable) {}
-            }
-            frame.addView(iv)
-
-            val btnRemove = TextView(this).apply {
-                text = "✕"
-                textSize = 9f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                background = surfaceBg("#DC2626", 10)
-                layoutParams = FrameLayout.LayoutParams(dp(20), dp(20)).apply {
-                    gravity = Gravity.TOP or Gravity.END
-                }
-                setOnClickListener {
-                    if (index < taufaDemoAttachments.size) {
-                        val removed = taufaDemoAttachments.removeAt(index)
-                        refreshTaufaDemoPreviews()
-                        Toast.makeText(this@MainActivity, "Removed ${removed.name}", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            frame.addView(btnRemove)
-            container.addView(frame)
-        }
+        activeTaufaDemoController?.refreshPreviews()
     }
 
     private fun showTaufaDemoEvidenceSourceDialog() {
@@ -10088,639 +10491,56 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     }
 
     private fun showTaufaAiValidationDialog() {
-        var currentMode = "DEMO" // "DEMO" vs "PRODUCTION"
-        val categories = listOf("STUDY", "COLLEGE", "CODING", "PROJECT", "BATH", "GYM", "WAKE_UP")
-        var selectedCategory = "STUDY"
-        var checkDuplicate = true
+        val store = object : TaufaAiDemoUi.AttachmentStore {
+            override fun list(): List<TaufaAiDemoUi.PhotoAttachment> =
+                taufaDemoAttachments.map { TaufaAiDemoUi.PhotoAttachment(it.bytes, it.name) }
 
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(18), dp(20), dp(18))
-            background = surfaceBg(CLR_MODAL, 20, CLR_BORDER, 1)
-        }
-
-        // Header
-        panel.addView(TextView(this).apply {
-            text = "🤖 TAUFA AI VALIDATION"
-            textSize = 15f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_CYAN))
-        })
-
-        // Mode Selector: Demo Validation vs Main Production Validation
-        val modeSelectorRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, dp(8))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        val btnModeDemo = TextView(this).apply {
-            text = "🧪 Demo Validation"
-            textSize = 11.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) }
-        }
-        val btnModeProd = TextView(this).apply {
-            text = "⚡ Main Validation"
-            textSize = 11.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val modeBadge = TextView(this).apply {
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-        }
-
-        val modeDesc = TextView(this).apply {
-            textSize = 11.5f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            setPadding(0, dp(4), 0, dp(10))
-        }
-
-        var btnRunTextRef: TextView? = null
-
-        fun updateModeViews() {
-            if (currentMode == "DEMO") {
-                btnModeDemo.setTextColor(Color.parseColor("#0A0D10"))
-                btnModeDemo.background = surfaceBg(CLR_AMBER, 10, CLR_AMBER, 1)
-                btnModeProd.setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                btnModeProd.background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
-
-                modeBadge.text = "DEMO MODE — NO PRODUCTION CHANGES"
-                modeBadge.setTextColor(Color.parseColor("#0A0D10"))
-                modeBadge.background = surfaceBg(CLR_AMBER, 6)
-                modeDesc.text = "Simulate genuine Taufa AI evaluation with real test images. Verifies category consistency, description detail, and duplicate evidence. Zero points, zero database changes, zero attendance updates."
-                btnRunTextRef?.text = "⚡ RUN DEMO VALIDATION"
-            } else {
-                btnModeProd.setTextColor(Color.parseColor("#0A0D10"))
-                btnModeProd.background = surfaceBg(CLR_GREEN, 10, CLR_GREEN, 1)
-                btnModeDemo.setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                btnModeDemo.background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
-
-                modeBadge.text = "PRODUCTION MODE — LIVE ATTENDANCE VALIDATION"
-                modeBadge.setTextColor(Color.parseColor("#0A0D10"))
-                modeBadge.background = surfaceBg(CLR_GREEN, 6)
-                modeDesc.text = "Live attendance validation engine. Auto-approves valid Study submissions without human review. Physical prerequisites (Bath, Gym, Wake-Up) retain human review per policy."
-                btnRunTextRef?.text = "⚡ EVALUATE PRODUCTION SUBMISSION"
+            override fun removeAt(index: Int): TaufaAiDemoUi.PhotoAttachment? {
+                if (index !in taufaDemoAttachments.indices) return null
+                val removed = taufaDemoAttachments.removeAt(index)
+                return TaufaAiDemoUi.PhotoAttachment(removed.bytes, removed.name)
             }
-        }
 
-        btnModeDemo.setOnClickListener {
-            currentMode = "DEMO"
-            updateModeViews()
-        }
-        btnModeProd.setOnClickListener {
-            currentMode = "PRODUCTION"
-            updateModeViews()
-        }
-        modeSelectorRow.addView(btnModeDemo)
-        modeSelectorRow.addView(btnModeProd)
-        panel.addView(modeSelectorRow)
-
-        val badgeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, dp(4))
-        }
-        badgeRow.addView(modeBadge)
-        panel.addView(badgeRow)
-        panel.addView(modeDesc)
-
-        // Designated Conversation Info Box
-        val convCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = surfaceBg(CLR_SURFACE_LOW, 8, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
-            }
-        }
-        convCard.addView(TextView(this).apply {
-            text = "🔗 DESIGNATED TAUFA AI CONVERSATION"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_CYAN))
-        })
-        convCard.addView(TextView(this).apply {
-            text = "Conversation ID: ${TaufaAiValidator.DESIGNATED_CONVERSATION_ID}"
-            textSize = 10.5f
-            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-            setPadding(0, dp(2), 0, dp(2))
-        })
-        convCard.addView(TextView(this).apply {
-            text = "https://taufa.ai/chat/891a3c1e-eed2-460e-bc05-6b8ac94bec5b\n(Evaluations routed exclusively to this thread)"
-            textSize = 10f
-            setTextColor(Color.parseColor(CLR_CYAN))
-            setOnClickListener {
-                try {
-                    val browserIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(TaufaAiValidator.DESIGNATED_CHAT_URL))
-                    startActivity(browserIntent)
-                } catch (_: Throwable) {}
-            }
-        })
-        panel.addView(convCard)
-
-        // Category Selection
-        panel.addView(TextView(this).apply {
-            text = "ACTIVITY CATEGORY"
-            textSize = 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-            setPadding(0, 0, 0, dp(6))
-        })
-
-        val catPillsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
-            }
-        }
-        val catPillViews = mutableListOf<TextView>()
-        fun updateCategoryPills() {
-            catPillViews.forEachIndexed { idx, tv ->
-                val cat = categories[idx]
-                val isSelected = cat == selectedCategory
-                tv.setTextColor(Color.parseColor(if (isSelected) "#0A0D10" else CLR_TEXT_SECONDARY))
-                tv.background = surfaceBg(if (isSelected) CLR_CYAN else CLR_SURFACE_LOW, 12, if (isSelected) CLR_CYAN else CLR_BORDER, 1)
-            }
-        }
-        categories.forEach { cat ->
-            val pill = TextView(this).apply {
-                text = cat
-                textSize = 10.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setPadding(dp(8), dp(6), dp(8), dp(6))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    rightMargin = dp(3)
-                }
-                gravity = Gravity.CENTER
-                setOnClickListener {
-                    selectedCategory = cat
-                    updateCategoryPills()
-                }
-            }
-            catPillViews.add(pill)
-            catPillsRow.addView(pill)
-        }
-        updateCategoryPills()
-        panel.addView(catPillsRow)
-
-        // Description Input
-        panel.addView(TextView(this).apply {
-            text = "ACTIVITY DESCRIPTION"
-            textSize = 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-            setPadding(0, 0, 0, dp(6))
-        })
-
-        val descInput = EditText(this).apply {
-            hint = "Describe your sample activity in detail..."
-            setHintTextColor(Color.parseColor(CLR_TEXT_DIM))
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = surfaceBg("#0A0B10", 10, CLR_BORDER, 1)
-            minLines = 3
-            gravity = Gravity.TOP or Gravity.START
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
-            }
-        }
-        panel.addView(descInput)
-
-        // Sample description presets
-        val presetRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
-            }
-        }
-        val btnStudySample = TextView(this).apply {
-            text = "📚 Study Sample"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_CYAN))
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            background = surfaceBg(CLR_SURFACE_LOW, 8, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) }
-            gravity = Gravity.CENTER
-            setOnClickListener {
-                selectedCategory = "STUDY"
-                updateCategoryPills()
-                descInput.setText("Studying Operating Systems concepts: CPU scheduling algorithms, virtual memory paging, and deadlock resolution.")
-            }
-        }
-        val btnCodingSample = TextView(this).apply {
-            text = "💻 Coding Sample"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_GREEN))
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            background = surfaceBg(CLR_SURFACE_LOW, 8, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) }
-            gravity = Gravity.CENTER
-            setOnClickListener {
-                selectedCategory = "CODING"
-                updateCategoryPills()
-                descInput.setText("Developed unified Taufa AI evaluation service in Python and Kotlin: standardized schema and duplicate hash checks.")
-            }
-        }
-        val btnClearDesc = TextView(this).apply {
-            text = "Clear"
-            textSize = 10f
-            setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            background = surfaceBg(CLR_SURFACE_LOW, 8, CLR_BORDER, 1)
-            gravity = Gravity.CENTER
-            setOnClickListener { descInput.setText("") }
-        }
-        presetRow.addView(btnStudySample)
-        presetRow.addView(btnCodingSample)
-        presetRow.addView(btnClearDesc)
-        panel.addView(presetRow)
-
-        // Evidence Photos Section
-        val photoStatusLabel = TextView(this).apply {
-            text = "Attached Photos (${taufaDemoAttachments.size}/10):"
-            textSize = 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
-            }
-        }
-        taufaDemoStatusView = photoStatusLabel
-        panel.addView(photoStatusLabel)
-
-        val photoButtonsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
-            }
-        }
-        val btnAddPhoto = TextView(this).apply {
-            text = "📷 Add Photo"
-            textSize = 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = surfaceBg(CLR_SURFACE_LOW, 8, "#475569", 1)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f).apply { rightMargin = dp(4) }
-            setOnClickListener { showTaufaDemoEvidenceSourceDialog() }
-        }
-        val btnAddTestImages = TextView(this).apply {
-            text = "🖼️ +2 Test Photos"
-            textSize = 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_CYAN))
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            background = surfaceBg(CLR_SURFACE_LOW, 8, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f).apply { rightMargin = dp(4) }
-            setOnClickListener {
-                if (taufaDemoAttachments.size + 2 > 10) {
-                    Toast.makeText(this@MainActivity, "Max 10 photos limit.", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                val img1 = createSampleDemoImage("Operating Systems Lecture Notes", "#1E3A8A")
-                val img2 = createSampleDemoImage("CPU Scheduling Paging Code", "#065F46")
-                taufaDemoAttachments.add(AttachedProof(img1, "sample_os_notes.jpg"))
-                taufaDemoAttachments.add(AttachedProof(img2, "sample_paging_code.jpg"))
-                refreshTaufaDemoPreviews()
-                Toast.makeText(this@MainActivity, "Added 2 sample images.", Toast.LENGTH_SHORT).show()
-            }
-        }
-        val btnDuplicatePhoto = TextView(this).apply {
-            text = "📋 Duplicate #1"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_AMBER))
-            gravity = Gravity.CENTER
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            background = surfaceBg(CLR_SURFACE_LOW, 8, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { rightMargin = dp(4) }
-            setOnClickListener {
-                if (taufaDemoAttachments.isEmpty()) {
-                    Toast.makeText(this@MainActivity, "Add at least 1 image first.", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                if (taufaDemoAttachments.size >= 10) {
-                    Toast.makeText(this@MainActivity, "Max 10 photos limit.", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                val first = taufaDemoAttachments.first()
-                taufaDemoAttachments.add(AttachedProof(first.bytes.copyOf(), "duplicate_copy_${taufaDemoAttachments.size + 1}.jpg"))
-                refreshTaufaDemoPreviews()
-                Toast.makeText(this@MainActivity, "Duplicated 1st photo to test duplicate rejection.", Toast.LENGTH_SHORT).show()
-            }
-        }
-        val btnClearPhotos = TextView(this).apply {
-            text = "Clear"
-            textSize = 10f
-            setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            background = surfaceBg(CLR_SURFACE_LOW, 8, CLR_BORDER, 1)
-            setOnClickListener {
+            override fun clear() {
                 taufaDemoAttachments.clear()
-                refreshTaufaDemoPreviews()
             }
         }
-        photoButtonsRow.addView(btnAddPhoto)
-        photoButtonsRow.addView(btnAddTestImages)
-        photoButtonsRow.addView(btnDuplicatePhoto)
-        photoButtonsRow.addView(btnClearPhotos)
-        panel.addView(photoButtonsRow)
-
-        // Photo Previews Container
-        val previewsContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val previewsScroll = HorizontalScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) }
-            visibility = View.GONE
-            addView(previewsContainer)
-        }
-        taufaDemoPreviewsContainer = previewsContainer
-        taufaDemoPreviewsScrollView = previewsScroll
-        panel.addView(previewsScroll)
-        refreshTaufaDemoPreviews()
-
-        // Duplicate Check Toggle
-        val dupToggleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
-            }
-        }
-        val dupCheckIcon = TextView(this).apply {
-            text = if (checkDuplicate) "☑" else "☐"
-            textSize = 16f
-            setTextColor(Color.parseColor(if (checkDuplicate) CLR_GREEN else CLR_TEXT_DIM))
-            setPadding(0, 0, dp(8), 0)
-        }
-        val dupCheckLabel = TextView(this).apply {
-            text = "Check Duplicate Evidence (intra-submission & cross-check)"
-            textSize = 11.5f
-            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        dupToggleRow.addView(dupCheckIcon)
-        dupToggleRow.addView(dupCheckLabel)
-        dupToggleRow.setOnClickListener {
-            checkDuplicate = !checkDuplicate
-            dupCheckIcon.text = if (checkDuplicate) "☑" else "☐"
-            dupCheckIcon.setTextColor(Color.parseColor(if (checkDuplicate) CLR_GREEN else CLR_TEXT_DIM))
-        }
-        panel.addView(dupToggleRow)
-
-        // Results Container
-        val resultCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = surfaceBg("#060A10", 12, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
-            }
-        }
-        val resultHint = TextView(this).apply {
-            text = "Press button below to evaluate with unified Taufa AI engine."
-            textSize = 11.5f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            gravity = Gravity.CENTER
-        }
-        resultCard.addView(resultHint)
-        panel.addView(resultCard)
-
-        // Run Button
-        var btnRunRef: LinearLayout? = null
-        btnRunRef = makePrimaryButton("⚡ RUN DEMO VALIDATION", CLR_CYAN, widthMatchParent = true) {
-            if (taufaDemoRunning.get()) {
-                Toast.makeText(this@MainActivity, "Validation is already in progress...", Toast.LENGTH_SHORT).show()
-                return@makePrimaryButton
-            }
-            val desc = descInput.text.toString().trim()
-            if (desc.isBlank()) {
-                Toast.makeText(this@MainActivity, "Please enter an activity description.", Toast.LENGTH_SHORT).show()
-                return@makePrimaryButton
-            }
-            if (taufaDemoAttachments.isEmpty()) {
-                Toast.makeText(this@MainActivity, "Please attach at least one sample photo.", Toast.LENGTH_SHORT).show()
-                return@makePrimaryButton
-            }
-
-            taufaDemoRunning.set(true)
-            btnRunRef?.alpha = 0.5f
-            resultCard.removeAllViews()
-            val modeTitle = if (currentMode == "DEMO") "DEMO EVALUATION" else "PRODUCTION VALIDATION"
-            resultCard.addView(TextView(this@MainActivity).apply {
-                text = "🤖 Running $modeTitle with Taufa AI engine...\nConnecting to conversation ${TaufaAiValidator.DESIGNATED_CONVERSATION_ID}..."
-                textSize = 12f
-                setTextColor(Color.parseColor(CLR_CYAN))
-                setPadding(dp(8), dp(12), dp(8), dp(12))
-                gravity = Gravity.CENTER
-            })
-
-            val cat = selectedCategory
-            val imagesList = taufaDemoAttachments.map { it.bytes.copyOf() }
-            val dupCheck = checkDuplicate
-            val evalMode = currentMode
-            val tType = when (cat) {
-                "WAKE_UP" -> "wake_up"
-                "BATH" -> "bath"
-                "GYM" -> "gym"
-                else -> "study"
-            }
-
-            Thread {
-                val res = TaufaAiValidator.evaluateSubmission(
-                    context = this@MainActivity,
-                    category = cat,
-                    description = desc,
-                    images = imagesList,
-                    taskType = tType,
-                    mode = evalMode,
-                    checkDuplicate = dupCheck
-                )
-                runOnUiThread {
-                    taufaDemoRunning.set(false)
-                    btnRunRef?.alpha = 1.0f
-                    renderTaufaUnifiedResult(resultCard, res)
+        activeTaufaDemoController = TaufaAiDemoUi.show(
+            activity = this,
+            attachments = store,
+            isRunning = taufaDemoRunning,
+            onAddPhoto = { showTaufaDemoEvidenceSourceDialog() },
+            onRunAnalysis = { cat, desc, dupCheck, deliver ->
+                val imagesList = taufaDemoAttachments.map { it.bytes.copyOf() }
+                val filenamesList = taufaDemoAttachments.map { it.name }
+                val tType = when (cat) {
+                    "WAKE_UP" -> "wake_up"
+                    "BATH" -> "bath"
+                    "GYM" -> "gym"
+                    else -> "study"
                 }
-            }.start()
-        }
-        btnRunTextRef = btnRunRef.getChildAt(0) as? TextView
-        updateModeViews()
-        panel.addView(btnRunRef)
-
-        val scroll = ScrollView(this).apply {
-            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            addView(panel)
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setView(scroll)
-            .setPositiveButton("Close", null)
-            .create()
-        dialog.show()
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-    }
-
-    private fun renderTaufaUnifiedResult(container: LinearLayout, res: TaufaAiValidator.UnifiedEvaluationResult) {
-        container.removeAllViews()
-
-        // 1. Header Row: Mode & Status Badges
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
+                Thread {
+                    val res = SettingsAiDemo.evaluate(
+                        context = applicationContext,
+                        category = cat,
+                        description = desc,
+                        images = imagesList,
+                        filenames = filenamesList,
+                        taskType = tType,
+                        checkDuplicate = dupCheck
+                    )
+                    val stamp = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date())
+                    db.setConfigValue("last_tested_ai_demo", stamp)
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            deliver(res)
+                        } else {
+                            taufaDemoRunning.set(false)
+                        }
+                    }
+                }.start()
             }
-        }
-        val modeBadge = TextView(this).apply {
-            text = if (res.isDemo) "🧪 DEMO" else "⚡ PRODUCTION"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#0A0D10"))
-            setPadding(dp(6), dp(2), dp(6), dp(2))
-            background = surfaceBg(if (res.isDemo) CLR_AMBER else CLR_GREEN, 6)
-        }
-        headerRow.addView(modeBadge)
-
-        val spacer = View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) }
-        headerRow.addView(spacer)
-
-        val statusColor = when (res.status) {
-            "VALID" -> CLR_GREEN
-            "INSUFFICIENT_EVIDENCE" -> CLR_AMBER
-            "INVALID" -> CLR_RED
-            "NEEDS_REVIEW" -> "#8B5CF6"
-            else -> CLR_TEXT_SECONDARY
-        }
-        val statusBadge = TextView(this).apply {
-            text = res.status
-            textSize = 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(statusColor))
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            background = surfaceBg(CLR_SURFACE_LOW, 6, statusColor, 1)
-        }
-        headerRow.addView(statusBadge)
-
-        val flexView = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
-        headerRow.addView(flexView)
-
-        val scoreBadge = TextView(this).apply {
-            text = "Score: ${res.score} / ${res.maxScore}"
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(if (res.score >= 6) CLR_GREEN else if (res.score == 0) CLR_RED else CLR_AMBER))
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            background = surfaceBg(CLR_SURFACE_LOW, 6, CLR_BORDER, 1)
-        }
-        headerRow.addView(scoreBadge)
-        container.addView(headerRow)
-
-        // 2. Summary & Recommended Action Box
-        val summaryCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = surfaceBg(CLR_SURFACE_LOW, 8, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
-            }
-        }
-        summaryCard.addView(TextView(this).apply {
-            text = res.reasoningSummary
-            textSize = 12f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(if (res.status == "VALID") CLR_GREEN else CLR_TEXT_PRIMARY))
-        })
-        val actionText = "Recommended Action: ${res.recommendedAction.uppercase(Locale.US)}  •  Human Review: ${if (res.requiresHumanReview) "REQUIRED" else "NOT NEEDED"}"
-        summaryCard.addView(TextView(this).apply {
-            text = actionText
-            textSize = 10.5f
-            setTextColor(Color.parseColor(if (res.requiresHumanReview) CLR_AMBER else CLR_CYAN))
-            setPadding(0, dp(4), 0, 0)
-        })
-        container.addView(summaryCard)
-
-        // 3. Key-Value Breakdown
-        fun addRow(label: String, value: String, valColor: String = CLR_TEXT_PRIMARY) {
-            val r = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(3), 0, dp(3))
-            }
-            r.addView(TextView(this).apply {
-                text = label
-                textSize = 10.5f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                layoutParams = LinearLayout.LayoutParams(dp(140), ViewGroup.LayoutParams.WRAP_CONTENT)
-            })
-            r.addView(TextView(this).apply {
-                text = value
-                textSize = 10.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(valColor))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            container.addView(r)
-        }
-
-        addRow("Evaluation ID:", res.evaluationId.take(18) + "...", CLR_CYAN)
-        addRow("Task Type / Mode:", "${res.taskType.uppercase(Locale.US)} (${res.mode})")
-        addRow("Real Points Impact:", if (res.isDemo) "0 pts (Demo Isolated)" else "+${res.realPointsAwarded} pts committed", if (res.realPointsAwarded > 0) CLR_GREEN else CLR_CYAN)
-
-        // Duplicate Check row
-        val isDup = res.duplicateCheck?.optBoolean("duplicate_detected", false) == true
-        addRow("Duplicate Check:", if (isDup) "⚠️ DUPLICATE DETECTED" else "✓ Unique Evidence", if (isDup) CLR_RED else CLR_GREEN)
-
-        // 4. Criteria Results Breakdown
-        if (res.criteriaResults.isNotEmpty()) {
-            val critHeader = TextView(this).apply {
-                text = "CRITERIA RESULTS:"
-                textSize = 10f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_CYAN))
-                setPadding(0, dp(8), 0, dp(2))
-            }
-            container.addView(critHeader)
-            for (crit in res.criteriaResults) {
-                val name = crit.optString("criterion", "criterion")
-                val passed = crit.optBoolean("passed", false)
-                val detail = crit.optString("details", "")
-                addRow("  • $name:", "${if (passed) "✓" else "✗"} $detail", if (passed) CLR_GREEN else CLR_AMBER)
-            }
-        }
-
-        // 5. Observations list
-        if (res.observations.isNotEmpty()) {
-            val obsHeader = TextView(this).apply {
-                text = "VISUAL OBSERVATIONS:"
-                textSize = 10f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_CYAN))
-                setPadding(0, dp(8), 0, dp(2))
-            }
-            container.addView(obsHeader)
-            for (obs in res.observations) {
-                container.addView(TextView(this).apply {
-                    text = "  • $obs"
-                    textSize = 10f
-                    setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-                    setPadding(0, dp(1), 0, dp(1))
-                })
-            }
-        }
+        )
     }
 
     private fun colorNameForHex(hex: String): String {
@@ -10839,6 +10659,20 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         sb.append("  ATTACHMENT $index OF $total: $name\n")
         sb.append("╚═══════════════════════════════════════════════════════╝\n\n")
 
+        result.optJSONObject("gemma")?.let { gemma ->
+            sb.append("🧠 GEMMA 4 E2B · ON THIS PHONE\n")
+            sb.append("Status: ${gemma.optString("status", "UNVERIFIED")}\n")
+            if (gemma.optString("status") == "COMPLETED") {
+                sb.append(gemma.optString("summary")).append("\n")
+                for (field in listOf("observations", "visible_text", "uncertainty")) {
+                    val items = gemma.optJSONArray(field) ?: continue
+                    if (items.length() > 0) sb.append(field.replace('_', ' ')).append(":\n")
+                    for (i in 0 until items.length()) sb.append("• ").append(items.optString(i)).append("\n")
+                }
+            } else sb.append(gemma.optString("reason", "No model result available")).append("\n")
+            sb.append("Advisory demo only · no points changed\n\n")
+        }
+
         sb.append("🤖 STRICTBOT'S UNDERSTANDING:\n")
         sb.append(botUnderstanding.toString()).append("\n\n")
 
@@ -10897,6 +10731,9 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     }
 
     private fun formatStrictBotSpokenSummary(name: String, result: JSONObject): String {
+        result.optJSONObject("gemma")?.takeIf { it.optString("status") == "COMPLETED" }?.let {
+            return "Gemma analyzed $name on this phone. ${it.optString("summary").take(300)}"
+        }
         val ocr = result.optJSONObject("ocr")
         val vision = result.optJSONObject("vision")
         val measurements = result.optJSONObject("measurements")
@@ -10936,7 +10773,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         val session = imageDiagnosticSession
         imageDiagnosticUris = uris
         if (!retry) imageDiagnosticResults.clear()
-        target?.text = "Analyzing ${uris.size} images sequentially…"
+        target?.text = "Analyzing ${uris.size} images with on-device Gemma and OCR, one at a time…"
         Thread {
             val report = StringBuilder()
             try {
@@ -10968,6 +10805,16 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                         JSONObject().put("status", "failed").put("image_id", attachmentId)
                             .put("error", "${e.javaClass.simpleName}: ${e.message}")
                     }
+                    val cached = imageDiagnosticResults[attachmentId]
+                    val currentSha = result.optJSONObject("original")?.optString("sha256").orEmpty()
+                    val priorGemma = cached?.optJSONObject("gemma")?.takeIf {
+                        retry && it.optString("status") == "COMPLETED" && currentSha.isNotBlank() &&
+                            cached.optJSONObject("original")?.optString("sha256") == currentSha
+                    }
+                    runOnUiThread {
+                        if (imageDiagnosticResultView === target) target?.text = report.toString() + "Gemma is inspecting image ${index + 1}/${uris.size} locally…"
+                    }
+                    result.put("gemma", priorGemma ?: SettingsAiDemo.analyzeUri(applicationContext, uri))
                     imageDiagnosticResults[attachmentId] = result
 
                     val humanReport = formatStrictBotImageUnderstandingReport(name, sizes[index], result, index + 1, uris.size)
@@ -11093,34 +10940,42 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         )
     }
 
-    private fun showHourlyEvidenceSourceDialog() {
+    private fun launchHourlyGalleryPicker(useOpenDocument: Boolean = false) {
+        pendingPhotoPurpose = "HOURLY"
+        val action = if (useOpenDocument) Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_GET_CONTENT
+        val requestCode = if (useOpenDocument) REQ_HOURLY_EVIDENCE_DOCUMENT else REQ_HOURLY_EVIDENCE_PICK
+        try {
+            startActivityForResult(
+                Intent(action).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "image/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, hourlyReplaceAttachmentIndex == null)
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png", "image/webp"))
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                },
+                requestCode
+            )
+        } catch (e: Exception) {
+            hourlyReplaceAttachmentIndex = null
+            Toast.makeText(this, "Could not open the image picker: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showHourlyEvidenceSourceDialog(replaceIndex: Int? = null) {
+        hourlyReplaceAttachmentIndex = replaceIndex
+        val title = if (replaceIndex != null) "Replace photo evidence" else "Attach hourly proof (up to 10 photos)"
         AlertDialog.Builder(this)
-            .setTitle("Attach hourly proof (up to 10 photos)")
-            .setItems(arrayOf("Take a photo", "Choose from Photos (up to 10)", "Browse image files (up to 10)")) { _, choice ->
+            .setTitle(title)
+            .setItems(arrayOf("Take a photo", "Choose from Photos", "Browse image files")) { _, choice ->
                 pendingPhotoPurpose = "HOURLY"
                 when (choice) {
                     0 -> launchHardwareCamera()
-                    1, 2 -> {
-                        val action = if (choice == 1) Intent.ACTION_GET_CONTENT else Intent.ACTION_OPEN_DOCUMENT
-                        val requestCode = if (choice == 1) REQ_HOURLY_EVIDENCE_PICK else REQ_HOURLY_EVIDENCE_DOCUMENT
-                        try {
-                            startActivityForResult(
-                                Intent(action).apply {
-                                    addCategory(Intent.CATEGORY_OPENABLE)
-                                    type = "image/*"
-                                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png", "image/webp"))
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                },
-                                requestCode
-                            )
-                        } catch (e: Exception) {
-                            Toast.makeText(this, "Could not open the image picker: ${e.message}", Toast.LENGTH_LONG).show()
-                        }
-                    }
+                    1 -> launchHourlyGalleryPicker(useOpenDocument = false)
+                    2 -> launchHourlyGalleryPicker(useOpenDocument = true)
                 }
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton("Cancel") { _, _ -> hourlyReplaceAttachmentIndex = null }
+            .setOnCancelListener { hourlyReplaceAttachmentIndex = null }
             .show()
     }
 
@@ -11152,9 +11007,14 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
             }
         }
+        activeHourlyCheckInUiCallback?.invoke()
     }
 
     private fun refreshHourlyPreviews() {
+        if (activeHourlyCheckInUiCallback != null) {
+            activeHourlyCheckInUiCallback?.invoke()
+            return
+        }
         val container = hourlyPreviewsContainer ?: return
         val scroll = hourlyPreviewsScrollView
         container.removeAllViews()
@@ -11274,6 +11134,21 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         }
     }
 
+    fun pickAssistantAttachmentImage(onPicked: (Uri?) -> Unit) {
+        onAssistantImagePicked = onPicked
+        try {
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
+            }
+            startActivityForResult(Intent.createChooser(intent, "Attach Proof Image for Assistant"), REQ_GEMINI_HELP_IMAGE_PICK)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Could not open image picker: ${e.message}", Toast.LENGTH_SHORT).show()
+            onPicked(null)
+        }
+    }
+
     fun pickSleepScreenshot(onPicked: (List<Uri>) -> Unit) {
         onSleepScreenshotsPicked = onPicked
         try {
@@ -11300,6 +11175,21 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             startActivityForResult(Intent.createChooser(intent, "Select Mi Fitness Gym Workout Screenshot"), REQ_GYM_SCREENSHOT_PICK)
         } catch (e: Exception) {
             Toast.makeText(this, "Could not open file picker: ${e.message}", Toast.LENGTH_SHORT).show()
+            onPicked(emptyList())
+        }
+    }
+
+    fun pickHealthScreenshots(appTitle: String = "Health App", onPicked: (List<Uri>) -> Unit) {
+        onHealthScreenshotsPicked = onPicked
+        try {
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            startActivityForResult(Intent.createChooser(intent, "Select $appTitle Screenshots"), REQ_HEALTH_SCREENSHOT_PICK)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Could not open gallery picker: ${e.message}", Toast.LENGTH_SHORT).show()
             onPicked(emptyList())
         }
     }
@@ -11346,6 +11236,24 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
 
+        if (requestCode == FaceRegistrationActivity.REQUEST_CODE) {
+            WakeUpVerificationController.handleFaceRegistrationResult()
+            refreshUi()
+            return
+        }
+
+        if (requestCode == requestAdminOwnerSetup) {
+            appOwnerRegistered = AdminOwnerBootstrapManager.isOwnerRegisteredLocally(this)
+            isAdminMode = false
+            refreshUi()
+            return
+        }
+
+        if (requestCode == WakeUpVerificationActivity.REQUEST_CODE) {
+            WakeUpVerificationController.handleFullScreenResult(resultCode)
+            refreshUi()
+            return
+        }
 
         if (requestCode == REQ_PICK_WAKEUP_MUSIC) {
             val uri = if (resultCode == RESULT_OK) data?.data else null
@@ -11377,6 +11285,12 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             onSleepScreenshotsPicked = null
             return
         }
+        if (requestCode == REQ_GEMINI_HELP_IMAGE_PICK) {
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            onAssistantImagePicked?.invoke(uri)
+            onAssistantImagePicked = null
+            return
+        }
         if (requestCode == REQ_GYM_SCREENSHOT_PICK) {
             if (resultCode == RESULT_OK) {
                 val clip = data?.clipData
@@ -11387,6 +11301,18 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 onGymScreenshotsPicked?.invoke(emptyList())
             }
             onGymScreenshotsPicked = null
+            return
+        }
+        if (requestCode == REQ_HEALTH_SCREENSHOT_PICK) {
+            if (resultCode == RESULT_OK) {
+                val clip = data?.clipData
+                val uris = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri }
+                    else listOfNotNull(data?.data)
+                onHealthScreenshotsPicked?.invoke(uris)
+            } else {
+                onHealthScreenshotsPicked?.invoke(emptyList())
+            }
+            onHealthScreenshotsPicked = null
             return
         }
         if (requestCode == REQ_MOVIE_TICKET_PICK) {
@@ -11401,6 +11327,218 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 val uris = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri }
                     else listOfNotNull(data?.data)
                 runImageDiagnostics(uris)
+            }
+            return
+        }
+        if (requestCode == REQ_COLLEGE_ANNOUNCEMENT_PICK) {
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (uri == null) {
+                Toast.makeText(this, "No exam announcement selected. Attendance photos remain a separate live capture.", Toast.LENGTH_SHORT).show()
+            } else {
+                val bytes = runCatching {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val output = ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            require(total <= 12 * 1024 * 1024) { "Announcement image exceeds the 12 MB limit." }
+                            output.write(buffer, 0, count)
+                        }
+                        output.toByteArray()
+                    } ?: ByteArray(0)
+                }.getOrElse {
+                    Toast.makeText(this, "Could not read the announcement image: ${it.message}", Toast.LENGTH_LONG).show()
+                    ByteArray(0)
+                }
+                if (bytes.isNotEmpty()) analyzeCollegeAnnouncement(bytes, uri.lastPathSegment ?: "exam_announcement.jpg")
+            }
+            return
+        }
+        if (requestCode == REQ_COLLEGE_RETROSPECTIVE_PHOTO_PICK) {
+            if (resultCode == RESULT_OK && data != null) {
+                val clip = data.clipData
+                val uris = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri }
+                    else listOfNotNull(data.data)
+                if (uris.size != 2) {
+                    Toast.makeText(this, "Select exactly two attendance photos. No claim was submitted.", Toast.LENGTH_LONG).show()
+                    pendingPhotoPurpose = "WAKEUP"
+                    return
+                }
+                val photos = uris.mapNotNull { uri ->
+                    runCatching { contentResolver.openInputStream(uri)?.use { stream -> stream.readBytes() }?.let { it to (uri.lastPathSegment ?: "retrospective_photo.jpg") } }.getOrNull()
+                }.filter { it.first.size in 1..16_777_216 }
+                if (photos.size == 2) onMultiplePhotosCaptured(photos, evidenceContext = "COLLEGE_ATTENDANCE")
+                else Toast.makeText(this, "Select exactly two readable attendance photos. No claim was submitted.", Toast.LENGTH_LONG).show()
+            } else {
+                pendingPhotoPurpose = "WAKEUP"
+            }
+            return
+        }
+        if (requestCode == REQ_DISH_CAMERA) {
+            if (resultCode == RESULT_OK && data != null) {
+                val expectedDish = pendingDishId.orEmpty()
+                val expectedAngle = pendingDishViewAngle.orEmpty()
+                val resultDish = data.getStringExtra(DietDishCameraActivity.EXTRA_RESULT_DISH_ID).orEmpty()
+                val resultAngle = data.getStringExtra(DietDishCameraActivity.EXTRA_RESULT_VIEW_ANGLE).orEmpty()
+                val path = data.getStringExtra(DietDishCameraActivity.EXTRA_PHOTO_PATH).orEmpty()
+                val digest = data.getStringExtra(DietDishCameraActivity.EXTRA_PHOTO_SHA256).orEmpty()
+                val capturedAt = data.getLongExtra(DietDishCameraActivity.EXTRA_CAPTURED_AT, 0L)
+                try {
+                    val root = File(filesDir, "diet_photos").canonicalFile
+                    val photo = File(path).canonicalFile
+                    val safePath = photo.parentFile == root && photo.isFile && photo.length() in 1L..16_777_216L
+                    val bytes = if (safePath) photo.readBytes() else ByteArray(0)
+                    val actualDigest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                        .joinToString("") { "%02x".format(it) }
+                    if (resultDish == expectedDish && resultAngle == expectedAngle && capturedAt > 0L && digest == actualDigest) {
+                        onPhotoBytesCaptured(bytes, photo.name)
+                    } else {
+                        Toast.makeText(this, "The accepted dish photo did not match its dish/view/checksum. Please retake it.", Toast.LENGTH_LONG).show()
+                    }
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Could not verify the retained dish photo: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            } else {
+                Toast.makeText(this, "Dish camera was cancelled; no meal evidence was submitted.", Toast.LENGTH_SHORT).show()
+            }
+            pendingDishId = null
+            pendingDishViewAngle = null
+            pendingPhotoPurpose = "WAKEUP"
+            return
+        }
+        if (requestCode == REQ_DISH_GALLERY) {
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (uri == null) {
+                Toast.makeText(this, "No dish image selected; no meal evidence was submitted.", Toast.LENGTH_SHORT).show()
+            } else {
+                val bytes = runCatching {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val output = ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            require(total <= 16_777_216) { "Image exceeds the 16 MB limit." }
+                            output.write(buffer, 0, count)
+                        }
+                        output.toByteArray()
+                    } ?: ByteArray(0)
+                }.getOrElse {
+                    Toast.makeText(this, "Could not read selected dish image: ${it.message}", Toast.LENGTH_LONG).show()
+                    ByteArray(0)
+                }
+                if (bytes.isNotEmpty()) onPhotoBytesCaptured(bytes, uri.lastPathSegment ?: "dish_gallery.jpg")
+            }
+            pendingDishId = null
+            pendingDishViewAngle = null
+            pendingPhotoPurpose = "WAKEUP"
+            return
+        }
+        if (requestCode == REQ_HYDRATION_CAMERA) {
+            if (resultCode == RESULT_OK && data != null) {
+                val step = data.getStringExtra(HydrationCameraActivity.EXTRA_CAPTURE_STEP).orEmpty()
+                val slotId = data.getStringExtra(HydrationCameraActivity.EXTRA_SLOT_ID).orEmpty()
+                val path = data.getStringExtra(HydrationCameraActivity.EXTRA_PHOTO_PATH).orEmpty()
+                val sha256 = data.getStringExtra(HydrationCameraActivity.EXTRA_PHOTO_SHA256).orEmpty()
+                val capturedAt = data.getStringExtra(HydrationCameraActivity.EXTRA_CAPTURED_AT).orEmpty()
+                HydrationManager.saveDraftPhoto(this, step, slotId, path, sha256, capturedAt)
+                DietAndHealthUi.onHydrationPhotoCaptured(step, slotId, path, sha256, capturedAt)
+            }
+            return
+        }
+        if (requestCode == LiveDrinkingCameraActivity.REQUEST_CODE) {
+            if (resultCode == RESULT_OK && data != null) {
+                val slotId = data.getStringExtra(LiveDrinkingCameraActivity.EXTRA_SLOT_ID).orEmpty()
+                val containerType = data.getStringExtra(LiveDrinkingCameraActivity.EXTRA_CONTAINER_TYPE).orEmpty()
+                val paths = data.getStringArrayListExtra(LiveDrinkingCameraActivity.EXTRA_CLIP_FRAME_PATHS).orEmpty()
+                val hashes = data.getStringArrayListExtra(LiveDrinkingCameraActivity.EXTRA_CLIP_FRAME_HASHES).orEmpty()
+                val capturedAt = data.getStringExtra(LiveDrinkingCameraActivity.EXTRA_CAPTURED_AT).orEmpty()
+                val personDetected = data.getBooleanExtra(LiveDrinkingCameraActivity.EXTRA_PERSON_DETECTED, false)
+                val motionDetected = data.getBooleanExtra(LiveDrinkingCameraActivity.EXTRA_MOTION_DETECTED, false)
+                DietAndHealthUi.onLiveDrinkingCaptured(
+                    slotId = slotId,
+                    containerType = containerType,
+                    framePaths = paths,
+                    frameHashes = hashes,
+                    capturedAt = capturedAt,
+                    personDetected = personDetected,
+                    motionDetected = motionDetected
+                )
+            }
+            return
+        }
+        if (requestCode == VerifiedPlacesActivity.REQUEST_CODE) {
+            homeLastGpsCheckMs = 0L
+            DietAndHealthUi.onVerifiedPlacesUpdated()
+            Thread { VerifiedPlacesManager.syncPlacesFromBackend(this@MainActivity) }.start()
+            refreshUi()
+            return
+        }
+        if (requestCode == LocationEvidenceCaptureActivity.REQUEST_CODE) {
+            homeLastGpsCheckMs = 0L
+            if (resultCode != RESULT_OK || data == null) {
+                if (pendingPhotoPurpose == "COLLEGE_CLAIM") {
+                    pendingCollegeLocationFix = null
+                    Toast.makeText(this, "Attendance capture cancelled; no claim was submitted.", Toast.LENGTH_SHORT).show()
+                }
+                pendingPhotoPurpose = "WAKEUP"
+                refreshUi()
+                return
+            }
+            val returnedContext = data.getStringExtra(LocationEvidenceCaptureActivity.EXTRA_RESULT_CONTEXT).orEmpty().uppercase(Locale.US)
+            val routedPurpose = when (returnedContext) {
+                "COLLEGE_ATTENDANCE", "EXAM_ATTENDANCE" -> "COLLEGE_CLAIM"
+                "GYM" -> "GYM"
+                "TRAVEL" -> "TRAVEL"
+                else -> pendingPhotoPurpose
+            }
+            val paths = data?.getStringArrayListExtra(LocationEvidenceCaptureActivity.EXTRA_RESULT_PHOTO_PATHS).orEmpty()
+            val retPlaceId = data?.getStringExtra(LocationEvidenceCaptureActivity.EXTRA_RESULT_PLACE_ID).orEmpty()
+            val verdict = data?.getStringExtra(LocationEvidenceCaptureActivity.EXTRA_RESULT_FINAL_VERDICT).orEmpty()
+            if (retPlaceId.isNotBlank() && routedPurpose != "COLLEGE_CLAIM") {
+                val matchedPl = VerifiedPlacesManager.getSavedPlaces(this).firstOrNull { it.placeId == retPlaceId }
+                if (matchedPl != null) {
+                    VerifiedPlacesManager.captureActivityLocationFix(
+                        context = this,
+                        selectedPlace = matchedPl,
+                        categories = setOf(matchedPl.category),
+                        requirePlaceConfirmed = true
+                    ) { freshFix ->
+                        runOnUiThread {
+                            when (routedPurpose) {
+                                "COLLEGE_CLAIM" -> {
+                                    pendingCollegePlaceId = matchedPl.placeId
+                                    pendingCollegePlaceCategory = matchedPl.category.name
+                                    pendingCollegeLocationFix = freshFix
+                                }
+                                "GYM" -> selectedGymLocationFix = freshFix
+                                "TRAVEL" -> selectedTravelLocationFix = freshFix
+                            }
+                        }
+                    }
+                }
+            }
+            val capturedPairs = paths.mapNotNull { p ->
+                val f = File(p)
+                if (f.isFile && f.length() > 0L) (runCatching { f.readBytes() }.getOrNull()?.let { it to f.name }) else null
+            }
+            val captureMetadata = runCatching {
+                org.json.JSONArray(data.getStringExtra(LocationEvidenceCaptureActivity.EXTRA_RESULT_PHOTO_METADATA).orEmpty())
+                    .let { array -> (0 until array.length()).mapNotNull { array.optJSONObject(it) } }
+            }.getOrDefault(emptyList())
+            if (capturedPairs.isNotEmpty()) {
+                if (verdict.isNotBlank()) {
+                    Toast.makeText(this, "Live GPS + Gemma Verification: $verdict", Toast.LENGTH_LONG).show()
+                }
+                onMultiplePhotosCaptured(capturedPairs, captureMetadata, routedPurpose)
+            } else {
+                if (routedPurpose == "COLLEGE_CLAIM") pendingPhotoPurpose = "WAKEUP"
+                refreshUi()
             }
             return
         }
@@ -11566,8 +11704,27 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         return w >= 100 && h >= 100
     }
 
-    private fun onMultiplePhotosCaptured(list: List<Pair<ByteArray, String>>) {
-        if (pendingPhotoPurpose == "TRAVEL") {
+    private fun onMultiplePhotosCaptured(
+        list: List<Pair<ByteArray, String>>,
+        capturePhotoMetadata: List<org.json.JSONObject> = emptyList(),
+        evidenceContext: String? = null
+    ) {
+        val route = when (evidenceContext?.uppercase(Locale.US)) {
+            "COLLEGE_ATTENDANCE", "EXAM_ATTENDANCE" -> "COLLEGE_CLAIM"
+            "GYM" -> "GYM"
+            "TRAVEL" -> "TRAVEL"
+            null, "" -> pendingPhotoPurpose
+            else -> evidenceContext.uppercase(Locale.US)
+        }
+        if (!evidenceContext.isNullOrBlank()) pendingPhotoPurpose = "WAKEUP"
+        if (route == "DISH_PHOTO") {
+            val first = list.firstOrNull { isValidProofImage(it.first) }
+            if (first != null) {
+                onPhotoBytesCaptured(first.first, first.second)
+            }
+            return
+        }
+        if (route == "TRAVEL") {
             val first = list.firstOrNull { isValidProofImage(it.first) }
             if (first != null) {
                 travelProofBytes = first.first
@@ -11591,7 +11748,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             }
             return
         }
-        if (pendingPhotoPurpose == "GYM") {
+        if (route == "GYM") {
             val first = list.firstOrNull { isValidProofImage(it.first) }
             if (first != null) {
                 gymProofBytes = first.first
@@ -11615,6 +11772,63 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             }
             return
         }
+        if (route == "COLLEGE_CLAIM") {
+            pendingPhotoPurpose = "WAKEUP"
+            if (list.size != 2 || list.any { !isValidProofImage(it.first) }) {
+                Toast.makeText(this, "Attendance requires exactly two readable location photos. No claim was submitted.", Toast.LENGTH_LONG).show()
+                return
+            }
+            val p1 = list[0].first
+            val p2 = list[1].first
+            val ann = if (pendingCollegeClaimMode == "EXAM") pendingCollegeAnnouncementBytes else null
+            if (pendingCollegeClaimMode == "EXAM" && ann == null) {
+                Toast.makeText(this, "Exam announcement evidence is missing. No claim was submitted.", Toast.LENGTH_LONG).show()
+                return
+            }
+            if (collegeClaimSubmitting) {
+                Toast.makeText(this, "This attendance claim is already being submitted.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            collegeClaimSubmitting = true
+            val claimDate = pendingCollegeClaimDate.ifBlank { db.nowDate() }
+            val capMode = if (pendingCollegeClaimRetro) "RETROSPECTIVE_SUBMITTED" else "LIVE_CAPTURED"
+            val placeName = VerifiedPlacesManager.getSavedPlaces(this)
+                .firstOrNull { it.placeId == pendingCollegePlaceId }?.placeName ?: "Selected Campus/Office"
+
+            Toast.makeText(this, "Submitting attendance claim ($placeName · $capMode)…", Toast.LENGTH_SHORT).show()
+            CollegeAttendanceManager.submitClaim(
+                context = this,
+                attendanceDate = claimDate,
+                attendanceMode = pendingCollegeClaimMode,
+                startTimeHhmm = pendingCollegeClaimStart,
+                endTimeHhmm = pendingCollegeClaimEnd,
+                p1Bytes = p1,
+                p2Bytes = p2,
+                annBytes = ann,
+                announcementText = pendingCollegeAnnouncementText,
+                isRetrospective = pendingCollegeClaimRetro,
+                retrospectiveReason = pendingCollegeClaimReason.takeIf { it.isNotBlank() },
+                placeId = pendingCollegePlaceId,
+                placeName = placeName,
+                placeCategory = pendingCollegePlaceCategory,
+                evidenceCaptureMode = capMode,
+                capturePhotoMetadata = capturePhotoMetadata.take(2)
+            ) { ok, msg, _ ->
+                runOnUiThread {
+                    collegeClaimSubmitting = false
+                    pendingCollegeLocationFix = null
+                    if (ok) {
+                        pendingCollegeAnnouncementBytes = null
+                        pendingCollegeAnnouncementName = ""
+                        pendingCollegeAnnouncementText = ""
+                        pendingCollegeAnnouncementReading = false
+                    }
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                    if (ok) refreshUi()
+                }
+            }
+            return
+        }
         if (pendingPhotoPurpose == "TAUFA_DEMO") {
             val valid = list.filter { isValidProofImage(it.first) }
             if (valid.isEmpty()) {
@@ -11635,21 +11849,31 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         }
         val validItems = list.filter { isValidProofImage(it.first) }
         if (validItems.isEmpty()) {
+            hourlyReplaceAttachmentIndex = null
             Toast.makeText(this, "None of the selected files were valid images.", Toast.LENGTH_LONG).show()
             return
         }
-        val currentCount = hourlyAttachments.size
-        val availableSlots = TaufaAiValidator.MAX_HOURLY_PHOTOS - currentCount
-        if (availableSlots <= 0) {
-            Toast.makeText(this, "Maximum ${TaufaAiValidator.MAX_HOURLY_PHOTOS} photos already attached.", Toast.LENGTH_LONG).show()
-            return
+        val replaceIdx = hourlyReplaceAttachmentIndex
+        hourlyReplaceAttachmentIndex = null
+        if (replaceIdx != null && replaceIdx in hourlyAttachments.indices) {
+            val first = validItems.first()
+            hourlyAttachments[replaceIdx] = AttachedProof(first.first, first.second)
+        } else {
+            val currentCount = hourlyAttachments.size
+            val availableSlots = TaufaAiValidator.MAX_HOURLY_PHOTOS - currentCount
+            if (availableSlots <= 0) {
+                Toast.makeText(this, "Maximum ${TaufaAiValidator.MAX_HOURLY_PHOTOS} photos already attached.", Toast.LENGTH_LONG).show()
+                return
+            }
+            if (validItems.size > availableSlots) {
+                Toast.makeText(this, "Maximum ${TaufaAiValidator.MAX_HOURLY_PHOTOS} photos allowed. Adding first $availableSlots of ${validItems.size} selected photos.", Toast.LENGTH_LONG).show()
+            }
+            validItems.take(availableSlots).forEach {
+                hourlyAttachments.add(AttachedProof(it.first, it.second))
+            }
         }
-        if (validItems.size > availableSlots) {
-            Toast.makeText(this, "Maximum ${TaufaAiValidator.MAX_HOURLY_PHOTOS} photos allowed. Adding first $availableSlots of ${validItems.size} selected photos.", Toast.LENGTH_LONG).show()
-        }
-        validItems.take(availableSlots).forEach {
-            hourlyAttachments.add(AttachedProof(it.first, it.second))
-        }
+        hourlyLastDuplicateWarning = null
+        hourlyLastSubmissionError = null
         hourlyHasPhoto = hourlyAttachments.isNotEmpty()
         lastCapturedHourlyPhotoBytes = hourlyAttachments.firstOrNull()?.bytes
         lastCapturedHourlyPhotoName = hourlyAttachments.firstOrNull()?.name ?: "evidence.jpg"
@@ -11659,11 +11883,36 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             text = "Status: REVIEW • ${hourlyAttachments.size}/10 image(s) attached and validated ✓"
             setTextColor(Color.parseColor(CLR_GREEN))
         }
+        activeHourlyCheckInUiCallback?.invoke()
     }
 
     private fun onPhotoBytesCaptured(bytes: ByteArray, fileName: String? = null) {
         if (!isValidProofImage(bytes)) {
             Toast.makeText(this, "That file is not a valid photo. Choose or capture a readable image.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (pendingPhotoPurpose == "DISH_PHOTO") {
+            val dId = pendingDishId
+            val vAngle = pendingDishViewAngle
+            if (!dId.isNullOrBlank() && !vAngle.isNullOrBlank()) {
+                val pitch = when (vAngle) {
+                    "TOP_VIEW" -> 90f
+                    "SIDE_VIEW" -> 15f
+                    "TOP_SIDE_VIEW", "INTERMEDIATE_VIEW" -> 45f
+                    else -> 45f
+                }
+                Toast.makeText(this, "Uploading $vAngle photo for dish...", Toast.LENGTH_SHORT).show()
+                HealthMaintenanceClient.uploadDishPhoto(db, dId, vAngle, bytes, pitch) { res ->
+                    uiHandler.post {
+                        if (res.optBoolean("success", false)) {
+                            Toast.makeText(this@MainActivity, "Photo attached successfully!", Toast.LENGTH_SHORT).show()
+                            refreshUi()
+                        } else {
+                            Toast.makeText(this@MainActivity, res.optString("error", "Upload failed"), Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
             return
         }
         if (pendingPhotoPurpose == "WAKEUP") {
@@ -11720,11 +11969,19 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             Toast.makeText(this, "Sample photo added (${taufaDemoAttachments.size}/${TaufaAiValidator.MAX_HOURLY_PHOTOS}).", Toast.LENGTH_SHORT).show()
         } else if (pendingPhotoPurpose == "HOURLY") {
             val safeName = fileName?.takeIf { it.isNotBlank() } ?: "evidence.jpg"
-            if (hourlyAttachments.size >= TaufaAiValidator.MAX_HOURLY_PHOTOS) {
-                Toast.makeText(this, "Maximum ${TaufaAiValidator.MAX_HOURLY_PHOTOS} photos already attached. Remove an image first.", Toast.LENGTH_LONG).show()
-                return
+            val replaceIdx = hourlyReplaceAttachmentIndex
+            hourlyReplaceAttachmentIndex = null
+            if (replaceIdx != null && replaceIdx in hourlyAttachments.indices) {
+                hourlyAttachments[replaceIdx] = AttachedProof(bytes, safeName)
+            } else {
+                if (hourlyAttachments.size >= TaufaAiValidator.MAX_HOURLY_PHOTOS) {
+                    Toast.makeText(this, "Maximum ${TaufaAiValidator.MAX_HOURLY_PHOTOS} photos already attached. Remove an image first.", Toast.LENGTH_LONG).show()
+                    return
+                }
+                hourlyAttachments.add(AttachedProof(bytes, safeName))
             }
-            hourlyAttachments.add(AttachedProof(bytes, safeName))
+            hourlyLastDuplicateWarning = null
+            hourlyLastSubmissionError = null
             hourlyHasPhoto = true
             lastCapturedHourlyPhotoBytes = hourlyAttachments.firstOrNull()?.bytes
             lastCapturedHourlyPhotoName = hourlyAttachments.firstOrNull()?.name ?: "evidence.jpg"
@@ -11735,6 +11992,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 text = "Status: REVIEW • ${hourlyAttachments.size}/10 image(s) attached ✓"
                 setTextColor(Color.parseColor(CLR_CYAN))
             }
+            activeHourlyCheckInUiCallback?.invoke()
             Thread {
                 val sha256 = DisciplineScoringRules.computeSha256Hex(bytes)
                 val (dHash, aHash) = db.computePerceptualHashes(bytes)
@@ -11750,19 +12008,22 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     lastHourlyDuplicateStatus = dupCheck.status
                     val cleanStatus = cleanUserFacingText(dupCheck.status)
                     if (dupCheck.status in setOf("EXACT_DUPLICATE", "HIGH_SIMILARITY", "POSSIBLE_DUPLICATE")) {
+                        val simPct = (dupCheck.similarityScore * 100).toInt()
+                        hourlyLastDuplicateWarning = "Similarity warning: $cleanStatus ($simPct% match). Consider attaching a fresh photo before submitting."
                         dispatchStrictBotEvent("DUPLICATE_DETECTED", "Duplicate check: $cleanStatus (${dupCheck.comparisonMethod})")
                         activeHourlyReviewLabel?.apply {
-                            val simPct = (dupCheck.similarityScore * 100).toInt()
                             text = "⚠️ Duplicate check: $cleanStatus (${dupCheck.comparisonMethod}, similarity $simPct%) • Matched: ${dupCheck.matchedEvidenceId ?: "prior proof"}"
                             setTextColor(Color.parseColor(CLR_AMBER))
                         }
                     } else {
+                        hourlyLastDuplicateWarning = null
                         dispatchStrictBotEvent("EVIDENCE_ANALYZING", "Local hash comparison: $cleanStatus. OCR and task review have not been confirmed.")
                         activeHourlyReviewLabel?.apply {
                             text = "✓ Evidence check: $cleanStatus (${dupCheck.comparisonMethod}) • Ready for submission"
                             setTextColor(Color.parseColor(CLR_GREEN))
                         }
                     }
+                    activeHourlyCheckInUiCallback?.invoke()
                 }
             }.start()
         } else if (pendingPhotoPurpose == "PC_SHUTDOWN") {
@@ -12221,7 +12482,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             text = when (current.optString("status")) {
                 "GYM_PLANNED" -> if (current.optString("sync_status") == "PENDING_PC_SYNC") "Gym planned locally · PC sync queued (Offline GYM Mode ready after 5:00 PM)" else "Gym planned · confirmed revision ${current.optInt("revision")}"
                 "GYM_NOT_PLANNED" -> "GYM Mode unavailable — Gym was marked as not planned for this date."
-                else -> "Following persisted Alternate-Day Gym Routine (or choose an explicit override above)"
+                else -> "Use the saved gym plan, or choose an override above"
             }
             val pending = db.getConfigValue(GymPolicyClient.pendingKey(db,date), "")
             if (pending.isNotBlank()) {
@@ -12259,6 +12520,153 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 }
             }, "Gym-DailyDecision").start()
         })
+    }
+
+    private fun showBathRescheduleChoiceDialog(date: String, plan: JSONObject, count: Int) {
+        val times = plan.optJSONArray("selected_bath_times") ?: org.json.JSONArray()
+        val choices = (1..count.coerceIn(1, 2)).map { occurrence ->
+            val hhmm = times.optString(occurrence - 1, if (occurrence == 1) "07:30" else "16:00")
+            "Bath $occurrence · ${DisciplineScoringRules.formatTime12h(hhmm)}"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Choose Bath commitment")
+            .setItems(choices) { _, which -> showBathRescheduleRequestDialog(date, plan, which + 1) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showBathRescheduleRequestDialog(date: String, plan: JSONObject, occurrence: Int) {
+        val selected = plan.optJSONArray("selected_bath_times")?.optString(occurrence - 1).orEmpty()
+            .ifBlank { if (occurrence == 1) "07:30" else "16:00" }
+        val isCollege = plan.optString("college_decision") == "YES"
+        val activity = db.getDailyActivities(date).firstOrNull {
+            it.type == "BATH" && (it.activityId.endsWith("-BATH-$occurrence") || it.detailsJson.contains("\"occurrence\": $occurrence"))
+        }
+        val details = runCatching { JSONObject(activity?.detailsJson ?: "{}") }.getOrDefault(JSONObject())
+        val duration = details.optInt("activity_duration_minutes", db.getBathActivityDurationMinutes(occurrence, isCollege, date)).coerceIn(1, 180)
+        val currentStart = details.optString("reserved_start").substringAfter('T').take(5).ifBlank { selected }
+        val currentEnd = details.optString("reserved_end").substringAfter('T').take(5).ifBlank {
+            val mins = (selected.take(2).toIntOrNull() ?: 7) * 60 + (selected.drop(3).take(2).toIntOrNull() ?: 30) + duration
+            String.format(Locale.US, "%02d:%02d", (mins / 60) % 24, mins % 60)
+        }
+        val density = resources.displayMetrics.density
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * density).toInt(), (8 * density).toInt(), (20 * density).toInt(), (4 * density).toInt())
+        }
+        fun field(label: String, value: String, hint: String, multiline: Boolean = false): EditText {
+            content.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+                setPadding(0, (8 * density).toInt(), 0, (3 * density).toInt())
+            })
+            return EditText(this).apply {
+                setText(value)
+                this.hint = hint
+                textSize = 14f
+                setTextColor(Color.WHITE)
+                setHintTextColor(Color.parseColor(CLR_TEXT_DIM))
+                setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
+                inputType = if (multiline) android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    else android.text.InputType.TYPE_CLASS_DATETIME
+                if (multiline) { minLines = 3; gravity = Gravity.TOP }
+                background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
+                content.addView(this)
+            }
+        }
+        content.addView(TextView(this).apply {
+            text = "CURRENT BATH $occurrence · $date\nOriginal commitment: ${DisciplineScoringRules.formatTime12h(currentStart)} – ${DisciplineScoringRules.formatTime12h(currentEnd)}\nStatus: ${activity?.status ?: "SCHEDULED"}\nThe original schedule stays active while this request is reviewed."
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
+            background = surfaceBg(CLR_SURFACE, 10, CLR_AMBER, 1)
+        })
+        val dateInput = field("PROPOSED DATE", date, "YYYY-MM-DD")
+        val startInput = field("NEW START TIME (24-HOUR)", selected, "HH:mm")
+        val endDefault = runCatching {
+            val h = selected.substringBefore(':').toInt()
+            val m = selected.substringAfter(':').take(2).toInt() + duration
+            String.format(Locale.US, "%02d:%02d", (h + m / 60) % 24, m % 60)
+        }.getOrDefault(currentEnd)
+        val endInput = field("NEW END TIME (24-HOUR)", endDefault, "HH:mm")
+        val reasonInput = field("REASON FOR CHANGE", "", "Explain the genuine schedule conflict", multiline = true)
+        val scroller = ScrollView(this).apply { addView(content) }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Request Bath time change")
+            .setMessage("A valid AI decision and schedule checks are required before any change is saved.")
+            .setView(scroller)
+            .setPositiveButton("SUBMIT TO GEMMA FOR REVIEW", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val reason = reasonInput.text.toString().trim()
+                if (reason.length < 12) {
+                    reasonInput.error = "Explain the reason in at least 12 characters"
+                    return@setOnClickListener
+                }
+                val strictFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
+                    isLenient = false
+                    timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+                }
+                val dateValue = dateInput.text.toString().trim()
+                val proposedStart = runCatching { strictFormat.parse("$dateValue ${startInput.text.toString().trim()}") }.getOrNull()
+                val proposedEnd = runCatching { strictFormat.parse("$dateValue ${endInput.text.toString().trim()}") }.getOrNull()
+                if (proposedStart == null || proposedEnd == null || proposedEnd.time <= proposedStart.time) {
+                    endInput.error = "Enter a valid date and an end time after the start"
+                    return@setOnClickListener
+                }
+                val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+                }
+                val requestId = java.util.UUID.randomUUID().toString().replace("-", "")
+                val payload = JSONObject().apply {
+                    put("request_id", requestId)
+                    put("account_id", db.getDeviceRegistration()?.optString("account_id").orEmpty().ifBlank { "user_lok" })
+                    put("date", date)
+                    put("occurrence", occurrence)
+                    put("commitment_id", activity?.activityId.orEmpty())
+                    put("proposed_start", isoFormat.format(proposedStart))
+                    put("proposed_end", isoFormat.format(proposedEnd))
+                    put("reason", reason)
+                }
+                val progress = android.app.ProgressDialog(this).apply {
+                    setMessage("Submitting the schedule and reason for review…")
+                    setCancelable(false)
+                    show()
+                }
+                HealthMaintenanceClient.submitBathReschedule(db, payload) { response ->
+                    runOnUiThread {
+                        progress.dismiss()
+                        if (!response.optBoolean("success")) {
+                            Toast.makeText(this, response.optString("error", "Could not submit the request."), Toast.LENGTH_LONG).show()
+                            return@runOnUiThread
+                        }
+                        dialog.dismiss()
+                        val request = response.optJSONObject("request") ?: JSONObject()
+                        val status = request.optString("status", "PENDING_REVIEW")
+                        val decision = request.optJSONObject("decision") ?: JSONObject()
+                        val message = when (status) {
+                            "APPROVED" -> {
+                                Thread({ GymPolicyClient.refresh(db); runOnUiThread { refreshUi() } }, "Bath-Reschedule-Sync").start()
+                                "BATH TIME CHANGE APPROVED\n\nOriginal: $currentStart–$currentEnd\nNew: ${startInput.text}–${endInput.text}\n\nYour revised Bath schedule was saved."
+                            }
+                            "REJECTED" -> "BATH TIME CHANGE NOT APPROVED\n\n${decision.optString("reason_summary", "Your original Bath commitment remains active.")}\n\nOriginal: $currentStart–$currentEnd"
+                            "EXPIRED" -> "The original Bath commitment expired before review. The schedule was not rewritten."
+                            else -> "${status.replace('_', ' ')}\n\n${decision.optString("reason_summary", "The original Bath schedule remains unchanged while review is pending.")}\n\nRequest ID: $requestId"
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle(if (status == "APPROVED") "Bath time updated" else "Bath change review")
+                            .setMessage(message)
+                            .setPositiveButton("OK") { _, _ -> refreshUi() }
+                            .show()
+                    }
+                }
+            }
+        }
+        dialog.show()
     }
 
     private fun showBathProtocolSettingsDialog() {
@@ -12310,14 +12718,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             ?: db.getConfigValue("wakeup_target", "07:00")
 
         fun calcWakeupWindowText(hhmm: String): String {
-            val parts = hhmm.split(":")
-            val mins = (parts.getOrNull(0)?.toIntOrNull() ?: 7) * 60 + (parts.getOrNull(1)?.toIntOrNull() ?: 0)
-            val s = (mins - 10 + 1440) % 1440
-            val endMins = minOf(mins + 10, 10 * 60)
-            val e = endMins % 1440
-            val sStr = String.format(Locale.US, "%02d:%02d", s / 60, s % 60)
-            val eStr = String.format(Locale.US, "%02d:%02d", e / 60, e % 60)
-            return "${DisciplineScoringRules.formatTime12h(sStr)}–${DisciplineScoringRules.formatTime12h(eStr)}"
+            return db.getWakeUpWindowRange12h(today)
         }
 
         var dialogRef: AlertDialog? = null
@@ -12376,7 +12777,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             val gymStatusDisplay = when (plannedGymState) {
                 "GYM_DAY" -> "Scheduled GYM WORKOUT Day"
                 "REST_DAY" -> "Scheduled REST Day"
-                "PAUSED" -> "PAUSED (Alternate-Day Cycle Paused)"
+                "PAUSED" -> "PAUSED"
                 else -> "Routine Not Configured"
             }
             val gymTargetTime = db.getDailyActivities(today).firstOrNull { it.type == "GYM" }?.scheduledTime?.substringAfter('T', "")?.take(5)
@@ -12461,28 +12862,87 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 }
                 container.addView(lockedBanner)
 
-                for (occ in 1..count) {
-                    val plannedForOcc = if (occ == 1) bath1Planned else bath2Planned
-                    val bRec = db.getBathScheduleForDisplay(today, occ, isCollege, plannedForOcc)
-                    container.addView(TextView(this@MainActivity).apply {
-                        text = "Bath Session $occ: ${DisciplineScoringRules.formatTime12h(plannedForOcc)}"
+                val b1RecLocked = db.getBathScheduleForDisplay(today, 1, isCollege, bath1Planned)
+                val cardB1Locked = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                    background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dp(6)
+                    }
+                    addView(TextView(context).apply {
+                        text = "🛁 BATH 1 (Daily Primary): ${DisciplineScoringRules.formatTime12h(bath1Planned)}"
                         textSize = 12f
                         setTypeface(typeface, Typeface.BOLD)
                         setTextColor(Color.WHITE)
-                        background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
-                        setPadding(dp(14), dp(10), dp(14), dp(10))
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     })
-                    container.addView(TextView(this@MainActivity).apply {
-                        text = "• Bath Interval: ${bRec.activityIntervalDisplay}\n• Status: Scheduled activity · No proof required"
-                        textSize = 11f
+                    addView(TextView(context).apply {
+                        text = "• Bath Interval: ${b1RecLocked.activityIntervalDisplay} (30 min)\n• Status: Scheduled exempt activity · No proof required"
+                        textSize = 10.5f
                         setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                            topMargin = dp(4)
-                            bottomMargin = dp(10)
-                        }
+                        setPadding(0, dp(2), 0, 0)
                     })
                 }
+                container.addView(cardB1Locked)
+
+                if (count == 2) {
+                    val b2RecLocked = db.getBathScheduleForDisplay(today, 2, isCollege, bath2Planned)
+                    val bath2Act = db.getDailyActivities(today).firstOrNull { it.type == "BATH" && (it.activityId.endsWith("BATH-2") || it.detailsJson.contains("\"occurrence\": 2")) }
+                    val isBath2False = bath2Act?.status == "FALSE_ACTIVITY_SCHEDULE"
+
+                    val timelineLocked = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(10), dp(6), dp(10), dp(6))
+                        background = surfaceBg("#071E17", 8, CLR_GREEN, 1)
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            bottomMargin = dp(6)
+                        }
+                        addView(TextView(context).apply {
+                            text = "✓ TIMELINE: BATH 1 (${DisciplineScoringRules.formatTime12h(bath1Planned)}) ──▶ BATH 2 (${DisciplineScoringRules.formatTime12h(bath2Planned)})"
+                            textSize = 10f
+                            setTypeface(typeface, Typeface.BOLD)
+                            gravity = Gravity.CENTER
+                            setTextColor(Color.parseColor(CLR_GREEN))
+                        })
+                    }
+                    container.addView(timelineLocked)
+
+                    val cardB2Locked = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(14), dp(10), dp(14), dp(10))
+                        background = if (isBath2False) surfaceBg("#2A1215", 10, CLR_RED, 1) else surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            bottomMargin = dp(10)
+                        }
+                        addView(TextView(context).apply {
+                            text = "🛁 BATH 2 (College-Day-Only): ${DisciplineScoringRules.formatTime12h(bath2Planned)}"
+                            textSize = 12f
+                            setTypeface(typeface, Typeface.BOLD)
+                            setTextColor(if (isBath2False) Color.parseColor(CLR_RED) else Color.WHITE)
+                        })
+                        addView(TextView(context).apply {
+                            text = if (isBath2False) {
+                                "• Bath Interval: ${b2RecLocked.activityIntervalDisplay}\n• ⚠️ FALSE ACTIVITY DETECTED: Interactive PC usage was detected during Bath 2. Overlapping proof windows are not excused."
+                            } else {
+                                "• Bath Interval: ${b2RecLocked.activityIntervalDisplay} (30 min)\n• Status: Scheduled exempt activity · No proof required"
+                            }
+                            textSize = 10.5f
+                            setTextColor(if (isBath2False) Color.parseColor("#FCA5A5") else Color.parseColor(CLR_TEXT_SECONDARY))
+                            setPadding(0, dp(2), 0, 0)
+                        })
+                    }
+                    container.addView(cardB2Locked)
+                }
+
+                container.addView(makeSecondaryButton("REQUEST BATH TIME CHANGE", CLR_AMBER) {
+                    dialogRef?.dismiss()
+                    isBathPopupShowing = false
+                    showBathRescheduleChoiceDialog(today, existingPlan ?: JSONObject(), count)
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dp(12)
+                    }
+                })
 
                 // Gym summary in confirmed locked view
                 val (gymEligibleToday, _) = db.isLocalGymPlannedForDate(today)
@@ -12512,12 +12972,12 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                                 "• Planned Start Time: ${DisciplineScoringRules.formatTime12h(gymPlannedTime)}\n" +
                                 "• Expected Duration: $gymPlannedDuration min\n" +
                                 "• Estimated End Time: ${DisciplineScoringRules.formatTime12h(gymEstimatedEnd)}\n" +
-                                "• Alternate-Day Routine: $gymStatusDisplay (Anchor: $gymAnchorDate)\n" +
+                                "• Gym plan: $gymStatusDisplay\n" +
                                 "• Gym Mode Activation: Available offline after 5:00 PM (17:00–20:30 window)\n" +
                                 "• Remaining Lives: ${GymModeRules.formatLivesBadge(livesNow)}"
                         } else {
                             "• Daily Choice: No gym session planned today\n" +
-                                "• Alternate-Day Routine: $gymStatusDisplay (Anchor: $gymAnchorDate preserved)\n" +
+                                "• Gym plan: $gymStatusDisplay\n" +
                                 "• Scheduled Session: None planned for today"
                         }
                         textSize = 11f
@@ -12697,7 +13157,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                         setTextColor(Color.parseColor(CLR_GREEN))
                     })
                     addView(TextView(context).apply {
-                        text = "No gym workout session will be created for today. Alternate-day recurring routine history and anchor are preserved."
+                        text = "No gym workout session will be created for today."
                         textSize = 10.5f
                         setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
                         setPadding(0, dp(2), 0, 0)
@@ -12878,164 +13338,327 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             collegeRow.addView(btnCollegeNo)
             container.addView(collegeRow)
 
-            // ── Section 3: Bath Frequency ──
+            // ── Section 3: Dual Bath Scheduling (Two-Card Interface & Timeline) ──
+            val isCollege = collegeChoice == "YES"
+            if (!isCollege) {
+                bathSessionCount = 1
+            }
+
             container.addView(TextView(this@MainActivity).apply {
-                text = "3. How many bath sessions are planned today?"
+                text = "3. BATH PROTOCOL SCHEDULING"
                 textSize = 12.5f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(Color.WHITE)
+                letterSpacing = 0.04f
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(4)
+                }
+            })
+            container.addView(TextView(this@MainActivity).apply {
+                text = "Bath sessions are exempt from photo/OCR evidence. Synchronized across devices."
+                textSize = 11f
+                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(10)
+                }
+            })
+
+            // ── CARD 1: BATH 1 (Daily Primary) ──
+            val b1Win = BathWindowRules.calculateBathWindow(1, isCollege, today, bath1Planned, timezone = db.scheduleTimezone())
+            val b1Rec = BathScheduleRecord.fromWindow(b1Win, db.scheduleTimezone())
+
+            val cardBath1 = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = surfaceBg(CLR_SURFACE_LOW, 12, CLR_BORDER, 1)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(8)
+                }
+            }
+
+            val b1HeaderRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(6)
                 }
+            }
+            b1HeaderRow.addView(TextView(this@MainActivity).apply {
+                text = "🛁 BATH 1 (Daily Primary)"
+                textSize = 13f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
-            val freqRow = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
+            b1HeaderRow.addView(TextView(this@MainActivity).apply {
+                text = "✓ ACTIVE · DAILY"
+                textSize = 10f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor(CLR_GREEN))
+                background = surfaceBg("#071E17", 6, CLR_GREEN, 1)
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+            })
+            cardBath1.addView(b1HeaderRow)
+
+            cardBath1.addView(TextView(this@MainActivity).apply {
+                text = "Available every day · Configurable start time · No evidence required"
+                textSize = 13f
+                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(8)
+                }
+            })
+
+            val b1Btn = TextView(this@MainActivity).apply {
+                text = "⏰ Planned Start: ${DisciplineScoringRules.formatTime12h(bath1Planned)} ▼"
+                textSize = 14f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor(CLR_TEXT))
+                gravity = Gravity.CENTER
+                minHeight = dp(48)
+                background = surfaceBg(CLR_SURFACE, 10, CLR_BORDER, 1)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                applySpringTouch {
+                    val parts = bath1Planned.split(":").mapNotNull { it.toIntOrNull() }
+                    val initH = parts.getOrElse(0) { 7 }
+                    val initM = parts.getOrElse(1) { 30 }
+                    TimePickerDialog(this@MainActivity, { _, h, m ->
+                        val chosen = String.format(Locale.US, "%02d:%02d", h, m)
+                        val startWin = "06:00"
+                        val endWin = "22:00"
+                        if (BathWindowRules.isValidPlannedBathTime(chosen, startWin, endWin)) {
+                            bath1Planned = chosen
+                            renderDialogContent()
+                        } else {
+                            Toast.makeText(this@MainActivity, "Bath 1 must fall within $startWin–$endWin", Toast.LENGTH_LONG).show()
+                        }
+                    }, initH, initM, false).show()
+                }
+            }
+            cardBath1.addView(b1Btn)
+
+            cardBath1.addView(TextView(this@MainActivity).apply {
+                text = "• Interval: ${b1Rec.activityIntervalDisplay} (30 min) · Exempt activity"
+                textSize = 13f
+                setTextColor(Color.parseColor(CLR_CYAN))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(6)
+                }
+            })
+            container.addView(cardBath1)
+
+            // ── TIMELINE CONNECTOR (BATH 1 -> BATH 2) ──
+            val parts1 = bath1Planned.split(":").mapNotNull { it.toIntOrNull() }
+            val parts2 = bath2Planned.split(":").mapNotNull { it.toIntOrNull() }
+            val b1StartMin = if (parts1.size == 2) parts1[0] * 60 + parts1[1] else 7 * 60 + 30
+            val b1EndMin = b1StartMin + 30
+            val b2StartMin = if (parts2.size == 2) parts2[0] * 60 + parts2[1] else 16 * 60
+            val b2EndMin = b2StartMin + 30
+            val separationMinutes = b2StartMin - b1EndMin
+            val isOrderValid = (b1StartMin < b2StartMin) && (b1EndMin <= b2StartMin)
+
+            val timelineBox = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(8)
+                }
+            }
+
+            if (!isCollege) {
+                timelineBox.background = surfaceBg(CLR_SURFACE, 8, CLR_BORDER, 1)
+                timelineBox.addView(TextView(this@MainActivity).apply {
+                    text = "── BATH 1 ONLY ── (Bath 2 requires college day)"
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+                })
+            } else if (bathSessionCount == 1) {
+                timelineBox.background = surfaceBg(CLR_SURFACE, 8, CLR_BORDER, 1)
+                timelineBox.addView(TextView(this@MainActivity).apply {
+                    text = "── SINGLE BATH ACTIVE ── (Tap below to add Bath 2)"
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+                })
+            } else {
+                if (isOrderValid) {
+                    timelineBox.background = surfaceBg("#071E17", 8, CLR_GREEN, 1)
+                    timelineBox.addView(TextView(this@MainActivity).apply {
+                        text = "✓ TIMELINE: BATH 1 (${DisciplineScoringRules.formatTime12h(bath1Planned)}) ── ${separationMinutes}m gap ──▶ BATH 2 (${DisciplineScoringRules.formatTime12h(bath2Planned)})"
+                        textSize = 13f
+                        setTypeface(typeface, Typeface.BOLD)
+                        gravity = Gravity.CENTER
+                        setTextColor(Color.parseColor(CLR_GREEN))
+                    })
+                    timelineBox.addView(TextView(this@MainActivity).apply {
+                        text = "Mandatory order verified: BATH1_START < BATH2_START and BATH1_END <= BATH2_START."
+                        textSize = 13f
+                        gravity = Gravity.CENTER
+                        setTextColor(Color.parseColor(CLR_GREEN))
+                        setPadding(0, dp(2), 0, 0)
+                    })
+                } else {
+                    timelineBox.background = surfaceBg("#2A1215", 8, CLR_RED, 1)
+                    timelineBox.addView(TextView(this@MainActivity).apply {
+                        text = "⚠️ TIMING ORDER VIOLATION: BATH 1 (${DisciplineScoringRules.formatTime12h(bath1Planned)}) vs BATH 2 (${DisciplineScoringRules.formatTime12h(bath2Planned)})"
+                        textSize = 13f
+                        setTypeface(typeface, Typeface.BOLD)
+                        gravity = Gravity.CENTER
+                        setTextColor(Color.parseColor(CLR_RED))
+                    })
+                    timelineBox.addView(TextView(this@MainActivity).apply {
+                        text = if (b1StartMin >= b2StartMin) {
+                            "Bath 1 must precede Bath 2 in the day. Adjust Bath 2 to a later time."
+                        } else {
+                            "Bath 1 interval overlaps Bath 2 start. Bath 1 must finish before Bath 2 starts."
+                        }
+                        textSize = 13f
+                        gravity = Gravity.CENTER
+                        setTextColor(Color.parseColor(CLR_RED))
+                        setPadding(0, dp(2), 0, 0)
+                    })
+                }
+            }
+            container.addView(timelineBox)
+
+            // ── CARD 2: BATH 2 (College-Day-Only) ──
+            val b2WinCalc = if (isCollege && bathSessionCount == 2) {
+                BathWindowRules.calculateBathWindow(2, isCollege, today, bath2Planned, timezone = db.scheduleTimezone())
+            } else null
+            val b2RecCalc = b2WinCalc?.let { BathScheduleRecord.fromWindow(it, db.scheduleTimezone()) }
+
+            val cardBath2 = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = if (isCollege) surfaceBg(CLR_SURFACE_LOW, 12, CLR_BORDER, 1) else surfaceBg(CLR_SURFACE, 12, CLR_BORDER, 1)
+                alpha = if (isCollege) 1.0f else 0.72f
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(14)
                 }
             }
-            val btnOneBath = TextView(this@MainActivity).apply {
-                text = "🛁 One bath session"
-                textSize = 11.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(if (bathSessionCount == 1) Color.parseColor("#070A0C") else Color.WHITE)
-                gravity = Gravity.CENTER
-                background = if (bathSessionCount == 1) surfaceBg(CLR_GREEN, 10) else surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
-                setPadding(dp(10), dp(12), dp(10), dp(12))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) }
-                applySpringTouch {
-                    bathSessionCount = 1
-                    renderDialogContent()
-                }
-            }
-            val btnTwoBaths = TextView(this@MainActivity).apply {
-                text = "🛁🛁 Two bath sessions"
-                textSize = 11.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(if (bathSessionCount == 2) Color.parseColor("#070A0C") else Color.WHITE)
-                gravity = Gravity.CENTER
-                background = if (bathSessionCount == 2) surfaceBg(CLR_CYAN, 10) else surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
-                setPadding(dp(10), dp(12), dp(10), dp(12))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(4) }
-                applySpringTouch {
-                    bathSessionCount = 2
-                    renderDialogContent()
-                }
-            }
-            freqRow.addView(btnOneBath)
-            freqRow.addView(btnTwoBaths)
-            container.addView(freqRow)
 
-            // ── Section 4: Bath Timings & Late Evaluation ──
-            val isCollege = collegeChoice == "YES"
-            container.addView(TextView(this@MainActivity).apply {
-                text = "4. Bath Session Timing"
-                textSize = 12.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.WHITE)
+            val b2HeaderRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(6)
                 }
-            })
-
-            // Bath 1 selector (fixed 07:30 on college days per Part B.4; configurable on non-college days)
-            if (isCollege) bath1Planned = "07:30"
-            val b1Win = BathWindowRules.calculateBathWindow(1, isCollege, today, bath1Planned, timezone = db.scheduleTimezone())
-            val b1Rec = BathScheduleRecord.fromWindow(b1Win, db.scheduleTimezone())
-            val b1Btn = TextView(this@MainActivity).apply {
-                text = if (isCollege) {
-                    "Bath #1: ${DisciplineScoringRules.formatTime12h(bath1Planned)} (Fixed College Morning Slot)"
-                } else {
-                    "Bath #1: ${DisciplineScoringRules.formatTime12h(bath1Planned)} ▼"
-                }
-                textSize = 12f
+            }
+            b2HeaderRow.addView(TextView(this@MainActivity).apply {
+                text = "🛁 BATH 2 (College-Day-Only)"
+                textSize = 14f
                 setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                if (!isCollege) {
-                    applySpringTouch {
-                        val parts = bath1Planned.split(":").map { it.toInt() }
-                        TimePickerDialog(this@MainActivity, { _, h, m ->
-                            val chosen = String.format(Locale.US, "%02d:%02d", h, m)
-                            val startWin = "06:00"
-                            val endWin = "21:00"
-                            if (BathWindowRules.isValidPlannedBathTime(chosen, startWin, endWin)) {
-                                bath1Planned = chosen
-                                renderDialogContent()
-                            } else {
-                                Toast.makeText(this@MainActivity, "Bath #1 must fall within $startWin–$endWin", Toast.LENGTH_LONG).show()
-                            }
-                        }, parts[0], parts[1], false).show()
-                    }
-                }
-            }
-            container.addView(b1Btn)
-            val b1Info = TextView(this@MainActivity).apply {
-                text = "• Bath Interval: ${b1Rec.activityIntervalDisplay}\n• Scheduled activity · No proof required"
-                textSize = 10.5f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(4)
-                    bottomMargin = dp(8)
-                }
-            }
-            container.addView(b1Info)
+                setTextColor(Color.parseColor(if (isCollege) CLR_TEXT else CLR_TEXT_MUTED))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            b2HeaderRow.addView(TextView(this@MainActivity).apply {
+                text = if (isCollege) "✓ COLLEGE DAY CONFIRMED" else "✕ UNAVAILABLE"
+                textSize = 13f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor(if (isCollege) CLR_CYAN else CLR_TEXT_MUTED))
+                background = surfaceBg(if (isCollege) "#082F49" else CLR_SURFACE, 6, if (isCollege) CLR_CYAN else CLR_BORDER, 1)
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+            })
+            cardBath2.addView(b2HeaderRow)
 
-            var b2Win: BathWindowRules.BathWindow? = null
-            if (bathSessionCount >= 2) {
-                val b2Calculated = BathWindowRules.calculateBathWindow(2, isCollege, today, bath2Planned, timezone = db.scheduleTimezone())
-                b2Win = b2Calculated
-                val b2Rec = BathScheduleRecord.fromWindow(b2Calculated, db.scheduleTimezone())
-                val b2Btn = TextView(this@MainActivity).apply {
-                    text = "Bath #2: ${DisciplineScoringRules.formatTime12h(bath2Planned)} ▼"
-                    textSize = 12f
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(Color.WHITE)
-                    gravity = Gravity.CENTER
-                    background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
-                    setPadding(dp(14), dp(10), dp(14), dp(10))
-                    applySpringTouch {
-                        val parts = bath2Planned.split(":").map { it.toInt() }
-                        TimePickerDialog(this@MainActivity, { _, h, m ->
-                            val chosen = String.format(Locale.US, "%02d:%02d", h, m)
-                            val startWin = if (isCollege) "16:00" else "12:00"
-                            val endWin = if (isCollege) "20:00" else "21:00"
-                            if (BathWindowRules.isValidPlannedBathTime(chosen, startWin, endWin)) {
-                                bath2Planned = chosen
-                                renderDialogContent()
-                            } else {
-                                Toast.makeText(this@MainActivity, "Bath #2 must fall within $startWin–$endWin", Toast.LENGTH_LONG).show()
-                            }
-                        }, parts[0], parts[1], false).show()
-                    }
-                }
-                container.addView(b2Btn)
-                val b2Info = TextView(this@MainActivity).apply {
-                    text = "• Bath Interval: ${b2Rec.activityIntervalDisplay}\n• Scheduled activity · No proof required"
-                    textSize = 10.5f
+            if (!isCollege) {
+                cardBath2.addView(TextView(this@MainActivity).apply {
+                    text = "Bath 2 unavailable — No confirmed college schedule for today."
+                    textSize = 13f
                     setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+                    setPadding(0, dp(2), 0, dp(4))
+                })
+            } else {
+                cardBath2.addView(TextView(this@MainActivity).apply {
+                    text = "Bath 2 available — College day confirmed."
+                    textSize = 13f
+                    setTextColor(Color.parseColor(CLR_GREEN))
+                    setPadding(0, dp(2), 0, dp(6))
+                })
+
+                val bath2ToggleRow = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dp(4)
                         bottomMargin = dp(8)
                     }
                 }
-                container.addView(b2Info)
-            }
-
-            // Late wake-up evaluation
-            val lateEval = BathWindowRules.evaluateLateWakeUp(db.authoritativeNowMs(), isCollege, b1Win, b2Win)
-            if (bathSessionCount >= 2 && !lateEval.bath2Feasible) {
-                container.addView(TextView(this@MainActivity).apply {
-                    text = "⚠️ Bath Session 2 conflicts with Bath Session 1. Adjust Bath #2 timing before confirming."
-                    textSize = 11f
-                    setTextColor(Color.parseColor(CLR_RED))
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = dp(8)
+                val btnEnableB2 = TextView(this@MainActivity).apply {
+                    text = "✓ Include Bath 2 Session"
+                    textSize = 13f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(Color.parseColor(if (bathSessionCount == 2) EverydayTropicalTheme.palette(this@MainActivity).onAccent else CLR_TEXT))
+                    gravity = Gravity.CENTER
+                    minHeight = dp(48)
+                    background = if (bathSessionCount == 2) surfaceBg(CLR_CYAN, 8) else surfaceBg(CLR_SURFACE_LOW, 8, CLR_BORDER, 1)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) }
+                    applySpringTouch {
+                        bathSessionCount = 2
+                        renderDialogContent()
                     }
-                })
+                }
+                val btnDisableB2 = TextView(this@MainActivity).apply {
+                    text = "✕ 1 Bath Only Today"
+                    textSize = 13f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(Color.parseColor(if (bathSessionCount == 1) EverydayTropicalTheme.palette(this@MainActivity).onAccent else CLR_TEXT))
+                    gravity = Gravity.CENTER
+                    minHeight = dp(48)
+                    background = if (bathSessionCount == 1) surfaceBg(CLR_GREEN, 8) else surfaceBg(CLR_SURFACE_LOW, 8, CLR_BORDER, 1)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(4) }
+                    applySpringTouch {
+                        bathSessionCount = 1
+                        renderDialogContent()
+                    }
+                }
+                bath2ToggleRow.addView(btnEnableB2)
+                bath2ToggleRow.addView(btnDisableB2)
+                cardBath2.addView(bath2ToggleRow)
+
+                if (bathSessionCount == 2) {
+                    val b2Btn = TextView(this@MainActivity).apply {
+                        text = "⏰ Planned Start: ${DisciplineScoringRules.formatTime12h(bath2Planned)} ▼"
+                        textSize = 14f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(Color.parseColor(CLR_TEXT))
+                        gravity = Gravity.CENTER
+                        minHeight = dp(48)
+                        background = surfaceBg(CLR_SURFACE, 10, CLR_BORDER, 1)
+                        setPadding(dp(14), dp(10), dp(14), dp(10))
+                        applySpringTouch {
+                            val parts = bath2Planned.split(":").mapNotNull { it.toIntOrNull() }
+                            val initH = parts.getOrElse(0) { 16 }
+                            val initM = parts.getOrElse(1) { 0 }
+                            TimePickerDialog(this@MainActivity, { _, h, m ->
+                                val chosen = String.format(Locale.US, "%02d:%02d", h, m)
+                                val startWin = "12:00"
+                                val endWin = "22:00"
+                                if (BathWindowRules.isValidPlannedBathTime(chosen, startWin, endWin)) {
+                                    bath2Planned = chosen
+                                    renderDialogContent()
+                                } else {
+                                    Toast.makeText(this@MainActivity, "Bath 2 must fall within $startWin–$endWin", Toast.LENGTH_LONG).show()
+                                }
+                            }, initH, initM, false).show()
+                        }
+                    }
+                    cardBath2.addView(b2Btn)
+
+                    if (b2RecCalc != null) {
+                        cardBath2.addView(TextView(this@MainActivity).apply {
+                            text = "• Interval: ${b2RecCalc.activityIntervalDisplay} (30 min) · Exempt activity"
+                            textSize = 10.5f
+                            setTextColor(Color.parseColor(CLR_CYAN))
+                            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                                topMargin = dp(6)
+                            }
+                        })
+                    }
+                }
             }
+            container.addView(cardBath2)
 
             // ── Section 5: Sleep Data Report ──
             val isSleepDeadlinePassed = MiFitnessSleepBonusRules.isDeadlinePassed(db.authoritativeNowMs(), today, db.scheduleTimezone())
@@ -13390,14 +14013,6 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("Invalid Bath Times")
                         .setMessage(indepVal.errorMessage ?: "Invalid bath times.")
-                        .setPositiveButton("OK", null)
-                        .show()
-                    return@makePrimaryButton
-                }
-                if (bathSessionCount >= 2 && !lateEval.bath2Feasible) {
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Bath Timing Conflict")
-                        .setMessage("Bath #1 and Bath #2 overlap. Please choose non-overlapping times.")
                         .setPositiveButton("OK", null)
                         .show()
                     return@makePrimaryButton
@@ -13960,6 +14575,13 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         headerRow.addView(titleCol)
 
         val restriction = db.getTravelPrebookingRestriction()
+        val travelHeaderBadge = createPrebookingStatusBadge(
+            if (upcomingBookings.isNotEmpty()) "OPTED-IN"
+            else if (restriction.isRestricted) "NOT APPLIED"
+            else "ELIGIBLE"
+        )
+        headerRow.addView(travelHeaderBadge)
+
         val btnPrebook = TextView(this).apply {
             text = if (restriction.isRestricted) "LOCKED" else "+ PRE-BOOK"
             textSize = 11f
@@ -14448,8 +15070,9 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         val defaultDepCal = (nowCal.clone() as Calendar).apply { add(Calendar.MINUTE, 20) }
         val defaultRetCal = (defaultDepCal.clone() as Calendar).apply { add(Calendar.HOUR_OF_DAY, 2) }
 
-        var selectedDate = existingRequest?.travelDate ?: dateFmt.format(nowCal.time)
+        var selectedDate = existingRequest?.travelDate ?: dateFmt.format(defaultDepCal.time)
         var selectedDepTime = existingRequest?.departureTime ?: timeFmt.format(defaultDepCal.time)
+        var selectedReturnDate = existingRequest?.let { dateFmt.format(Date(it.returnMs)) } ?: dateFmt.format(defaultRetCal.time)
         var selectedRetTime = existingRequest?.returnTime ?: timeFmt.format(defaultRetCal.time)
         var selectedType = existingRequest?.travelType ?: "CAR_RIDE"
 
@@ -14480,6 +15103,59 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             }
         }
         dialogView.addView(heartsTv)
+
+        fun addTravelDateRow(labelText: String, initialDate: String, onDateSelected: (String) -> Unit) {
+            var currentDate = initialDate
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(8)
+                }
+            }
+            val label = TextView(this).apply {
+                text = "$labelText: $initialDate"
+                textSize = 12f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val pick = TextView(this).apply {
+                text = "Choose date"
+                textSize = 11f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor(CLR_CYAN))
+                background = surfaceBg(CLR_ELEVATED, 6, CLR_BORDER, 1)
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                setOnClickListener {
+                    val initial = runCatching { dateFmt.parse(currentDate) }.getOrNull() ?: nowCal.time
+                    val initialCal = Calendar.getInstance(tz).apply { time = initial }
+                    android.app.DatePickerDialog(
+                        this@MainActivity,
+                        { _, year, month, day ->
+                            val chosen = Calendar.getInstance(tz).apply {
+                                clear()
+                                set(year, month, day, 12, 0, 0)
+                            }
+                            val date = dateFmt.format(chosen.time)
+                            currentDate = date
+                            label.text = "$labelText: $date"
+                            onDateSelected(date)
+                        },
+                        initialCal.get(Calendar.YEAR),
+                        initialCal.get(Calendar.MONTH),
+                        initialCal.get(Calendar.DAY_OF_MONTH)
+                    ).show()
+                }
+            }
+            row.addView(label)
+            row.addView(pick)
+            dialogView.addView(row)
+        }
+
+        addTravelDateRow("Departure date", selectedDate) { selectedDate = it }
 
         // Departure Row
         val depRow = LinearLayout(this).apply {
@@ -14518,6 +15194,8 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         depRow.addView(depLabel)
         depRow.addView(btnPickDep)
         dialogView.addView(depRow)
+
+        addTravelDateRow("Expected return date", selectedReturnDate) { selectedReturnDate = it }
 
         // Return Row
         val retRow = LinearLayout(this).apply {
@@ -14654,7 +15332,9 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     newDeparture = selectedDepTime,
                     newReturn = selectedRetTime,
                     reason = "User modified travel slot ($purpose)",
-                    context = this@MainActivity
+                    context = this@MainActivity,
+                    newReturnDate = selectedReturnDate,
+                    newDepartureDate = selectedDate
                 )
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
                 if (updated != null) dialog.dismiss()
@@ -14665,7 +15345,8 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     returnTime = selectedRetTime,
                     purpose = purpose,
                     travelType = selectedType,
-                    context = this@MainActivity
+                    context = this@MainActivity,
+                    returnDate = selectedReturnDate
                 )
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
                 if (created != null) dialog.dismiss()
@@ -14684,6 +15365,10 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     }
 
     private fun showAdminApprovalDialog(request: EmergencyTravelRules.EmergencyTravelRequest) {
+        val travelTz = TimeZone.getTimeZone(db.scheduleTimezone())
+        val dateLabel = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = travelTz }
+        val timestampLabel = SimpleDateFormat("yyyy-MM-dd h:mm a", Locale.US).apply { timeZone = travelTz }
+        val expectedReturnDate = dateLabel.format(Date(request.returnMs))
         val dialogView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(18), dp(20), dp(18))
@@ -14703,11 +15388,13 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         dialogView.addView(TextView(this).apply {
             text = "Review emergency travel slot:\n\n" +
                 "• Request ID: ${request.requestId}\n" +
-                "• Date: ${request.travelDate}\n" +
+                "• Requested: ${timestampLabel.format(Date(request.createdAtMs))}\n" +
+                "• Departure date: ${request.travelDate}\n" +
+                "• Expected return date: $expectedReturnDate\n" +
                 "• Time: ${request.departureTime} – ${request.returnTime} (${request.durationMinutes} min)\n" +
                 "• Type: ${request.travelType}\n" +
                 "• Purpose: ${request.purpose}\n" +
-                "• Evidence Deadline: ${request.returnTime} + 2 hours\n" +
+                "• Evidence Deadline: ${timestampLabel.format(Date(request.evidenceDeadlineMs))}\n" +
                 "• Travel Accountability: 3 Hearts Allowance"
             textSize = 12f
             setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
@@ -14960,6 +15647,9 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         })
         headerRow.addView(titleCol)
 
+        val headerBadge = createPrebookingStatusBadge(if (upcomingBookings.isNotEmpty()) "OPTED-IN" else "ELIGIBLE")
+        headerRow.addView(headerBadge)
+
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -15004,12 +15694,22 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 setPadding(dp(14), dp(12), dp(14), dp(12))
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
-            emptyBox.addView(TextView(this).apply {
+            val emptyHeader = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(4)
+                }
+            }
+            emptyHeader.addView(TextView(this).apply {
                 text = "No upcoming pre-booked movies"
                 textSize = 12f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
+            emptyHeader.addView(createPrebookingStatusBadge("NOT APPLIED"))
+            emptyBox.addView(emptyHeader)
             emptyBox.addView(TextView(this).apply {
                 text = "Pre-book a movie by uploading your ticket screenshot. StrictBot analyzes visible showtimes (ignoring QR codes) and reserves ±90 min attendance locks automatically."
                 textSize = 11f
@@ -15067,13 +15767,21 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     else -> CLR_TEXT_SECONDARY
                 }
 
-                val statusPill = TextView(this).apply {
-                    text = status.uppercase(Locale.US)
-                    textSize = 9f
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(Color.parseColor(statusColor))
-                    background = surfaceBg(CLR_ELEVATED, 6, statusColor, 1)
-                    setPadding(dp(6), dp(2), dp(6), dp(2))
+                val statusPill = if (status in listOf(
+                    MovieBookingRules.STATE_MOVIE_BOOKING_CONFIRMED,
+                    MovieBookingRules.STATE_ATTENDANCE_HOLD_ACTIVE,
+                    MovieBookingRules.STATE_RESERVATION_COMPLETED
+                )) {
+                    createPrebookingStatusBadge("OPTED-IN")
+                } else {
+                    TextView(this).apply {
+                        text = status.uppercase(Locale.US)
+                        textSize = 9f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(Color.parseColor(statusColor))
+                        background = surfaceBg(CLR_ELEVATED, 6, statusColor, 1)
+                        setPadding(dp(6), dp(2), dp(6), dp(2))
+                    }
                 }
                 rowHeader.addView(statusPill)
                 row.addView(rowHeader)
@@ -15238,6 +15946,11 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     }
 
     private fun showPrebookMovieDialog(isDemo: Boolean = false) {
+        if (isDemo) { showLegacyPrebookMovieDialog(true); return }
+        startActivity(Intent(this, PrebookingImportActivity::class.java).putExtra("PREBOOK_KIND", "MOVIE"))
+    }
+
+    private fun showLegacyPrebookMovieDialog(isDemo: Boolean = false) {
         val tz = TimeZone.getTimeZone(db.scheduleTimezone())
         val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }
         val cal = Calendar.getInstance(tz)
@@ -15386,27 +16099,8 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     statusInfo.visibility = View.GONE
                     attachBtn.isEnabled = true
 
-                    if (analysis.optBoolean("qr_rejected", false)) {
-                        selectedTicketUri = null
-                        fileLabel.text = "📎 No ticket screenshot attached"
-                        fileLabel.setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                        AlertDialog.Builder(this)
-                            .setTitle("🚫 Ticket Screenshot Rejected")
-                            .setMessage(MovieQrPresenceDetector.REJECTION_MESSAGE)
-                            .setPositiveButton("OK", null)
-                            .show()
-                        return@runOnUiThread
-                    }
-
-                    if (analysis.optBoolean("qr_uncertain", false)) {
-                        AlertDialog.Builder(this)
-                            .setTitle("⚠️ QR Check Uncertain")
-                            .setMessage(MovieQrPresenceDetector.UNCERTAIN_MESSAGE)
-                            .setPositiveButton("OK", null)
-                            .show()
-                        return@runOnUiThread
-                    }
-
+                    // QR code presence or absence is recorded for metadata and optional decoding,
+                    // but never blocks visual ticket validation or confirmation.
                     dialogRef?.dismiss()
                     showMovieBookingReviewDialog(analysis, ev.first, isDemo)
                 }
@@ -15751,6 +16445,9 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             setTextColor(Color.WHITE)
         })
         headerRow.addView(titleCol)
+
+        val eventHeaderBadge = createPrebookingStatusBadge(if (bookings.length() > 0) "OPTED-IN" else "ELIGIBLE")
+        headerRow.addView(eventHeaderBadge)
 
         val btnPrebook = TextView(this).apply {
             text = "+ BOOK EVENT"
@@ -16117,6 +16814,869 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
 
 
     // =========================================================================
+    // UNIFIED PREBOOKING (MOVIE · TRAVEL · EXAM) SECTION
+    // =========================================================================
+
+    private fun buildUnifiedPrebookingSection(): View {
+        val today = db.nowDate()
+        val examsArr = db.listExamPrebookings()
+        val moviesArr = db.getUpcomingMovieBookings(today)
+        val travelsArr = db.getUpcomingTravelBookings(today)
+        val isTablet = isWideLayout()
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(if (isTablet) 14 else 12)
+            setPadding(pad, pad, pad, pad)
+            background = surfaceBg(CLR_SURFACE, 16, CLR_BORDER, 1)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            }
+        }
+
+        val iconBadge = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { rightMargin = dp(10) }
+            background = surfaceBg(CLR_ELEVATED, 10, CLR_BORDER, 1)
+            addView(TextView(this@MainActivity).apply {
+                text = "🎫"
+                textSize = 16f
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            })
+        }
+        headerRow.addView(iconBadge)
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addView(TextView(this@MainActivity).apply {
+                text = "PREBOOKING · MOVIE · TRAVEL · COLLEGE / EXAM"
+                textSize = 10f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor(CLR_CYAN))
+                letterSpacing = 0.05f
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Unified Evidence Prebooking & College Attendance"
+                textSize = 14f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+            })
+        }
+        headerRow.addView(titleCol)
+
+        val totalPrebooked = examsArr.length() + moviesArr.size + travelsArr.size
+        val headerBadge = createPrebookingStatusBadge(if (totalPrebooked > 0) "Prebooked" else "Eligible")
+        headerRow.addView(headerBadge)
+
+        val btnPrebook = TextView(this).apply {
+            text = "+ PREBOOK"
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#070A0C"))
+            background = surfaceBg(CLR_CYAN, 8)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            applySpringTouch {
+                showUnifiedPrebookingCategoryDialog()
+            }
+        }
+        headerRow.addView(btnPrebook)
+        card.addView(headerRow)
+
+        // Strict 6:00 PM College Attendance Deadline Banner
+        val deadlineInfo = CollegeAttendanceManager.getDeadlineInfo(today)
+        val deadlineBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = surfaceBg(if (deadlineInfo.isExpired) "#2A1215" else "#0D231A", 10, if (deadlineInfo.isExpired) "#E53935" else CLR_GREEN, 1)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+            addView(TextView(this@MainActivity).apply {
+                text = if (deadlineInfo.isExpired) "⏰ DEADLINE EXPIRED (6:00 PM Passed)" else "⏰ 6:00 PM College Deadline: ${deadlineInfo.formattedRemaining}"
+                textSize = 10.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor(if (deadlineInfo.isExpired) "#FF5252" else CLR_GREEN))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+        }
+        card.addView(deadlineBanner)
+
+        // Action Buttons Row: Submit College Evidence & Retrospective Past Claim
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+            addView(TextView(this@MainActivity).apply {
+                text = "📸 SUBMIT EVIDENCE"
+                textSize = 10.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = surfaceBg("#1E3A8A", 8)
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) }
+                applySpringTouch { showCollegeEvidenceDialog() }
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "📝 PAST CLAIM"
+                textSize = 10.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = surfaceBg("#B45309", 8)
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                applySpringTouch { showRetrospectiveClaimDialog() }
+            })
+        }
+        card.addView(actionRow)
+
+        // Check for active examination session
+        val activeWindow = ExamProtectionManager.active(this)
+        val isSuspended = ExamProtectionManager.isSuspended(this)
+        if (activeWindow != null || isSuspended) {
+            val activeCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = surfaceBg("#2A1215", 12, "#E53935", 2)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(10)
+                }
+            }
+            val aHeader = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(TextView(this@MainActivity).apply {
+                    text = "🎓 ACTIVE EXAMINATION MODE"
+                    textSize = 12f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#FF5252"))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = "Active"
+                    textSize = 10f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    background = surfaceBg("#D32F2F", 4)
+                    setPadding(dp(6), dp(2), dp(6), dp(2))
+                })
+            }
+            activeCard.addView(aHeader)
+            activeCard.addView(TextView(this).apply {
+                text = "Ordinary notifications and discipline monitoring are paused during your active exam."
+                textSize = 11f
+                setTextColor(Color.parseColor("#FFCDD2"))
+                setPadding(0, dp(4), 0, dp(6))
+            })
+
+            val btnEndExam = TextView(this).apply {
+                text = "END EXAM"
+                textSize = 12f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = surfaceBg("#C62828", 8)
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                applySpringTouch {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("End Examination Session?")
+                        .setMessage("Are you sure? Ordinary notifications and discipline monitoring will resume.")
+                        .setNegativeButton("Keep Active", null)
+                        .setPositiveButton("END EXAM") { _, _ ->
+                            val examId = activeWindow?.examIds?.firstOrNull().orEmpty()
+                            Thread {
+                                runCatching {
+                                    PrebookingClient.request(applicationContext, "/api/prebooking/end_exam", JSONObject().put("booking_id", examId))
+                                    ExamProtectionManager.reconcile(applicationContext, "user_manual_end")
+                                    PrebookingClient.sync(applicationContext)
+                                }
+                                runOnUiThread {
+                                    refreshUi()
+                                    Toast.makeText(this@MainActivity, "Exam session ended. Discipline monitoring resumed.", Toast.LENGTH_SHORT).show()
+                                }
+                            }.start()
+                        }
+                        .show()
+                }
+            }
+            activeCard.addView(btnEndExam)
+            card.addView(activeCard)
+        }
+
+        // Category Pills
+        val pillsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        listOf("COLLEGE_ATTENDANCE" to "🏛️ College / Exam", "MOVIE" to "🎬 Movie", "TRAVEL" to "🚗 Travel").forEach { (kind, label) ->
+            pillsRow.addView(TextView(this).apply {
+                text = label
+                textSize = 11f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                background = surfaceBg(CLR_ELEVATED, 8, CLR_BORDER, 1)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(4)
+                }
+                gravity = Gravity.CENTER
+                applySpringTouch {
+                    startActivity(Intent(this@MainActivity, PrebookingImportActivity::class.java).putExtra("PREBOOK_KIND", kind))
+                }
+            })
+        }
+        card.addView(pillsRow)
+
+        if (totalPrebooked == 0) {
+            card.addView(TextView(this).apply {
+                text = "No events prebooked. Upload exam recruitment announcements, movie tickets, or travel itineraries to automatically excuse schedule conflicts."
+                textSize = 11f
+                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(2)
+                }
+            })
+        } else {
+            // Render prebooked exams
+            for (i in 0 until examsArr.length()) {
+                val ex = examsArr.optJSONObject(i) ?: continue
+                val bId = ex.optString("booking_id")
+                val exName = ex.optString("exam_name", "Examination")
+                val date = ex.optString("exam_date", "")
+                val sTime = ex.optString("official_start_time", "")
+                val eTime = ex.optString("official_end_time", "")
+                val st = ex.optString("status", "Prebooked")
+                val isCompleted = st in setOf("EXAM_COMPLETED", "MANUALLY_COMPLETED")
+
+                val itemCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(6)
+                    }
+                }
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(TextView(this@MainActivity).apply {
+                        text = "🎓 EXAM · $exName"
+                        textSize = 12f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(Color.WHITE)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    addView(TextView(this@MainActivity).apply {
+                        text = if (isCompleted) "Manually Completed" else "Prebooked"
+                        textSize = 9f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(Color.parseColor(if (isCompleted) "#66BB6A" else CLR_CYAN))
+                        background = surfaceBg(CLR_ELEVATED, 4)
+                        setPadding(dp(6), dp(2), dp(6), dp(2))
+                    })
+                }
+                itemCard.addView(row)
+                itemCard.addView(TextView(this).apply {
+                    text = "$date · $sTime → ${if (eTime.isBlank()) "UNKNOWN — MANUAL END" else eTime}"
+                    textSize = 10f
+                    setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+                    setPadding(0, dp(2), 0, 0)
+                })
+                card.addView(itemCard)
+            }
+            // Render prebooked movies
+            for (mov in moviesArr) {
+                val mTitle = mov.optString("movie_title").ifBlank { "Movie Booking" }
+                val date = mov.optString("show_date", "")
+                val sTime = mov.optString("start_time", mov.optString("show_time", ""))
+                val itemCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(6)
+                    }
+                }
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(TextView(this@MainActivity).apply {
+                        text = "🎬 MOVIE · $mTitle"
+                        textSize = 12f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(Color.WHITE)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    addView(TextView(this@MainActivity).apply {
+                        text = "Prebooked"
+                        textSize = 9f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(Color.parseColor(CLR_CYAN))
+                        background = surfaceBg(CLR_ELEVATED, 4)
+                        setPadding(dp(6), dp(2), dp(6), dp(2))
+                    })
+                }
+                itemCard.addView(row)
+                itemCard.addView(TextView(this).apply {
+                    text = "$date · $sTime"
+                    textSize = 10f
+                    setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+                    setPadding(0, dp(2), 0, 0)
+                })
+                card.addView(itemCard)
+            }
+            // Render prebooked travels
+            for (trv in travelsArr) {
+                val desc = trv.title
+                val sTime = trv.scheduledTime
+                val itemCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = surfaceBg(CLR_SURFACE_LOW, 10, CLR_BORDER, 1)
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(6)
+                    }
+                }
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(TextView(this@MainActivity).apply {
+                        text = "🚗 TRAVEL · $desc"
+                        textSize = 12f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(Color.WHITE)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    addView(TextView(this@MainActivity).apply {
+                        text = "Prebooked"
+                        textSize = 9f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(Color.parseColor(CLR_CYAN))
+                        background = surfaceBg(CLR_ELEVATED, 4)
+                        setPadding(dp(6), dp(2), dp(6), dp(2))
+                    })
+                }
+                itemCard.addView(row)
+                itemCard.addView(TextView(this).apply {
+                    text = sTime
+                    textSize = 10f
+                    setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+                    setPadding(0, dp(2), 0, 0)
+                })
+                card.addView(itemCard)
+            }
+        }
+        return card
+    }
+
+    private fun showUnifiedPrebookingCategoryDialog() {
+        val categories = arrayOf(
+            "🏛️ Mode A: College Exam / Official Academic Event",
+            "📚 Mode B: Normal College Attendance (2 Location Photos)",
+            "🎬 Movie Booking",
+            "🚗 Travel Journey"
+        )
+        val kinds = arrayOf("COLLEGE_ATTENDANCE", "COLLEGE_ATTENDANCE", "MOVIE", "TRAVEL")
+        val modes = arrayOf("EXAM", "NORMAL", "", "")
+        AlertDialog.Builder(this)
+            .setTitle("Select Prebooking Category")
+            .setItems(categories) { _, which ->
+                startActivity(
+                    Intent(this, PrebookingImportActivity::class.java)
+                        .putExtra("PREBOOK_KIND", kinds[which])
+                        .putExtra("ATTENDANCE_MODE", modes[which])
+                )
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun formatCollegeSlot(slot: String): String {
+        val parts = slot.split("-")
+        if (parts.size != 2) return slot
+        return "${DisciplineScoringRules.formatTime12h(parts[0])}–${DisciplineScoringRules.formatTime12h(parts[1])}"
+    }
+
+    private fun launchCollegeAnnouncementPicker() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png", "image/webp"))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }, REQ_COLLEGE_ANNOUNCEMENT_PICK)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Could not open announcement picker: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun analyzeCollegeAnnouncement(bytes: ByteArray, name: String) {
+        pendingCollegeAnnouncementBytes = bytes
+        pendingCollegeAnnouncementName = name
+        pendingCollegeAnnouncementText = ""
+        pendingCollegeAnnouncementReading = true
+        collegeAnnouncementStatusView?.text = "Attached $name · reading announcement text…"
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        var sample = 1
+        while (maxOf(options.outWidth, options.outHeight) / sample > 2200) sample *= 2
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        if (bitmap == null) {
+            pendingCollegeAnnouncementReading = false
+            collegeAnnouncementStatusView?.text = "Attached $name · image could not be read; it will remain unverified."
+            return
+        }
+        val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
+            com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS
+        )
+        recognizer.process(com.google.mlkit.vision.common.InputImage.fromBitmap(bitmap, 0))
+            .addOnSuccessListener { result ->
+                pendingCollegeAnnouncementText = result.text.orEmpty().take(20_000)
+            }
+            .addOnFailureListener {
+                pendingCollegeAnnouncementText = ""
+            }
+            .addOnCompleteListener {
+                recognizer.close()
+                bitmap.recycle()
+                pendingCollegeAnnouncementReading = false
+                collegeAnnouncementStatusView?.text = if (pendingCollegeAnnouncementText.isBlank()) {
+                    "Attached $name · text was not readable; the claim will need review."
+                } else {
+                    "Attached $name · text extracted; campus and date will be checked."
+                }
+            }
+    }
+
+    private fun showCollegeEvidenceDialog() {
+        val today = db.nowDate()
+        val deadlineInfo = CollegeAttendanceManager.getDeadlineInfo(today)
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+        }
+
+        view.addView(TextView(this).apply {
+            text = if (deadlineInfo.isExpired) "⚠️ DEADLINE EXPIRED (6:00 PM Passed)\nClaims submitted now will not receive automatic approval." else "⏰ 6:00 PM Deadline: ${deadlineInfo.formattedRemaining}"
+            textSize = 11.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(if (deadlineInfo.isExpired) "#FF5252" else CLR_GREEN))
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        view.addView(TextView(this).apply {
+            text = "Registered College / Office (Global Registry):"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+        })
+        val campusPlaces = VerifiedPlacesManager.getPlacesByCategory(
+            this,
+            VerifiedPlacesManager.PlaceCategory.COLLEGE,
+            VerifiedPlacesManager.PlaceCategory.OFFICE
+        )
+        var selectedCampus = campusPlaces.firstOrNull { it.placeId == pendingCollegePlaceId } ?: campusPlaces.firstOrNull()
+        pendingCollegePlaceId = selectedCampus?.placeId.orEmpty()
+        pendingCollegePlaceCategory = selectedCampus?.category?.name ?: "COLLEGE"
+
+        val campusLabels = if (campusPlaces.isEmpty()) {
+            listOf("No College/Office Registered — Tap Register Below")
+        } else {
+            campusPlaces.map { "${it.placeName} (${it.category.displayLabel})" }
+        }
+        val placeSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, campusLabels)
+        }
+        view.addView(placeSpinner)
+
+        val locStatusTv = TextView(this).apply {
+            text = if (selectedCampus != null) "Checking GPS against ${selectedCampus!!.placeName}…" else "⚠️ LOCATION REQUIRED: Register Sathyabama / Office in Manage Places."
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(if (selectedCampus != null) CLR_CYAN else "#F59E0B"))
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        view.addView(locStatusTv)
+
+        fun refreshCollegeGps() {
+            VerifiedPlacesManager.captureActivityLocationFix(
+                context = this@MainActivity,
+                selectedPlace = selectedCampus,
+                categories = setOf(VerifiedPlacesManager.PlaceCategory.COLLEGE, VerifiedPlacesManager.PlaceCategory.OFFICE),
+                requirePlaceConfirmed = true
+            ) { fix ->
+                runOnUiThread {
+                    pendingCollegeLocationFix = fix
+                    locStatusTv.text = "${fix.status.badgeText}: ${fix.explanation}"
+                    locStatusTv.setTextColor(
+                        Color.parseColor(
+                            when (fix.status) {
+                                VerifiedPlacesManager.GlobalLocationStatus.VERIFIED -> CLR_GREEN
+                                VerifiedPlacesManager.GlobalLocationStatus.LOCATION_REQUIRED,
+                                VerifiedPlacesManager.GlobalLocationStatus.OUTSIDE_REGISTERED_GEOFENCE -> "#F59E0B"
+                                else -> "#94A3B8"
+                            }
+                        )
+                    )
+                }
+            }
+        }
+        refreshCollegeGps()
+
+        placeSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                selectedCampus = campusPlaces.getOrNull(pos)
+                pendingCollegePlaceId = selectedCampus?.placeId.orEmpty()
+                pendingCollegePlaceCategory = selectedCampus?.category?.name ?: "COLLEGE"
+                refreshCollegeGps()
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
+
+        view.addView(TextView(this).apply {
+            text = "📍 Register / Manage College or Office"
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(CLR_GREEN))
+            setPadding(0, dp(2), 0, dp(8))
+            setOnClickListener {
+                startActivityForResult(
+                    Intent(this@MainActivity, VerifiedPlacesActivity::class.java)
+                        .putExtra(VerifiedPlacesActivity.EXTRA_INITIAL_CATEGORY, "COLLEGE")
+                        .putExtra(VerifiedPlacesActivity.EXTRA_SUGGEST_COLLEGE, true)
+                        .putExtra(VerifiedPlacesActivity.EXTRA_RETURN_PLACE_ON_SAVE, true),
+                    VerifiedPlacesActivity.REQUEST_CODE
+                )
+            }
+        })
+
+        view.addView(TextView(this).apply {
+            text = "Attendance evidence source: Live CameraX photos · Announcement: separate gallery import"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+        })
+
+        val modeSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, arrayOf("Mode A: Exam Attendance (Announcement + 2 Photos)", "Mode B: Normal College (2 Photos Only)"))
+        }
+        view.addView(modeSpinner)
+
+        val announcementButton = TextView(this).apply {
+            text = "Attach exam announcement screenshot"
+            textSize = 11.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(CLR_CYAN))
+            setPadding(0, dp(8), 0, dp(4))
+            setOnClickListener { launchCollegeAnnouncementPicker() }
+        }
+        view.addView(announcementButton)
+        val announcementStatus = TextView(this).apply {
+            text = if (pendingCollegeAnnouncementBytes == null) "Required only for Exam Attendance. This is imported evidence, not a live attendance photo." else "Attached ${pendingCollegeAnnouncementName.ifBlank { "exam announcement" }} · ${if (pendingCollegeAnnouncementReading) "reading text…" else "ready for review"}"
+            textSize = 10.5f
+            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+            visibility = if (modeSpinner.selectedItemPosition == 0) View.VISIBLE else View.GONE
+        }
+        collegeAnnouncementStatusView = announcementStatus
+        view.addView(announcementStatus)
+        fun updateAnnouncementVisibility() {
+            val examMode = modeSpinner.selectedItemPosition == 0
+            announcementButton.visibility = if (examMode) View.VISIBLE else View.GONE
+            announcementStatus.visibility = if (examMode) View.VISIBLE else View.GONE
+        }
+        modeSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) = updateAnnouncementVisibility()
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+        }
+        updateAnnouncementVisibility()
+
+        view.addView(TextView(this).apply {
+            text = "Arrival & Departure (e.g. 09:00 to 15:15 = 7 slots = +56 pts):"
+            textSize = 11f
+            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+            setPadding(0, dp(8), 0, dp(2))
+        })
+
+        val timeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val startEt = EditText(this).apply {
+            hint = "Arrival 09:00"
+            setText("09:00")
+            inputType = android.text.InputType.TYPE_CLASS_DATETIME or android.text.InputType.TYPE_DATETIME_VARIATION_TIME
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val endEt = EditText(this).apply {
+            hint = "Departure 15:15"
+            setText("15:15")
+            inputType = android.text.InputType.TYPE_CLASS_DATETIME or android.text.InputType.TYPE_DATETIME_VARIATION_TIME
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        timeRow.addView(startEt)
+        timeRow.addView(endEt)
+        view.addView(timeRow)
+
+        val slotPreviewTv = TextView(this).apply {
+            val calc = CollegeAttendanceManager.calculateSlots("09:00", "15:15")
+            text = "Eligible slots: ${calc.slots.joinToString { formatCollegeSlot(it) }}\nPotential reward after approval: +${calc.points} pts"
+            textSize = 11.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(CLR_CYAN))
+            setPadding(0, dp(4), 0, dp(10))
+        }
+        view.addView(slotPreviewTv)
+
+        val textWatcher = object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val calc = CollegeAttendanceManager.calculateSlots(startEt.text.toString(), endEt.text.toString())
+                slotPreviewTv.text = "Eligible slots: ${calc.slots.joinToString { formatCollegeSlot(it) }.ifBlank { "none — check HH:mm times" }}\nPotential reward after approval: +${calc.points} pts"
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        }
+        startEt.addTextChangedListener(textWatcher)
+        endEt.addTextChangedListener(textWatcher)
+
+        view.addView(TextView(this).apply {
+            text = "LIVE CAPTURE: two fresh CameraX photos, each tagged with its own capture time and GPS fix. Imported announcement screenshots are stored separately. Submission is reviewed once; displayed points are not awarded until approval."
+            textSize = 11f
+            setTextColor(Color.parseColor("#94A3B8"))
+        })
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Submit College / Office Attendance")
+            .setView(view)
+            .setPositiveButton("CAPTURE LIVE GPS + PHOTOS", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val mode = if (modeSpinner.selectedItemPosition == 0) "EXAM" else "NORMAL"
+                if (selectedCampus == null || !selectedCampus!!.isConfirmed()) {
+                    Toast.makeText(this@MainActivity, "Select and confirm a College or Office place first.", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                if (mode == "EXAM" && pendingCollegeAnnouncementBytes == null) {
+                    Toast.makeText(this@MainActivity, "Attach the exam announcement screenshot separately before capturing the two live attendance photos.", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                if (mode == "EXAM" && pendingCollegeAnnouncementReading) {
+                    Toast.makeText(this@MainActivity, "Wait for the announcement text check to finish.", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val start = startEt.text.toString().trim()
+                val end = endEt.text.toString().trim()
+                if (CollegeAttendanceManager.calculateSlots(start, end).slotCount == 0) {
+                    Toast.makeText(this@MainActivity, "Enter valid HH:mm arrival and departure times with at least one eligible slot.", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                pendingPhotoPurpose = "COLLEGE_CLAIM"
+                pendingCollegeClaimMode = mode
+                pendingCollegeClaimStart = start
+                pendingCollegeClaimEnd = end
+                pendingCollegeClaimDate = today
+                pendingCollegeClaimRetro = false
+                pendingCollegeClaimReason = ""
+                pendingCollegePlaceId = selectedCampus?.placeId.orEmpty()
+                pendingCollegePlaceCategory = selectedCampus?.category?.name ?: "COLLEGE"
+                val capIntent = Intent(this@MainActivity, LocationEvidenceCaptureActivity::class.java).apply {
+                    putExtra(LocationEvidenceCaptureActivity.EXTRA_PLACE_ID, selectedCampus?.placeId.orEmpty())
+                    putExtra(LocationEvidenceCaptureActivity.EXTRA_ACTIVITY_TYPE, pendingCollegePlaceCategory)
+                    putExtra(LocationEvidenceCaptureActivity.EXTRA_EVIDENCE_CONTEXT, "COLLEGE_ATTENDANCE")
+                    putExtra(LocationEvidenceCaptureActivity.EXTRA_REQUIRED_PHOTOS, 2)
+                }
+                dialog.dismiss()
+                startActivityForResult(capIntent, LocationEvidenceCaptureActivity.REQUEST_CODE)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showRetrospectiveClaimDialog() {
+        val today = db.nowDate()
+        val deadlineInfo = CollegeAttendanceManager.getDeadlineInfo(today)
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+        }
+
+        view.addView(TextView(this).apply {
+            text = "CLAIM PAST COLLEGE / OFFICE ATTENDANCE (RETROSPECTIVE_SUBMITTED)\nClearly marked as later-submitted evidence; must be submitted before 6:00 PM on the attendance date."
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#F59E0B"))
+            setPadding(0, 0, 0, dp(8))
+        })
+
+        val retroPlaces = VerifiedPlacesManager.getPlacesByCategory(
+            this,
+            VerifiedPlacesManager.PlaceCategory.COLLEGE,
+            VerifiedPlacesManager.PlaceCategory.OFFICE
+        )
+        var retroSelectedPlace = retroPlaces.firstOrNull { it.placeId == pendingCollegePlaceId } ?: retroPlaces.firstOrNull()
+        val retroPlaceSpinner = Spinner(this).apply {
+            val labels = if (retroPlaces.isEmpty()) listOf("No College/Office Registered") else retroPlaces.map { "${it.placeName} (${it.category.displayLabel})" }
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, labels)
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    retroSelectedPlace = retroPlaces.getOrNull(pos)
+                }
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            }
+        }
+        view.addView(retroPlaceSpinner)
+
+        val dateEt = EditText(this).apply {
+            hint = "Date (YYYY-MM-DD)"
+            setText(today)
+        }
+        view.addView(dateEt)
+
+        val reasonEt = EditText(this).apply {
+            hint = "Reason why prebooking was missed"
+            setText("Unplanned academic event; unable to prebook prior to transit")
+        }
+        view.addView(reasonEt)
+
+        val modeSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, arrayOf("Exam Attendance (Announcement + 2 Photos)", "Normal Attendance (2 Photos)"))
+        }
+        view.addView(modeSpinner)
+        val retroAnnouncementButton = TextView(this).apply {
+            text = "Attach exam announcement screenshot"
+            textSize = 11.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(CLR_CYAN))
+            setPadding(0, dp(8), 0, dp(4))
+            setOnClickListener { launchCollegeAnnouncementPicker() }
+        }
+        val retroAnnouncementStatus = TextView(this).apply {
+            text = if (pendingCollegeAnnouncementBytes == null) "Required only for exam claims; imported file is separate from the two photos." else "Attached ${pendingCollegeAnnouncementName.ifBlank { "exam announcement" }} · ${if (pendingCollegeAnnouncementReading) "reading text…" else "ready for review"}"
+            textSize = 10.5f
+            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+        }
+        collegeAnnouncementStatusView = retroAnnouncementStatus
+        view.addView(retroAnnouncementButton)
+        view.addView(retroAnnouncementStatus)
+        fun updateRetroAnnouncementVisibility() {
+            val examMode = modeSpinner.selectedItemPosition == 0
+            retroAnnouncementButton.visibility = if (examMode) View.VISIBLE else View.GONE
+            retroAnnouncementStatus.visibility = if (examMode) View.VISIBLE else View.GONE
+        }
+        modeSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) = updateRetroAnnouncementVisibility()
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+        }
+        updateRetroAnnouncementVisibility()
+
+        val timeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val startEt = EditText(this).apply {
+            hint = "Arrival 09:00"
+            setText("09:00")
+            inputType = android.text.InputType.TYPE_CLASS_DATETIME or android.text.InputType.TYPE_DATETIME_VARIATION_TIME
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val endEt = EditText(this).apply {
+            hint = "Departure 16:15"
+            setText("16:15")
+            inputType = android.text.InputType.TYPE_CLASS_DATETIME or android.text.InputType.TYPE_DATETIME_VARIATION_TIME
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        timeRow.addView(startEt)
+        timeRow.addView(endEt)
+        view.addView(timeRow)
+
+        val slotPreviewTv = TextView(this).apply {
+            val calc = CollegeAttendanceManager.calculateSlots("09:00", "16:15")
+            text = "Eligible slots: ${calc.slots.joinToString { formatCollegeSlot(it) }}\nPotential reward after approval: +${calc.points} pts"
+            textSize = 11.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(CLR_CYAN))
+            setPadding(0, dp(4), 0, dp(10))
+        }
+        view.addView(slotPreviewTv)
+
+        val textWatcher = object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val calc = CollegeAttendanceManager.calculateSlots(startEt.text.toString(), endEt.text.toString())
+                slotPreviewTv.text = "Eligible slots: ${calc.slots.joinToString { formatCollegeSlot(it) }.ifBlank { "none — check HH:mm times" }}\nPotential reward after approval: +${calc.points} pts"
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        }
+        startEt.addTextChangedListener(textWatcher)
+        endEt.addTextChangedListener(textWatcher)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Retrospective College / Office Claim")
+            .setView(view)
+            .setPositiveButton("PROCEED TO IMPORT PHOTOS", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (retroSelectedPlace == null || !retroSelectedPlace!!.isConfirmed()) {
+                    Toast.makeText(this, "LOCATION REQUIRED: Register & confirm your College or Office place first.", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                val mode = if (modeSpinner.selectedItemPosition == 0) "EXAM" else "NORMAL"
+                if (mode == "EXAM" && pendingCollegeAnnouncementBytes == null) {
+                    Toast.makeText(this, "Attach the exam announcement screenshot separately before importing the two retrospective photos.", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                if (mode == "EXAM" && pendingCollegeAnnouncementReading) {
+                    Toast.makeText(this, "Wait for the announcement text check to finish.", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val calc = CollegeAttendanceManager.calculateSlots(startEt.text.toString(), endEt.text.toString())
+                if (calc.slotCount == 0) {
+                    Toast.makeText(this, "Enter valid HH:mm arrival and departure times with at least one eligible slot.", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                val claimDate = dateEt.text.toString().trim()
+                val parsedDate = runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }.parse(claimDate) }.getOrNull()
+                if (parsedDate == null || claimDate > today) {
+                    Toast.makeText(this, "Enter a valid past or current date in YYYY-MM-DD format.", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                pendingPhotoPurpose = "COLLEGE_CLAIM"
+                pendingCollegeClaimMode = mode
+                pendingCollegeClaimStart = startEt.text.toString().trim()
+                pendingCollegeClaimEnd = endEt.text.toString().trim()
+                pendingCollegeClaimDate = claimDate
+                pendingCollegeClaimRetro = true
+                pendingCollegeClaimReason = reasonEt.text.toString().trim()
+                pendingCollegePlaceId = retroSelectedPlace!!.placeId
+                pendingCollegePlaceCategory = retroSelectedPlace!!.category.name
+                Toast.makeText(this, "Retrospective import (${retroSelectedPlace!!.placeName} · $mode · ${calc.slotCount} slots). Imported files are not live GPS photos; unverified location remains pending with 0 points.", Toast.LENGTH_LONG).show()
+                try {
+                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "image/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    dialog.dismiss()
+                    startActivityForResult(intent, REQ_COLLEGE_RETROSPECTIVE_PHOTO_PICK)
+                } catch (_: Exception) {}
+            }
+        }
+        dialog.show()
+    }
+
+    // =========================================================================
     // EXAM PREBOOKING UI SECTION & MULTI-IMAGE DIALOG (UP TO 5 IMAGES)
     // =========================================================================
 
@@ -16172,6 +17732,9 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             })
         }
         headerRow.addView(titleCol)
+
+        val examHeaderBadge = createPrebookingStatusBadge(if (examsArr.length() > 0) "OPTED-IN" else "ELIGIBLE")
+        headerRow.addView(examHeaderBadge)
 
         val btnPrebook = TextView(this).apply {
             text = "+ PREBOOK EXAM(S)"
@@ -16387,6 +17950,10 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     )
 
     private fun showExamPrebookingDialog() {
+        startActivity(Intent(this, PrebookingImportActivity::class.java).putExtra("PREBOOK_KIND", "EXAM"))
+    }
+
+    private fun showLegacyExamPrebookingDialog() {
         val tz = TimeZone.getTimeZone(db.scheduleTimezone())
         val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }
         val cal = Calendar.getInstance(tz)
@@ -17505,7 +19072,8 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             }
 
             val btnTv = btnView.getChildAt(0) as? TextView
-            btnTv?.text = "SAVING..."
+            btnView.isEnabled = false
+            btnTv?.text = "Submitting Schedule..."
             btnView.alpha = 0.6f
 
             Thread {
@@ -17513,6 +19081,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     db.saveDailyPracticeTemplate(testsArr, "Configured Daily Practice Schedule")
                     val res = db.submitDailyPracticeSchedule(today, testsArr, "Submitted before 10:00 AM")
                     runOnUiThread {
+                        btnView.isEnabled = true
                         btnTv?.text = "SAVE & SUBMIT SCHEDULE"
                         btnView.alpha = 1.0f
                         if (res != null) {
@@ -17530,6 +19099,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 } catch (t: Throwable) {
                     Log.e("MainActivity", "Error saving practice schedule", t)
                     runOnUiThread {
+                        btnView.isEnabled = true
                         btnTv?.text = "SAVE & SUBMIT SCHEDULE"
                         btnView.alpha = 1.0f
                         val err = t.localizedMessage ?: t.javaClass.simpleName
@@ -17557,6 +19127,10 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     }
 
     private fun showPrebookTravelDialog() {
+        startActivity(Intent(this, PrebookingImportActivity::class.java).putExtra("PREBOOK_KIND", "TRAVEL"))
+    }
+
+    private fun showLegacyPrebookTravelDialog() {
         val restriction = db.getTravelPrebookingRestriction()
         if (restriction.isRestricted) {
             Toast.makeText(this, "Travel pre-booking is locked until ${restriction.lockUntilDateStr} due to 3 consecutive missed travel proofs.", Toast.LENGTH_LONG).show()
@@ -17797,6 +19371,81 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         dialogView.addView(statusBanner)
         updateValidationStatus()
 
+        // Destination (Required) & Origin (Optional) from Global Verified Places Registry
+        val allSaved = VerifiedPlacesManager.getSavedPlaces(this)
+        val destCandidates = VerifiedPlacesManager.getPlacesByCategory(
+            this,
+            VerifiedPlacesManager.PlaceCategory.TRAVEL,
+            VerifiedPlacesManager.PlaceCategory.CUSTOM,
+            VerifiedPlacesManager.PlaceCategory.COLLEGE,
+            VerifiedPlacesManager.PlaceCategory.OFFICE
+        ).ifEmpty { allSaved }
+        var pickedDestPlace = destCandidates.firstOrNull { it.placeId == selectedTravelDestPlaceId } ?: destCandidates.firstOrNull()
+        selectedTravelDestPlaceId = pickedDestPlace?.placeId.orEmpty()
+        var pickedOriginPlace = allSaved.firstOrNull { it.placeId == selectedTravelOriginPlaceId }
+
+        dialogView.addView(TextView(this).apply {
+            text = "Destination (Required · Global Registry)"
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) }
+        })
+        val destLabels = if (destCandidates.isEmpty()) listOf("No Travel Destination Registered — Tap Register Below")
+        else destCandidates.map { "${it.placeName} (${it.category.displayLabel})" }
+        val destSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, destLabels)
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    pickedDestPlace = destCandidates.getOrNull(pos)
+                    selectedTravelDestPlaceId = pickedDestPlace?.placeId.orEmpty()
+                }
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            }
+        }
+        dialogView.addView(destSpinner)
+
+        dialogView.addView(TextView(this).apply {
+            text = "Origin (Optional)"
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6); bottomMargin = dp(2) }
+        })
+        val originItems = listOf("Not specified (Optional)") + allSaved.map { "${it.placeName} (${it.category.displayLabel})" }
+        val originSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, originItems)
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    pickedOriginPlace = if (pos > 0) allSaved.getOrNull(pos - 1) else null
+                    selectedTravelOriginPlaceId = pickedOriginPlace?.placeId.orEmpty()
+                }
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            }
+        }
+        dialogView.addView(originSpinner)
+
+        val regDestBtn = TextView(this).apply {
+            text = "📍 Register Destination in Manage Places"
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(CLR_GREEN))
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = surfaceBg("#102A1F", 8, CLR_GREEN, 1)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4); bottomMargin = dp(10)
+            }
+            setOnClickListener {
+                startActivityForResult(
+                    Intent(this@MainActivity, VerifiedPlacesActivity::class.java)
+                        .putExtra(VerifiedPlacesActivity.EXTRA_INITIAL_CATEGORY, "TRAVEL")
+                        .putExtra(VerifiedPlacesActivity.EXTRA_RETURN_PLACE_ON_SAVE, true),
+                    VerifiedPlacesActivity.REQUEST_CODE
+                )
+            }
+        }
+        dialogView.addView(regDestBtn)
+
         dialogView.addView(TextView(this).apply {
             text = "Travel Description"
             textSize = 11f
@@ -17867,20 +19516,45 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     return@setOnClickListener
                 }
 
+                val chosenDest = pickedDestPlace
+                if (chosenDest == null || !chosenDest.isConfirmed()) {
+                    Toast.makeText(this@MainActivity, "Select or register a confirmed Travel destination first.", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+
                 isSubmitting = true
                 isEnabled = false
-                val res = db.prebookTravel(selectedDate, selectedTime, selectedDurationHours, desc)
-                if (res.optBoolean("success", false)) {
-                    haptic(1)
-                    val msg = res.optString("message", "Travel pre-booked for $selectedDate at $selectedTime ✓")
-                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                    dialogRef?.dismiss()
-                    refreshUi()
-                } else {
-                    isSubmitting = false
-                    isEnabled = true
-                    val err = res.optString("error", "Unable to pre-book travel.")
-                    Toast.makeText(this@MainActivity, err, Toast.LENGTH_LONG).show()
+                VerifiedPlacesManager.captureActivityLocationFix(
+                    context = this@MainActivity,
+                    selectedPlace = pickedOriginPlace ?: chosenDest,
+                    categories = setOf(VerifiedPlacesManager.PlaceCategory.TRAVEL),
+                    requirePlaceConfirmed = false
+                ) { fix ->
+                    runOnUiThread {
+                        val res = db.prebookTravel(
+                            travelDate = selectedDate,
+                            departureTime = selectedTime,
+                            durationHours = selectedDurationHours,
+                            description = desc,
+                            destinationPlaceId = chosenDest.placeId,
+                            destinationName = chosenDest.placeName,
+                            originPlaceId = pickedOriginPlace?.placeId.orEmpty(),
+                            originName = pickedOriginPlace?.placeName.orEmpty(),
+                            locationContext = fix.toJson()
+                        )
+                        if (res.optBoolean("success", false)) {
+                            haptic(1)
+                            val msg = res.optString("message", "Travel pre-booked to ${chosenDest.placeName} ✓")
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                            dialogRef?.dismiss()
+                            refreshUi()
+                        } else {
+                            isSubmitting = false
+                            isEnabled = true
+                            val err = res.optString("error", "Unable to pre-book travel.")
+                            Toast.makeText(this@MainActivity, err, Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
             }
         }
@@ -18394,6 +20068,9 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             hourlyPendingSubmissionId = null; hourlyPendingSyncEventId = null
             hourlyHasPhoto = false; lastCapturedHourlyPhotoBytes = null; lastCapturedHourlyPhotoName = "evidence.jpg"
             hourlyAttachments.clear()
+            hourlyLastDuplicateWarning = null
+            hourlyLastSubmissionError = null
+            hourlyReplaceAttachmentIndex = null
             pendingProofOccurrenceId = actId
         }
         activeHourlyDialogActId = actId
@@ -18401,676 +20078,534 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
 
         val wStartStr = windowClock12h(act.windowStart)
         val wEndStr = windowClock12h(act.windowEnd)
-
-        val dialogView = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(20), dp(22), dp(18))
-            background = surfaceBg(CLR_MODAL, 20, CLR_BORDER, 1)
-        }
-
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
-        }
-        val mascotIcon = ImageView(this).apply {
-            setImageResource(R.drawable.strictbot_head)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { rightMargin = dp(8) }
-        }
-        headerRow.addView(mascotIcon)
-        headerRow.addView(TextView(this).apply {
-            text = if (isActivityProof) "${act.type} PROOF" else "⏱️ HOURLY ACTIVITY CHECK-IN"
-            textSize = 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_GREEN))
-            letterSpacing = 0.08f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        dialogView.addView(headerRow)
-
-        dialogView.addView(TextView(this).apply {
-            text = if (isActivityProof) act.title else "Activity Slot: $slot"
-            textSize = 17f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) }
-        })
-
-        dialogView.addView(TextView(this).apply {
-            text = "Submission Window: $wStartStr – $wEndStr • ID: $actId (v$schedVer)"
-            textSize = 11f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
-        })
-
-        val taskBot = StrictBotAnnouncementView(this,
-            "Your ${act.title} submission window closes at $wEndStr. Complete the required checks and submit your proof before it closes.",
-            "task:$actId:$schedVer")
-        dialogView.addView(taskBot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
-
-        val countdownBadge = TextView(this).apply {
-            text = "⏳ Calculating remaining time..."
-            textSize = 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_RED))
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            background = surfaceBg("#2A1215", 8, CLR_RED, 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
-        }
-        dialogView.addView(countdownBadge)
-
+        val slotDisplay = HourlyCheckInState.formatSlotDisplay(slot)
         val actS = act?.let { db.parseIsoToMs(it.windowStart) } ?: Long.MAX_VALUE
         val actE = act?.let { db.parseIsoToMs(it.windowEnd) } ?: Long.MIN_VALUE
 
         val initialReviews = db.getDailyProofReviews(date)
         val initialReviewRecord = initialReviews.firstOrNull { it.optString("activity_id") == actId }
         val initialEvalRecord = db.getProofEvaluationByActivity(actId, date)
-        val hasPendingSync = try {
+        val hasPendingSyncInitial = try {
             db.readableDatabase.rawQuery(
                 "SELECT 1 FROM sync_events_queue WHERE payload_json LIKE ? AND sync_status = 'PENDING'",
                 arrayOf("%$actId%")
             ).use { it.moveToFirst() }
         } catch (_: Throwable) { false }
-        val isAlreadySubmitted = act != null && (
+
+        var isAlreadySubmittedState = act != null && (
             act.status in listOf("SUBMITTED", "VALIDATING", "VERIFIED") ||
             initialReviewRecord != null ||
             initialEvalRecord != null ||
-            hasPendingSync
+            hasPendingSyncInitial
         )
-        if (isAlreadySubmitted) taskBot.setMessage("Your ${act.title} proof has already been submitted. Check the review status below.")
-        val isApproved = (initialReviewRecord?.optString("decision") == "APPROVED" || initialReviewRecord?.optString("status") in listOf("APPROVED", "VERIFIED") || act?.status == "VERIFIED" || initialEvalRecord?.optString("status") in listOf("VERIFIED", "APPROVED"))
-        val isRejected = (initialReviewRecord?.optString("decision") == "REJECTED" || initialReviewRecord?.optString("status") == "REJECTED" || act?.status in listOf("REJECTED", "REJECTED_LATE") || initialEvalRecord?.optString("status") == "REJECTED")
-        val awardedPts = initialReviewRecord?.optInt("points_awarded", 0) ?: initialEvalRecord?.optInt("points_awarded", 0) ?: if (isApproved) 8 else 0
+        var isApprovedState = (initialReviewRecord?.optString("decision") == "APPROVED" ||
+            initialReviewRecord?.optString("status") in listOf("APPROVED", "VERIFIED") ||
+            act?.status == "VERIFIED" ||
+            initialEvalRecord?.optString("status") in listOf("VERIFIED", "APPROVED"))
+        var isRejectedState = (initialReviewRecord?.optString("decision") == "REJECTED" ||
+            initialReviewRecord?.optString("status") == "REJECTED" ||
+            act?.status in listOf("REJECTED", "REJECTED_LATE") ||
+            initialEvalRecord?.optString("status") == "REJECTED")
+        var awardedPtsState = initialReviewRecord?.optInt("points_awarded", 0)
+            ?: initialEvalRecord?.optInt("points_awarded", 0)
+            ?: if (isApprovedState) 8 else 0
 
-        val submittedStatusText = when {
-            isApproved -> "✅ PROOF APPROVED (+$awardedPts PTS)"
-            isRejected -> "❌ SUBMISSION REJECTED (0 PTS)"
-            else -> "⏳ PROOF SUBMITTED — REVIEW PENDING"
+        val isGym = isActivityProof && act.type.equals("GYM", ignoreCase = true)
+        val isTravel = isActivityProof && act.type.equals("TRAVEL", ignoreCase = true)
+        val isBath = isActivityProof && act.type.equals("BATH", ignoreCase = true)
+
+        val plannedCategory = when {
+            act.title.contains("College", ignoreCase = true) -> "COLLEGE"
+            act.title.contains("Study", ignoreCase = true) -> "STUDY"
+            act.title.contains("Edit", ignoreCase = true) -> "EDITING"
+            act.title.contains("Video", ignoreCase = true) -> "VIDEO SHOOT"
+            act.type.isNotBlank() && act.type.uppercase(Locale.US) in listOf("COLLEGE", "STUDY", "EDITING", "VIDEO SHOOT", "OTHER") -> act.type.uppercase(Locale.US)
+            else -> "STUDY"
+        }
+        val savedSubmittedCategory = initialReviewRecord?.optString("category")?.ifBlank { null }
+            ?: detailsObj.optString("category").ifBlank { null }
+            ?: detailsObj.optString("primary_activity").ifBlank { null }
+        val existingDraft = if (!isAlreadySubmittedState) HourlyCheckInState.getDraft(actId) else null
+        var chosenAct = HourlyCheckInState.resolveInitialCategory(
+            savedSubmittedCategory = savedSubmittedCategory,
+            draftCategory = existingDraft?.category,
+            plannedCategory = plannedCategory
+        )
+        selectedHourlyActivity = chosenAct
+
+        val submittedDesc = detailsObj.optString("description").ifBlank {
+            detailsObj.optString("user_description").ifBlank {
+                initialReviewRecord?.optString("reason_note") ?: ""
+            }
+        }
+        val initialDesc = if (isAlreadySubmittedState && submittedDesc.isNotBlank()) {
+            submittedDesc
+        } else {
+            existingDraft?.description.orEmpty()
         }
 
-        lateinit var btnSubmit: TextView
-        var submitButtonReady = false
+        if (hourlyAttachments.isEmpty() && lastCapturedHourlyPhotoBytes != null) {
+            hourlyAttachments.add(AttachedProof(lastCapturedHourlyPhotoBytes!!, lastCapturedHourlyPhotoName.ifBlank { "evidence.jpg" }))
+        }
+
+        var dialogRef: AlertDialog? = null
+        lateinit var holder: HourlyCheckInUi.ViewHolder
+
+        fun refreshAiProgress() {
+            holder.aiProgressHolder.removeAllViews()
+            val freshEval = db.getProofEvaluationByActivity(actId, date)
+            val freshAct = db.getActivityById(actId) ?: act
+            if (freshEval == null && !isAlreadySubmittedState) {
+                holder.aiProgressHolder.visibility = View.GONE
+                return
+            }
+            val pView = buildAiReviewProgressView(freshEval, freshAct, onRetry = {
+                ProofEvaluationManager.retryHourlyEvaluation(this@MainActivity, db, actId, date)
+                Toast.makeText(this@MainActivity, "Retrying AI review…", Toast.LENGTH_SHORT).show()
+                refreshAiProgress()
+            })
+            holder.aiProgressHolder.addView(pView)
+            holder.aiProgressHolder.visibility = View.VISIBLE
+        }
+
+        fun updateAiReadinessBanner() {
+            val freshEval = db.getProofEvaluationByActivity(actId, date)
+            val freshReview = db.getDailyProofReviews(date).firstOrNull { it.optString("activity_id") == actId }
+            val isEvaluating = hourlySubmissionInProgress || (freshEval?.optString("status") in listOf(
+                ProofSubmissionRules.States.EVALUATING, "VALIDATING"
+            ))
+            val isFailed = freshEval?.optString("status") == ProofSubmissionRules.States.RETRYABLE_FAILURE ||
+                freshReview?.optString("status") == "RETRYABLE_FAILURE" ||
+                (freshEval?.optString("evaluator_output_json")?.contains("PENDING RETRY") == true)
+            ProofAiReadiness.render(
+                view = holder.aiReadinessBadge,
+                health = AiServiceHealthManager.getCachedHealthRecord(this@MainActivity),
+                evaluating = isEvaluating,
+                previousFailure = isFailed,
+                hasBackendQueue = true
+            )
+        }
+
+        fun refreshEvidenceStatusAndMedia() {
+            val freshEval = db.getProofEvaluationByActivity(actId, date)
+            val freshReview = db.getDailyProofReviews(date).firstOrNull { it.optString("activity_id") == actId }
+            val freshAct = db.getActivityById(actId) ?: act
+            val pendingSyncNow = try {
+                db.readableDatabase.rawQuery(
+                    "SELECT 1 FROM sync_events_queue WHERE payload_json LIKE ? AND sync_status = 'PENDING'",
+                    arrayOf("%$actId%")
+                ).use { it.moveToFirst() }
+            } catch (_: Throwable) { false }
+
+            val health = AiServiceHealthManager.getCachedHealthRecord(this@MainActivity)
+            val evalStatus = freshEval?.optString("status")
+            val reviewDecision = freshReview?.optString("decision")
+            val reviewStatus = freshReview?.optString("status")
+            val reasonNote = freshReview?.optString("reason_note")
+                ?.takeIf { it.isNotBlank() }
+                ?: freshEval?.optString("evaluator_output_json")?.let { raw ->
+                    runCatching { JSONObject(raw).optString("status_message") }.getOrNull()
+                }
+            val pts = freshReview?.optInt("points_awarded", awardedPtsState)
+                ?: freshEval?.optInt("points_awarded", awardedPtsState)
+                ?: awardedPtsState
+            awardedPtsState = pts
+
+            if (reviewDecision == "APPROVED" || reviewStatus in listOf("APPROVED", "VERIFIED") || evalStatus in listOf("APPROVED", "VERIFIED") || freshAct.status == "VERIFIED") {
+                isAlreadySubmittedState = true
+                isApprovedState = true
+                isRejectedState = false
+            } else if (reviewDecision == "REJECTED" || reviewStatus == "REJECTED" || evalStatus == "REJECTED" || freshAct.status in listOf("REJECTED", "REJECTED_LATE")) {
+                isAlreadySubmittedState = true
+                isApprovedState = false
+                isRejectedState = true
+            }
+
+            val savedSubId = freshEval?.optString("submission_id").orEmpty()
+                .ifBlank { freshReview?.optString("submission_id").orEmpty() }
+            val queueRecord = savedSubId.takeIf { it.isNotBlank() }
+                ?.let { runCatching { PersistentUploadQueueManager.getSubmissionRecord(this@MainActivity, it) }.getOrNull() }
+            val displayAttachments = if (hourlyAttachments.isNotEmpty()) {
+                hourlyAttachments.toList()
+            } else if (isAlreadySubmittedState) {
+                val durablePath = queueRecord?.evidenceFileReference?.ifBlank { null }
+                    ?: freshEval?.optString("file_path")?.ifBlank { null }
+                    ?: freshReview?.optString("file_path")?.ifBlank { null }
+                val f = durablePath?.let { File(it) }
+                if (f != null && f.exists() && f.length() in 1L..6_000_000L) {
+                    runCatching { listOf(AttachedProof(f.readBytes(), f.name)) }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+
+            val evStatus = HourlyCheckInState.resolveEvidenceStatus(
+                isUploading = hourlySubmissionInProgress,
+                lastUploadError = hourlyLastSubmissionError,
+                isAlreadySubmitted = isAlreadySubmittedState,
+                evalStatus = evalStatus,
+                reviewDecision = reviewDecision,
+                reviewStatus = reviewStatus,
+                activityStatus = freshAct.status,
+                hasPendingSync = pendingSyncNow,
+                attachmentCount = displayAttachments.size,
+                awardedPts = awardedPtsState,
+                reasonNote = reasonNote,
+                duplicateWarning = hourlyLastDuplicateWarning,
+                aiAvailable = health.isAvailable
+            )
+            HourlyCheckInUi.renderEvidenceStatus(this@MainActivity, holder, evStatus)
+            HourlyCheckInUi.renderPhotoAttachments(
+                context = this@MainActivity,
+                holder = holder,
+                attachments = displayAttachments,
+                isLocked = isAlreadySubmittedState || hourlySubmissionInProgress,
+                onReplace = { idx ->
+                    if (!isAlreadySubmittedState && !hourlySubmissionInProgress) {
+                        showHourlyEvidenceSourceDialog(replaceIndex = idx)
+                    }
+                },
+                onRemove = { idx ->
+                    if (!isAlreadySubmittedState && !hourlySubmissionInProgress && idx in hourlyAttachments.indices) {
+                        val removed = hourlyAttachments.removeAt(idx)
+                        lastCapturedHourlyPhotoBytes = hourlyAttachments.firstOrNull()?.bytes
+                        lastCapturedHourlyPhotoName = hourlyAttachments.firstOrNull()?.name ?: "evidence.jpg"
+                        hourlyHasPhoto = hourlyAttachments.isNotEmpty()
+                        hourlyLastDuplicateWarning = null
+                        Toast.makeText(this@MainActivity, "Removed ${removed.name}", Toast.LENGTH_SHORT).show()
+                        refreshEvidenceStatusAndMedia()
+                    }
+                }
+            )
+            val activePipelineState = queueRecord?.state?.ifBlank { null } ?: evalStatus.orEmpty()
+            val isProcessingBlur = hourlySubmissionInProgress || (
+                isAlreadySubmittedState &&
+                    !isApprovedState &&
+                    !isRejectedState &&
+                    activePipelineState !in setOf(
+                        PersistentUploadQueueManager.States.MANUAL_REVIEW,
+                        "FLAGGED_FOR_REVIEW",
+                        "RETRYABLE_FAILURE"
+                    ) &&
+                    reviewDecision != "NEEDS_REVIEW"
+                )
+            ProcessingBlurOverlayHelper.applyOverlay(
+                context = this@MainActivity,
+                container = holder.previewsBlurHost,
+                contentView = holder.previewsScroll,
+                isProcessing = isProcessingBlur && displayAttachments.isNotEmpty(),
+                statusText = ProcessingBlurOverlayHelper.stageDisplayText(
+                    activePipelineState,
+                    queueRecord?.aiValidationStatus
+                )
+            )
+            holder.uploadProgressBox.visibility = if (hourlySubmissionInProgress) View.VISIBLE else View.GONE
+            if (!hourlyLastSubmissionError.isNullOrBlank() && !hourlySubmissionInProgress && !isAlreadySubmittedState) {
+                holder.uploadErrorText.text = "${hourlyLastSubmissionError} Your attached photo evidence has been preserved."
+                holder.uploadErrorBanner.visibility = View.VISIBLE
+            } else {
+                holder.uploadErrorBanner.visibility = View.GONE
+            }
+            if (isAlreadySubmittedState) {
+                holder.quickMediaRow.visibility = View.GONE
+                holder.btnPrimaryAttach.isEnabled = false
+                holder.btnPrimaryAttach.alpha = 0.55f
+                holder.btnPrimaryAttach.text = "Evidence submitted & locked"
+                holder.descInput.isEnabled = false
+                holder.descInput.isFocusable = false
+                holder.categoryChips.values.forEach { it.isEnabled = false }
+                val updatedReminder = HourlyCheckInState.buildReminderMessage(
+                    isActivityProof = isActivityProof,
+                    activityTitle = act.title,
+                    windowEndLabel = wEndStr,
+                    isAlreadySubmitted = true,
+                    isApproved = isApprovedState,
+                    isRejected = isRejectedState
+                )
+                holder.reminderMessageView.text = updatedReminder
+                holder.speechController.setMessage(updatedReminder)
+            }
+            updateAiReadinessBanner()
+        }
+
+        lateinit var triggerSubmitAction: () -> Unit
+
+        holder = HourlyCheckInUi.build(
+            context = this,
+            config = HourlyCheckInUi.Config(
+                actId = actId,
+                schedVer = schedVer,
+                activityTitle = act.title,
+                activityType = act.type,
+                isActivityProof = isActivityProof,
+                isGym = isGym,
+                isTravel = isTravel,
+                isBath = isBath,
+                slotDisplay = slotDisplay,
+                windowStartLabel = wStartStr,
+                windowEndLabel = wEndStr,
+                isAlreadySubmitted = isAlreadySubmittedState,
+                isApproved = isApprovedState,
+                isRejected = isRejectedState,
+                initialCategory = chosenAct,
+                initialDescription = initialDesc,
+                reminderEventKey = "task:$actId:$schedVer",
+                onClose = { dialogRef?.dismiss() },
+                onCategorySelected = { backendId ->
+                    chosenAct = backendId
+                    selectedHourlyActivity = backendId
+                    if (!isAlreadySubmittedState) {
+                        HourlyCheckInState.saveDraft(actId, chosenAct, holder.descInput.text?.toString().orEmpty())
+                    }
+                },
+                onDescriptionChanged = { textVal ->
+                    if (!isAlreadySubmittedState) {
+                        HourlyCheckInState.saveDraft(actId, chosenAct, textVal)
+                    }
+                },
+                onChooseOrCapturePhoto = {
+                    if (!isAlreadySubmittedState && !hourlySubmissionInProgress) {
+                        showHourlyEvidenceSourceDialog(replaceIndex = null)
+                    }
+                },
+                onQuickCamera = {
+                    if (!isAlreadySubmittedState && !hourlySubmissionInProgress) {
+                        hourlyReplaceAttachmentIndex = null
+                        pendingPhotoPurpose = "HOURLY"
+                        launchHardwareCamera()
+                    }
+                },
+                onQuickGallery = {
+                    if (!isAlreadySubmittedState && !hourlySubmissionInProgress) {
+                        hourlyReplaceAttachmentIndex = null
+                        launchHourlyGalleryPicker(useOpenDocument = false)
+                    }
+                },
+                onReplacePhoto = { idx ->
+                    if (!isAlreadySubmittedState && !hourlySubmissionInProgress) {
+                        showHourlyEvidenceSourceDialog(replaceIndex = idx)
+                    }
+                },
+                onRemovePhoto = { idx ->
+                    if (!isAlreadySubmittedState && !hourlySubmissionInProgress && idx in hourlyAttachments.indices) {
+                        val removed = hourlyAttachments.removeAt(idx)
+                        lastCapturedHourlyPhotoBytes = hourlyAttachments.firstOrNull()?.bytes
+                        lastCapturedHourlyPhotoName = hourlyAttachments.firstOrNull()?.name ?: "evidence.jpg"
+                        hourlyHasPhoto = hourlyAttachments.isNotEmpty()
+                        hourlyLastDuplicateWarning = null
+                        Toast.makeText(this@MainActivity, "Removed ${removed.name}", Toast.LENGTH_SHORT).show()
+                        refreshEvidenceStatusAndMedia()
+                    }
+                },
+                onRetryUpload = { triggerSubmitAction() },
+                onRetryAiReview = {
+                    ProofEvaluationManager.retryHourlyEvaluation(this@MainActivity, db, actId, date)
+                    Toast.makeText(this@MainActivity, "Retrying AI review…", Toast.LENGTH_SHORT).show()
+                    refreshAiProgress()
+                    refreshEvidenceStatusAndMedia()
+                },
+                onSubmit = { triggerSubmitAction() },
+                onOpenGeminiHelp = {
+                    val evalSubId = db.getProofEvaluationByActivity(actId, date, isDevMode)
+                        ?.optString("submission_id")?.takeIf { it.isNotBlank() }
+                        ?: hourlyPendingSubmissionId
+                    openGeminiHelpForCurrentScreen(
+                        overrideScreen = if (isGym) GeminiHelpChatModels.ScreenContext.GYM_MODE else GeminiHelpChatModels.ScreenContext.EVIDENCE_SUBMISSION,
+                        selectedSubmissionId = evalSubId,
+                        activeActivityId = actId
+                    )
+                }
+            )
+        )
+
+        hourlyAttachmentStatusView = holder.photoStatusLabel
+        hourlyPreviewsContainer = holder.previewsContainer
+        hourlyPreviewsScrollView = holder.previewsScroll
+        activeHourlyReviewLabel = holder.evidenceStatusDetail
+        activeHourlyCheckInUiCallback = {
+            if (!isFinishing && !isDestroyed && activeHourlyDialog?.isShowing == true) {
+                refreshEvidenceStatusAndMedia()
+            }
+        }
+
         val tickRunnable = object : Runnable {
             override fun run() {
                 val nowMs = db.authoritativeNowMs()
-                val remSec = ((actE - nowMs) / 1000L).coerceAtLeast(0L)
-                val untilSec = ((actS - nowMs) / 1000L).coerceAtLeast(0L)
-                if (isAlreadySubmitted) {
-                    val mm = String.format(Locale.US, "%02d", remSec / 60L)
-                    val ss = String.format(Locale.US, "%02d", remSec % 60L)
-                    countdownBadge.text = when {
-                        isApproved -> "✅ PROOF APPROVED (+$awardedPts PTS) • Window closes at $wEndStr"
-                        isRejected -> "🔒 SUBMISSION LOCKED (0 PTS) • Window closes at $wEndStr"
-                        else -> "⏳ REVIEW PENDING • Submission locked • Window closes at $wEndStr"
-                    }
-                    val badgeColor = if (isApproved) CLR_GREEN else if (isRejected) CLR_RED else CLR_AMBER
-                    val badgeBg = if (isApproved) "#0F2E1E" else if (isRejected) "#2A1215" else "#2D2415"
-                    countdownBadge.setTextColor(Color.parseColor(badgeColor))
-                    countdownBadge.background = surfaceBg(badgeBg, 8, badgeColor, 1)
-                    if (submitButtonReady) {
-                        btnSubmit.isEnabled = false
-                        btnSubmit.text = submittedStatusText
-                        btnSubmit.background = surfaceBg(if (isApproved) CLR_GREEN else if (isRejected) "#2A1215" else "#1A202C", 10, if (isRejected) CLR_RED else if (!isApproved) CLR_AMBER else null, if (isApproved) 0 else 1)
-                        btnSubmit.setTextColor(Color.parseColor(if (isApproved) "#070A0C" else if (isRejected) CLR_RED else CLR_AMBER))
-                    }
-                } else if (isActivityProof) {
-                    countdownBadge.text = "📷 DAILY HABIT PROOF"
-                    countdownBadge.setTextColor(Color.parseColor(CLR_CYAN))
-                    countdownBadge.background = surfaceBg("#0A1E24", 8, CLR_CYAN, 1)
-                    if (submitButtonReady && !hourlySubmissionInProgress) {
-                        btnSubmit.isEnabled = true
-                        btnSubmit.text = "⚡ Submit Proof for Review"
-                        btnSubmit.background = surfaceBg(CLR_GREEN, 10)
-                        btnSubmit.setTextColor(Color.parseColor("#070A0C"))
-                    }
-                } else if (nowMs < actS) {
-                    val mm = String.format(Locale.US, "%02d", untilSec / 60L)
-                    val ss = String.format(Locale.US, "%02d", untilSec % 60L)
-                    countdownBadge.text = "⏰ OPENS IN $mm:$ss"
-                    countdownBadge.setTextColor(Color.parseColor(CLR_CYAN))
-                    countdownBadge.background = surfaceBg("#0A1E24", 8, CLR_CYAN, 1)
-                    if (submitButtonReady) {
-                        btnSubmit.isEnabled = false
-                        btnSubmit.text = "WINDOW OPENS AT $wStartStr"
-                        btnSubmit.background = surfaceBg(CLR_SURFACE_LOW, 10)
-                        btnSubmit.setTextColor(Color.parseColor(CLR_TEXT_DIM))
-                    }
-                } else if (nowMs in actS until actE) {
-                    val mm = String.format(Locale.US, "%02d", remSec / 60L)
-                    val ss = String.format(Locale.US, "%02d", remSec % 60L)
-                    val isWarn = remSec <= 120L
-                    countdownBadge.text = "⏳ $mm:$ss REMAINING"
-                    countdownBadge.setTextColor(Color.parseColor(if (isWarn) CLR_RED else CLR_GREEN))
-                    countdownBadge.background = surfaceBg(if (isWarn) "#2A1215" else "#0F2E1E", 8, if (isWarn) CLR_RED else CLR_GREEN, 1)
-                    if (submitButtonReady && !hourlySubmissionInProgress) {
-                        btnSubmit.isEnabled = true
-                        btnSubmit.text = "⚡ Submit Proof for Review"
-                        btnSubmit.background = surfaceBg(CLR_GREEN, 10)
-                        btnSubmit.setTextColor(Color.parseColor("#070A0C"))
-                    }
-                } else {
-                    countdownBadge.text = "🔴 WINDOW CLOSED AT $wEndStr"
-                    countdownBadge.setTextColor(Color.parseColor(CLR_RED))
-                    countdownBadge.background = surfaceBg("#2A1215", 8, CLR_RED, 1)
-                    if (submitButtonReady) {
-                        btnSubmit.isEnabled = false
-                        btnSubmit.text = "HOURLY WINDOW CLOSED"
-                        btnSubmit.background = surfaceBg(CLR_SURFACE_LOW, 10)
-                        btnSubmit.setTextColor(Color.parseColor(CLR_TEXT_DIM))
-                    }
-                }
+                val presentation = HourlyCheckInState.resolveCountdown(
+                    nowMs = nowMs,
+                    windowStartMs = actS,
+                    windowEndMs = actE,
+                    windowStartLabel = wStartStr,
+                    windowEndLabel = wEndStr,
+                    isActivityProof = isActivityProof,
+                    isAlreadySubmitted = isAlreadySubmittedState,
+                    isApproved = isApprovedState,
+                    isRejected = isRejectedState,
+                    awardedPts = awardedPtsState
+                )
+                HourlyCheckInUi.renderCountdown(
+                    context = this@MainActivity,
+                    holder = holder,
+                    presentation = presentation,
+                    isSubmitting = hourlySubmissionInProgress,
+                    isAlreadySubmitted = isAlreadySubmittedState
+                )
                 if (activeHourlyDialog?.isShowing == true) {
                     uiHandler.postDelayed(this, 1000L)
                 }
             }
         }
         activeHourlyCountdownRunnable = tickRunnable
-        tickRunnable.run()
 
-        val aiProgressHolder = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        triggerSubmitAction = submitBlock@{
+            val clickNowMs = db.authoritativeNowMs()
+            val rawDesc = holder.descInput.text?.toString()?.trim().orEmpty()
+            val attachmentsToProcess = if (hourlyAttachments.isNotEmpty()) {
+                hourlyAttachments.toList()
+            } else if (lastCapturedHourlyPhotoBytes != null && lastCapturedHourlyPhotoBytes!!.isNotEmpty()) {
+                listOf(AttachedProof(lastCapturedHourlyPhotoBytes!!, lastCapturedHourlyPhotoName.ifBlank { "evidence.jpg" }))
+            } else {
+                emptyList()
+            }
+
+            val preCheck = HourlyCheckInState.validateBeforeSubmit(
+                isSubmissionInProgress = hourlySubmissionInProgress,
+                isAlreadySubmitted = isAlreadySubmittedState,
+                isActivityProof = isActivityProof,
+                activityType = act.type,
+                nowMs = clickNowMs,
+                windowStartMs = actS,
+                windowEndMs = actE,
+                windowStartLabel = wStartStr,
+                windowEndLabel = wEndStr,
+                chosenCategory = chosenAct,
+                rawDescription = rawDesc,
+                isDescriptionOptional = isGym || isBath,
+                attachmentSizes = attachmentsToProcess.map { it.bytes.size }
+            )
+            if (!preCheck.allowed) {
+                Toast.makeText(this@MainActivity, preCheck.errorMessage, Toast.LENGTH_LONG).show()
+                if (preCheck.errorCode == "INVALID_DESCRIPTION") {
+                    holder.descHintError.text = preCheck.errorMessage
+                    holder.descHintError.visibility = View.VISIBLE
+                    holder.descInput.requestFocus()
+                }
+                return@submitBlock
+            }
+
+            val maxBaths = db.getMaxBathOccurrences(date)
+            if (act.type.equals("BATH", ignoreCase = true) && db.getBathSubmissionCount(date) >= maxBaths) {
+                Toast.makeText(this@MainActivity, "Daily bath limit reached ($maxBaths/$maxBaths completed).", Toast.LENGTH_LONG).show()
+                return@submitBlock
+            }
+
+            if (!isActivityProof) {
+                val timing = db.evaluateSubmissionTiming(actId, clickNowMs, recordLocally = false)
+                if (!timing.allowed && hourlyPendingSyncEventId == null) {
+                    Toast.makeText(this@MainActivity, timing.message, Toast.LENGTH_LONG).show()
+                    return@submitBlock
+                }
+            }
+
+            val desc = when {
+                rawDesc.isNotBlank() -> rawDesc
+                isGym -> "Gym workout proof"
+                isBath -> "Bath completed"
+                else -> rawDesc
+            }
+
+            hourlySubmissionInProgress = true
+            hourlyLastSubmissionError = null
+            holder.uploadProgressLabel.text = "Securing ${attachmentsToProcess.size} photo(s) and submitting for review…"
+            refreshEvidenceStatusAndMedia()
+            tickRunnable.run()
+
+            Thread {
+                try {
+                    val receipt = ProofEvaluationManager.submitHourlyProof(
+                        context = this@MainActivity,
+                        db = db,
+                        actId = actId,
+                        actType = act.type,
+                        category = chosenAct,
+                        description = desc,
+                        attachments = attachmentsToProcess,
+                        date = date,
+                        isDevMode = isDevMode,
+                        schedVer = schedVer,
+                        slot = slot
+                    )
+                    uiHandler.post {
+                        hourlySubmissionInProgress = false
+                        if (!receipt.success) {
+                            hourlyLastSubmissionError = receipt.message.ifBlank { "Submission failed. Please retry." }
+                            refreshEvidenceStatusAndMedia()
+                            tickRunnable.run()
+                            Toast.makeText(this@MainActivity, hourlyLastSubmissionError, Toast.LENGTH_LONG).show()
+                            try { refreshUi() } catch (_: Throwable) {}
+                            return@post
+                        }
+
+                        try { WakeUpAlarmReceiver.cancelHourlyNotifications(this@MainActivity) } catch (_: Exception) {}
+                        HourlyCheckInState.clearDraft(actId)
+                        hourlyPendingSubmissionId = null
+                        hourlyPendingSyncEventId = null
+                        hourlyLastSubmissionError = null
+                        hourlyLastDuplicateWarning = null
+                        lastCapturedHourlyPhotoBytes = null
+                        lastCapturedHourlyPhotoName = "evidence.jpg"
+                        hourlyAttachments.clear()
+                        hourlyHasPhoto = false
+                        isAlreadySubmittedState = true
+                        selectedHourlyActivity = ""
+                        haptic(1)
+                        dispatchStrictBotEvent("PROOF_ACCEPTED", receipt.message)
+                        Toast.makeText(this@MainActivity, receipt.message, Toast.LENGTH_LONG).show()
+                        refreshAiProgress()
+                        refreshEvidenceStatusAndMedia()
+                        tickRunnable.run()
+                        try { updateCountdownViews() } catch (_: Throwable) {}
+                        try { refreshUi() } catch (_: Throwable) {}
+                    }
+                } catch (t: Throwable) {
+                    Log.e("MainActivity", "Hourly proof submission failed", t)
+                    uiHandler.post {
+                        hourlySubmissionInProgress = false
+                        hourlyLastSubmissionError = "Submission failed: ${t.message ?: "Network or storage error"}."
+                        refreshEvidenceStatusAndMedia()
+                        tickRunnable.run()
+                        Toast.makeText(this@MainActivity, hourlyLastSubmissionError, Toast.LENGTH_LONG).show()
+                        try { refreshUi() } catch (_: Throwable) {}
+                    }
+                }
+            }.start()
         }
-        dialogView.addView(aiProgressHolder)
 
-        fun refreshAiProgress() {
-            aiProgressHolder.removeAllViews()
-            val freshEval = db.getProofEvaluationByActivity(actId, date)
-            val freshAct = db.getActivityById(actId) ?: act
-            val pView = buildAiReviewProgressView(freshEval, freshAct, onRetry = {
-                ProofEvaluationManager.retryHourlyEvaluation(this@MainActivity, db, actId, date)
-                Toast.makeText(this@MainActivity, "Retrying AI review...", Toast.LENGTH_SHORT).show()
-                refreshAiProgress()
-            })
-            aiProgressHolder.addView(pView)
-        }
-
-        if (isAlreadySubmitted) {
+        if (isAlreadySubmittedState) {
             refreshAiProgress()
         }
-
-        val isGym = isActivityProof && act.type.equals("GYM", ignoreCase = true)
-        val isTravel = isActivityProof && act.type.equals("TRAVEL", ignoreCase = true)
-        val isBath = isActivityProof && act.type.equals("BATH", ignoreCase = true)
-
-        if (isBath) {
-            dialogView.addView(TextView(this).apply {
-                text = "Attach a photo proof of your bath routine. No description is required."
-                textSize = 12f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) }
-            })
-        }
-
-        if (!isGym && !isBath) {
-            dialogView.addView(TextView(this).apply {
-                text = when {
-                    isTravel -> "Travel Description"
-                    isActivityProof -> "${act.type} Description"
-                    else -> "What did you do during the last hour?"
-                }
-                textSize = 13f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
-            })
-        }
-
-        val plannedCategory = when {
-            act.title.contains("College", ignoreCase = true) -> "COLLEGE"
-            act.title.contains("Study", ignoreCase = true) -> "STUDY"
-            act.title.contains("Coding", ignoreCase = true) -> "CODING"
-            act.title.contains("Edit", ignoreCase = true) -> "EDITING"
-            act.title.contains("Video", ignoreCase = true) -> "VIDEO SHOOT"
-            act.type.isNotBlank() && act.type in listOf("COLLEGE", "STUDY", "CODING", "EDITING", "VIDEO SHOOT") -> act.type
-            else -> "STUDY"
-        }
-        val savedCategory = initialReviewRecord?.optString("category")?.ifBlank { null }
-            ?: detailsObj.optString("category").ifBlank { null }
-            ?: detailsObj.optString("primary_activity").ifBlank { null }
-        var chosenAct = if (savedCategory != null) savedCategory else plannedCategory
-        val pillViews = mutableListOf<TextView>()
-        if (!isActivityProof) {
-            val activities = listOf("COLLEGE", "STUDY", "EDITING", "VIDEO SHOOT")
-            val pillsContainer = HorizontalScrollView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) }
-            }
-            val pillsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            activities.forEach { actName ->
-                val isSel = actName.equals(chosenAct, ignoreCase = true)
-                val pill = TextView(this).apply {
-                    text = actName
-                    textSize = 11f
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(if (isSel) Color.WHITE else Color.parseColor(CLR_TEXT_SECONDARY))
-                    background = surfaceBg(if (isSel) CLR_INDIGO else CLR_SURFACE_LOW, 14, if (isSel) CLR_INDIGO else "#334155", 1)
-                    setPadding(dp(12), dp(6), dp(12), dp(6))
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
-                    if (isAlreadySubmitted) {
-                        isEnabled = false
-                        alpha = if (isSel) 1f else 0.4f
-                    } else {
-                        setOnClickListener {
-                            chosenAct = actName
-                            selectedHourlyActivity = actName
-                            pillViews.forEach { p ->
-                                val sel = p.text.toString() == chosenAct
-                                p.setTextColor(if (sel) Color.WHITE else Color.parseColor(CLR_TEXT_SECONDARY))
-                                p.background = surfaceBg(if (sel) CLR_INDIGO else CLR_SURFACE_LOW, 14, if (sel) CLR_INDIGO else "#334155", 1)
-                            }
-                        }
-                    }
-                }
-                pillViews.add(pill)
-                pillsRow.addView(pill)
-            }
-            pillsContainer.addView(pillsRow)
-            dialogView.addView(pillsContainer)
-        }
-
-        val descInput = EditText(this).apply {
-            val submittedDesc = detailsObj.optString("description").ifBlank {
-                detailsObj.optString("user_description").ifBlank {
-                    initialReviewRecord?.optString("reason_note") ?: ""
-                }
-            }
-            if (isAlreadySubmitted && submittedDesc.isNotBlank()) {
-                setText(submittedDesc)
-                isEnabled = false
-                isFocusable = false
-                alpha = 0.7f
-            } else {
-                hint = when {
-                    isTravel -> "Enter travel details, commute route or destination..."
-                    isActivityProof -> "Describe your ${act.type.lowercase()} details..."
-                    else -> "Describe what you worked on, studied, or completed..."
-                }
-                setHintTextColor(Color.parseColor("#64748B"))
-            }
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = surfaceBg("#0A0B10", 10, "#334155", 1)
-            minLines = if (isTravel) 2 else 3
-            gravity = Gravity.TOP or Gravity.START
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) }
-        }
-        if (!isGym && !isBath) {
-            dialogView.addView(descInput)
-        }
-
-        val photoStatusLabel = TextView(this).apply {
-            text = if (isAlreadySubmitted) "📎 Photo proof submitted ✓" else if (lastCapturedHourlyPhotoBytes != null) "📎 ${lastCapturedHourlyPhotoName} attached ✓" else "Required: Attach an image"
-            textSize = 11f
-            setTextColor(if (isAlreadySubmitted || lastCapturedHourlyPhotoBytes != null) Color.parseColor(CLR_GREEN) else Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
-        }
-        hourlyAttachmentStatusView = photoStatusLabel
-        dialogView.addView(photoStatusLabel)
-
-        val btnAttachPhoto = TextView(this).apply {
-            text = if (isAlreadySubmitted) "🔒 Evidence Submitted & Locked" else "📎 Choose Image / Capture Photo"
-            textSize = 12f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(if (isAlreadySubmitted) Color.parseColor(CLR_TEXT_DIM) else Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = surfaceBg(CLR_SURFACE_LOW, 10, if (isAlreadySubmitted) "#334155" else "#475569", 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
-            if (isAlreadySubmitted) {
-                isEnabled = false
-                alpha = 0.5f
-            } else {
-                setOnClickListener {
-                    showHourlyEvidenceSourceDialog()
-                }
-            }
-        }
-        dialogView.addView(btnAttachPhoto)
-
-        val previewsContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val previewsScroll = HorizontalScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
-            visibility = View.GONE
-            addView(previewsContainer)
-        }
-        hourlyPreviewsContainer = previewsContainer
-        hourlyPreviewsScrollView = previewsScroll
-        dialogView.addView(previewsScroll)
-        if (hourlyAttachments.isEmpty() && lastCapturedHourlyPhotoBytes != null) {
-            hourlyAttachments.add(AttachedProof(lastCapturedHourlyPhotoBytes!!, lastCapturedHourlyPhotoName.ifBlank { "evidence.jpg" }))
-        }
-        refreshHourlyPreviews()
-
-        val taufaStatusBadge = TextView(this).apply {
-            textSize = 10.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
-            }
-        }
-        dialogView.addView(taufaStatusBadge)
-
-        fun updateTaufaBadge() {
-            val isEvaluating = hourlySubmissionInProgress || (initialEvalRecord?.optString("status") in listOf(
-                ProofSubmissionRules.States.EVALUATING, "VALIDATING"))
-            val isFailed = initialEvalRecord?.optString("status") == ProofSubmissionRules.States.RETRYABLE_FAILURE ||
-                    initialReviewRecord?.optString("status") == "RETRYABLE_FAILURE" ||
-                    (initialEvalRecord?.optString("evaluator_output_json")?.contains("PENDING RETRY") == true)
-            val isCfg = TaufaAiValidator.isConfigured(this@MainActivity)
-
-            val preflight = ProofWindowPreflightManager.getPreflightRecord(this@MainActivity, actId)
-
-            when {
-                isEvaluating -> {
-                    taufaStatusBadge.text = "🔵 Taufa connected · Evaluating"
-                    taufaStatusBadge.setTextColor(Color.parseColor(CLR_CYAN))
-                    taufaStatusBadge.background = surfaceBg("#0A1E24", 6, CLR_CYAN, 1)
-                }
-                isFailed -> {
-                    taufaStatusBadge.text = "🔴 Taufa connection failed · Retry available"
-                    taufaStatusBadge.setTextColor(Color.parseColor(CLR_RED))
-                    taufaStatusBadge.background = surfaceBg("#2A1215", 6, CLR_RED, 1)
-                }
-                preflight != null -> {
-                    when (preflight.selectedValidationProvider) {
-                        "TAUFA_AI" -> {
-                            val backupText = if (preflight.backupProvider.isNotBlank() && preflight.backupProvider != "NONE") " (OPENAI BACKUP)" else ""
-                            taufaStatusBadge.text = "🟢 AI PREFLIGHT: TAUFA CONNECTED$backupText"
-                            taufaStatusBadge.setTextColor(Color.parseColor(CLR_GREEN))
-                            taufaStatusBadge.background = surfaceBg("#0F2E1E", 6, CLR_GREEN, 1)
-                        }
-                        "OPENAI_FALLBACK" -> {
-                            taufaStatusBadge.text = "🟢 AI FALLBACK READY: OPENAI CONNECTED"
-                            taufaStatusBadge.setTextColor(Color.parseColor(CLR_GREEN))
-                            taufaStatusBadge.background = surfaceBg("#0F2E1E", 6, CLR_GREEN, 1)
-                        }
-                        else -> {
-                            taufaStatusBadge.text = "🟡 AI SERVICES UNAVAILABLE · SUBMISSION PROTECTED"
-                            taufaStatusBadge.setTextColor(Color.parseColor(CLR_AMBER))
-                            taufaStatusBadge.background = surfaceBg("#2D2415", 6, CLR_AMBER, 1)
-                        }
-                    }
-                }
-                !isCfg -> {
-                    taufaStatusBadge.text = "⚠️ Taufa not configured · Connect paired PC"
-                    taufaStatusBadge.setTextColor(Color.parseColor(CLR_AMBER))
-                    taufaStatusBadge.background = surfaceBg("#2D2415", 6, CLR_AMBER, 1)
-                }
-                else -> {
-                    val cached = TaufaPcBridge.cachedStatus ?: TaufaPcBridge.statusFromHealthRecord(AiServiceHealthManager.getCachedHealthRecord(this@MainActivity))
-                    AiServiceHealthManager.refreshIfStaleAsync(this@MainActivity, "proof_dialog_open")
-                    if (cached != null) {
-                        if (cached.ready) {
-                            taufaStatusBadge.text = "🟢 ${cached.uiStatus}"
-                            taufaStatusBadge.setTextColor(Color.parseColor(CLR_GREEN))
-                            taufaStatusBadge.background = surfaceBg("#0F2E1E", 6, CLR_GREEN, 1)
-                        } else {
-                            taufaStatusBadge.text = "🟡 ${cached.uiStatus}"
-                            taufaStatusBadge.setTextColor(Color.parseColor(CLR_AMBER))
-                            taufaStatusBadge.background = surfaceBg("#2D2415", 6, CLR_AMBER, 1)
-                        }
-                    } else {
-                        taufaStatusBadge.text = "🟡 Taufa configured · Connection unavailable"
-                        taufaStatusBadge.setTextColor(Color.parseColor(CLR_AMBER))
-                        taufaStatusBadge.background = surfaceBg("#2D2415", 6, CLR_AMBER, 1)
-                        Thread {
-                            val st = TaufaPcBridge.checkStatus(this@MainActivity)
-                            runOnUiThread {
-                                if (st.ready) {
-                                    taufaStatusBadge.text = "🟢 ${cached.uiStatus}"
-                                    taufaStatusBadge.setTextColor(Color.parseColor(CLR_GREEN))
-                                    taufaStatusBadge.background = surfaceBg("#0F2E1E", 6, CLR_GREEN, 1)
-                                } else {
-                                    taufaStatusBadge.text = "🟡 ${cached.uiStatus}"
-                                    taufaStatusBadge.setTextColor(Color.parseColor(CLR_AMBER))
-                                    taufaStatusBadge.background = surfaceBg("#2D2415", 6, CLR_AMBER, 1)
-                                }
-                            }
-                        }.start()
-                    }
-                }
-            }
-        }
-        updateTaufaBadge()
-
-        val aiNotice = TextView(this).apply {
-            text = "ℹ️ Hourly attendance photos and description are evaluated by AI for consistency."
-            textSize = 10f
-            setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
-        }
-        dialogView.addView(aiNotice)
-
-        val aiReviewStatusLabel = TextView(this).apply {
-            text = when {
-                isApproved -> "Status: VERIFIED (+${awardedPts} pts) • Review Completed ✓"
-                isRejected -> "Status: REJECTED (0 pts) • ${initialReviewRecord?.optString("reason_note")?.ifBlank { "Validation failed" } ?: "Validation failed"}"
-                isAlreadySubmitted -> "Status: SUBMITTED • AI Review in progress"
-                hourlyAttachments.isNotEmpty() -> "Status: OPEN • ${hourlyAttachments.size} image(s) attached — ready for validation."
-                else -> "Status: OPEN • Evidence Check: Attach an image to inspect"
-            }
-            textSize = 11f
-            setTextColor(Color.parseColor(if (isApproved) CLR_GREEN else if (isRejected) CLR_RED else if (isAlreadySubmitted || hourlyAttachments.isNotEmpty()) CLR_CYAN else CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) }
-        }
-        activeHourlyReviewLabel = aiReviewStatusLabel
-        dialogView.addView(aiReviewStatusLabel)
-
-        var dialogRef: AlertDialog? = null
-        val actionsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-        }
-
-        val btnCancel = TextView(this).apply {
-            text = "Cancel"
-            textSize = 12f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            setOnClickListener { dialogRef?.dismiss() }
-        }
-        actionsRow.addView(btnCancel)
-
-        btnSubmit = TextView(this).apply {
-            val initNowMs = db.authoritativeNowMs()
-            val isOpen = isActivityProof || (initNowMs in actS until actE)
-            val btnActionText = if (isAlreadySubmitted) submittedStatusText else if (isOpen) "⚡ Submit Proof for Review" else if (initNowMs < actS) "WINDOW OPENS AT $wStartStr" else "HOURLY WINDOW CLOSED"
-            text = btnActionText
-            textSize = 12f
-            setTypeface(typeface, Typeface.BOLD)
-            val btnColor = if (isAlreadySubmitted) (if (isApproved) "#070A0C" else if (isRejected) CLR_RED else CLR_AMBER) else if (isOpen) "#070A0C" else CLR_TEXT_DIM
-            val btnBg = if (isAlreadySubmitted) surfaceBg(if (isApproved) CLR_GREEN else if (isRejected) "#2A1215" else "#1A202C", 10, if (isRejected) CLR_RED else if (!isApproved) CLR_AMBER else null, if (isApproved) 0 else 1) else surfaceBg(if (isOpen) CLR_GREEN else CLR_SURFACE_LOW, 10)
-            setTextColor(Color.parseColor(btnColor))
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            background = btnBg
-            isEnabled = isOpen && !isAlreadySubmitted
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) }
-            setOnClickListener {
-                if (hourlySubmissionInProgress) return@setOnClickListener
-                if (isAlreadySubmitted) {
-                    Toast.makeText(this@MainActivity, "Proof has already been submitted for this slot. Submissions are locked.", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                val clickNowMs = db.authoritativeNowMs()
-                if (!isActivityProof) {
-                    if (clickNowMs < actS) {
-                        Toast.makeText(this@MainActivity, "Submission window has not opened yet (opens at $wStartStr).", Toast.LENGTH_SHORT).show()
-                        return@setOnClickListener
-                    }
-                    if (clickNowMs >= actE) {
-                        Toast.makeText(this@MainActivity, "Hourly submission window has closed ($wEndStr). Late submissions cannot be accepted.", Toast.LENGTH_SHORT).show()
-                        return@setOnClickListener
-                    }
-                }
-                val rawDesc = descInput.text?.toString()?.trim() ?: ""
-                if (!isActivityProof) {
-                    val descValidation = TaufaAiValidator.validateDescription(rawDesc)
-                    if (!descValidation.first) {
-                        Toast.makeText(this@MainActivity, descValidation.second, Toast.LENGTH_LONG).show()
-                        return@setOnClickListener
-                    }
-                } else if (rawDesc.isBlank() && !isGym && !isBath) {
-                    Toast.makeText(this@MainActivity, if (isTravel) "Travel description is required." else if (isActivityProof) "Description is required for ${act.type}." else "Describe what you did during the last hour.", Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
-                }
-                val desc = when {
-                    rawDesc.isNotBlank() -> rawDesc
-                    isGym -> "Gym workout proof"
-                    isBath -> "Bath completed"
-                    else -> rawDesc
-                }
-                if (!isActivityProof && chosenAct.isBlank()) {
-                    Toast.makeText(this@MainActivity, "Select an activity category.", Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
-                }
-
-                val attachmentsToProcess = if (hourlyAttachments.isNotEmpty()) {
-                    hourlyAttachments.toList()
-                } else if (lastCapturedHourlyPhotoBytes != null && lastCapturedHourlyPhotoBytes!!.isNotEmpty()) {
-                    listOf(AttachedProof(lastCapturedHourlyPhotoBytes!!, lastCapturedHourlyPhotoName.ifBlank { "evidence.jpg" }))
-                } else {
-                    emptyList()
-                }
-                if (attachmentsToProcess.isEmpty()) {
-                    val msg = when {
-                        act.type.equals("BATH", ignoreCase = true) -> "A valid photo proof is mandatory for Bath. Text descriptions alone are not accepted."
-                        act.type.equals("GYM", ignoreCase = true) -> "A valid photo proof is mandatory for Gym. Text descriptions alone are not accepted."
-                        act.type.equals("TRAVEL", ignoreCase = true) -> "A valid photo proof is mandatory for Travel. Text descriptions alone are not accepted."
-                        else -> "Attach at least one image or supported evidence file."
-                    }
-                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
-                }
-                if (attachmentsToProcess.size > 10) {
-                    Toast.makeText(this@MainActivity, "Cannot attach more than 10 photos per submission.", Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
-                }
-                val maxBaths = db.getMaxBathOccurrences(date)
-                if (act.type.equals("BATH", ignoreCase = true) && db.getBathSubmissionCount(date) >= maxBaths) {
-                    Toast.makeText(this@MainActivity, "Daily bath limit reached ($maxBaths/$maxBaths completed).", Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
-                }
-                if (attachmentsToProcess.any { it.bytes.size > 25 * 1024 * 1024 }) {
-                    Toast.makeText(this@MainActivity, "One or more evidence files exceed the 25 MB limit.", Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
-                }
-                // The server receipt timestamp and scheduled window are authoritative.
-                // Device clock drift must not block an upload that the server would accept.
-                if (!isActivityProof) {
-                    val timing = db.evaluateSubmissionTiming(actId, clickNowMs, recordLocally = false)
-                    if (!timing.allowed && hourlyPendingSyncEventId == null) {
-                        Toast.makeText(this@MainActivity, timing.message, Toast.LENGTH_LONG).show()
-                        return@setOnClickListener
-                    }
-                }
-                hourlySubmissionInProgress = true
-                btnSubmit.isEnabled = false
-                btnSubmit.text = "⏳ SUBMITTING PROOF..."
-                btnSubmit.background = surfaceBg("#1A202C", 10, CLR_AMBER, 1)
-                btnSubmit.setTextColor(Color.parseColor(CLR_AMBER))
-                Toast.makeText(this@MainActivity, "Submitting proof...", Toast.LENGTH_SHORT).show()
-
-                Thread {
-                    try {
-                        val receipt = ProofEvaluationManager.submitHourlyProof(
-                            context = this@MainActivity,
-                            db = db,
-                            actId = actId,
-                            actType = act.type,
-                            category = chosenAct,
-                            description = desc,
-                            attachments = attachmentsToProcess,
-                            date = date,
-                            isDevMode = isDevMode,
-                            schedVer = schedVer,
-                            slot = slot
-                        )
-                        uiHandler.post {
-                            hourlySubmissionInProgress = false
-                            if (!receipt.success) {
-                                btnSubmit.isEnabled = isOpen && !isAlreadySubmitted
-                                btnSubmit.text = if (isOpen) "⚡ SUBMIT PROOF" else "SUBMIT"
-                                btnSubmit.background = btnBg
-                                btnSubmit.setTextColor(Color.parseColor(btnColor))
-                                Toast.makeText(this@MainActivity, receipt.message, Toast.LENGTH_LONG).show()
-                                try { refreshUi() } catch (_: Throwable) {}
-                                return@post
-                            }
-
-                            try { WakeUpAlarmReceiver.cancelHourlyNotifications(this@MainActivity) } catch (_: Exception) {}
-                            hourlyPendingSubmissionId = null
-                            hourlyPendingSyncEventId = null
-                            lastCapturedHourlyPhotoBytes = null
-                            lastCapturedHourlyPhotoName = "evidence.jpg"
-                            hourlyAttachments.clear()
-                            hourlyHasPhoto = false
-                            try { updateHourlyEvidenceLabels() } catch (_: Throwable) {}
-                            selectedHourlyActivity = ""
-                            haptic(1)
-                            dispatchStrictBotEvent("PROOF_ACCEPTED", receipt.message)
-                            Toast.makeText(this@MainActivity, receipt.message, Toast.LENGTH_LONG).show()
-                            refreshAiProgress()
-                            btnSubmit.isEnabled = false
-                            btnSubmit.text = "⏳ AI REVIEW IN PROGRESS (0 PTS)"
-                            btnSubmit.background = surfaceBg("#1A202C", 10, CLR_AMBER, 1)
-                            btnSubmit.setTextColor(Color.parseColor(CLR_AMBER))
-                            try { updateCountdownViews() } catch (_: Throwable) {}
-                            try { refreshUi() } catch (_: Throwable) {}
-                        }
-                    } catch (t: Throwable) {
-                        Log.e("MainActivity", "Hourly proof submission failed", t)
-                        uiHandler.post {
-                            hourlySubmissionInProgress = false
-                            btnSubmit.isEnabled = isOpen && !isAlreadySubmitted
-                            btnSubmit.text = if (isOpen) "⚡ SUBMIT PROOF" else "SUBMIT"
-                            btnSubmit.background = btnBg
-                            btnSubmit.setTextColor(Color.parseColor(btnColor))
-                            Toast.makeText(this@MainActivity, "Submission error: ${t.message}", Toast.LENGTH_LONG).show()
-                            try { refreshUi() } catch (_: Throwable) {}
-                        }
-                    }
-                }.start()
-            }
-        }
-        actionsRow.addView(btnSubmit)
-        submitButtonReady = true
-        dialogView.addView(actionsRow)
-
-        val dialogScrollView = ScrollView(this).apply {
-            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            isFillViewport = true
-            addView(dialogView)
-        }
+        refreshEvidenceStatusAndMedia()
 
         val progressListener: (ProofSubmissionRules.EvaluationEvent) -> Unit = { evt ->
             if (evt.activityId == actId) {
                 runOnUiThread {
-                    refreshAiProgress()
-                    val isAppr = evt.status == ProofSubmissionRules.States.APPROVED
-                    val isRej = evt.status == ProofSubmissionRules.States.REJECTED
-                    val isFail = evt.status == ProofSubmissionRules.States.RETRYABLE_FAILURE
-                    if (isAppr) {
-                        btnSubmit.isEnabled = false
-                        btnSubmit.text = if (evt.pointsAwarded == 8) "✅ PROOF APPROVED (FULL POINTS)" else "✅ PROOF APPROVED (+${evt.pointsAwarded} PTS)"
-                        btnSubmit.background = surfaceBg(CLR_GREEN, 10)
-                        btnSubmit.setTextColor(Color.parseColor("#070A0C"))
-                    } else if (isRej) {
-                        btnSubmit.isEnabled = false
-                        btnSubmit.text = "❌ PROOF REJECTED (0 PTS)"
-                        btnSubmit.background = surfaceBg("#2A1215", 10, CLR_RED, 1)
-                        btnSubmit.setTextColor(Color.parseColor(CLR_RED))
-                    } else if (isFail) {
-                        btnSubmit.isEnabled = true
-                        btnSubmit.text = "🔄 RETRY AI REVIEW"
-                        btnSubmit.background = surfaceBg(CLR_CYAN, 10)
-                        btnSubmit.setTextColor(Color.parseColor("#070A0C"))
+                    if (!isFinishing && !isDestroyed && activeHourlyDialog?.isShowing == true) {
+                        if (evt.status == ProofSubmissionRules.States.APPROVED) {
+                            isAlreadySubmittedState = true
+                            isApprovedState = true
+                            isRejectedState = false
+                            awardedPtsState = evt.pointsAwarded
+                        } else if (evt.status == ProofSubmissionRules.States.REJECTED) {
+                            isAlreadySubmittedState = true
+                            isApprovedState = false
+                            isRejectedState = true
+                            awardedPtsState = 0
+                        }
+                        refreshAiProgress()
+                        refreshEvidenceStatusAndMedia()
+                        tickRunnable.run()
                     }
                 }
             }
@@ -19078,39 +20613,141 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         val preflightListener: (ProofWindowPreflightManager.PreflightRecord) -> Unit = { prec ->
             if (prec.activityId == actId) {
                 runOnUiThread {
-                    if (!isFinishing && !isDestroyed && activeHourlyDialog != null) {
+                    if (!isFinishing && !isDestroyed && activeHourlyDialog?.isShowing == true) {
                         try {
-                            updateTaufaBadge()
+                            updateAiReadinessBanner()
                         } catch (t: Throwable) {
-                            Log.w("StrictRecords", "updateTaufaBadge error: ${t.message}")
+                            Log.w("StrictRecords", "updateAiReadinessBanner error: ${t.message}")
                         }
+                    }
+                }
+            }
+        }
+        val proofHealthListener: (AiServiceHealthManager.HealthRecord) -> Unit = {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && activeHourlyDialog?.isShowing == true) {
+                    updateAiReadinessBanner()
+                    refreshEvidenceStatusAndMedia()
+                }
+            }
+        }
+        AiServiceHealthManager.addListener(proofHealthListener)
+        AiServiceHealthManager.refreshIfStaleAsync(this, "proof_dialog_open") {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && activeHourlyDialog?.isShowing == true) {
+                    updateAiReadinessBanner()
+                    refreshEvidenceStatusAndMedia()
+                }
+            }
+        }
+        val uploadQueueListener: (PersistentUploadQueueManager.QueuedUploadRecord) -> Unit = { qRec ->
+            if (qRec.activityId == actId) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && activeHourlyDialog?.isShowing == true) {
+                        refreshAiProgress()
+                        refreshEvidenceStatusAndMedia()
+                        tickRunnable.run()
                     }
                 }
             }
         }
         ProofWindowPreflightManager.addListener(preflightListener)
         ProofEvaluationManager.addListener(progressListener)
+        PersistentUploadQueueManager.addListener(uploadQueueListener)
 
-        dialogRef = AlertDialog.Builder(this)
-            .setView(dialogScrollView)
+        dialogRef = AlertDialog.Builder(this, android.R.style.Theme_Black_NoTitleBar)
+            .setView(holder.root)
             .create()
         activeHourlyDialog = dialogRef
         dialogRef?.setOnDismissListener {
+            holder.speechController.release()
+            AiServiceHealthManager.removeListener(proofHealthListener)
             ProofWindowPreflightManager.removeListener(preflightListener)
             ProofEvaluationManager.removeListener(progressListener)
+            PersistentUploadQueueManager.removeListener(uploadQueueListener)
             activeHourlyCountdownRunnable?.let { uiHandler.removeCallbacks(it) }
             activeHourlyCountdownRunnable = null
+            activeHourlyCheckInUiCallback = null
             hourlyPreviewsContainer = null
             hourlyPreviewsScrollView = null
+            hourlyAttachmentStatusView = null
+            activeHourlyReviewLabel = null
             if (activeHourlyDialog === dialogRef) {
                 activeHourlyDialog = null
             }
         }
-        dialogRef?.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialogRef?.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.parseColor(HourlyCheckInState.Colors.BG)))
+            setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                    android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+            )
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            statusBarColor = Color.parseColor(HourlyCheckInState.Colors.ACTION_BAR)
+            navigationBarColor = Color.parseColor(HourlyCheckInState.Colors.ACTION_BAR)
+        }
         if (!isFinishing && !isDestroyed && screenResumed) {
             dialogRef?.show()
+            dialogRef?.window?.setLayout(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
             uiHandler.post(tickRunnable)
+            holder.speechController.announceIfEnabled()
         }
+    }
+
+    private fun confirmGymSkip(activityId: String, date: String, devMode: Boolean) {
+        if (gymSkipPenaltyLookupActive) return
+        gymSkipPenaltyLookupActive = true
+        Thread {
+            val configuredPenalty = GymPolicyClient.configuredGymMissedPenalty(db)
+            runOnUiThread {
+                gymSkipPenaltyLookupActive = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (configuredPenalty == null) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Could not verify the configured gym penalty from the PC. The skip was not queued.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@runOnUiThread
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Skip this gym session?")
+                    .setMessage(
+                        "Configured penalty: $configuredPenalty points. The request is queued only after you confirm; points change only after the PC confirms the occurrence."
+                    )
+                    .setNegativeButton("Keep session", null)
+                    .setPositiveButton("Request skip") { _, _ ->
+                        val queued = db.completeGymSession(
+                            date = date,
+                            isDevMode = devMode,
+                            durationMinutes = 0,
+                            skipped = true,
+                            activityId = activityId
+                        )
+                        if (!queued) {
+                            Toast.makeText(this@MainActivity, "This gym occurrence is already closed or has a pending skip.", Toast.LENGTH_LONG).show()
+                            return@setPositiveButton
+                        }
+                        refreshUi()
+                        Thread {
+                            db.flushSyncEventsQueue(this@MainActivity)
+                            runOnUiThread {
+                                refreshUi()
+                                val syncState = db.getSyncEventState("gym_skip_${activityId}_${if (devMode) 1 else 0}").first
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Skip status: $syncState. Only a confirmed server transaction changes points.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }.start()
+                    }
+                    .show()
+            }
+        }.start()
     }
 
     private fun showTravelProofDialog(selectedActivity: DisciplineScoringRules.ScheduledActivityItem? = null) {
@@ -19191,8 +20828,103 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             text = "Provide a brief description of your travel or commute and attach a photo proof (e.g. vehicle, transit ticket, route, or destination)."
             textSize = 12f
             setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
         })
+
+        // Destination & Origin Global Location Card
+        val bookedDetails = runCatching { JSONObject(targetAct?.detailsJson ?: "{}") }.getOrDefault(JSONObject())
+        val travelPlaces = VerifiedPlacesManager.getPlacesByCategory(
+            this,
+            VerifiedPlacesManager.PlaceCategory.TRAVEL,
+            VerifiedPlacesManager.PlaceCategory.CUSTOM
+        ).ifEmpty { VerifiedPlacesManager.getSavedPlaces(this) }
+        val bookedDestId = bookedDetails.optString("destination_place_id", selectedTravelDestPlaceId)
+        var activeTravelDest = travelPlaces.firstOrNull { it.placeId == bookedDestId } ?: travelPlaces.firstOrNull()
+        val bookedOriginName = bookedDetails.optString("origin_name", "")
+
+        val travelLocCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = surfaceBg(CLR_SURFACE_LOW, 10, "#334155", 1)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) }
+        }
+        val travelLocStatusTv = TextView(this).apply {
+            text = if (activeTravelDest != null) {
+                val orig = if (bookedOriginName.isNotBlank()) "$bookedOriginName → " else ""
+                "📍 $orig${activeTravelDest!!.placeName} · Checking GPS…"
+            } else {
+                "⚠️ LOCATION REQUIRED: Register your travel destination in Manage Places."
+            }
+            textSize = 11.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(if (activeTravelDest != null) CLR_CYAN else "#F59E0B"))
+        }
+        travelLocCard.addView(travelLocStatusTv)
+        val travelLocDetailTv = TextView(this).apply {
+            text = "Capturing current GPS fix against registered destination…"
+            textSize = 10.5f
+            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+            setPadding(0, dp(3), 0, dp(6))
+        }
+        travelLocCard.addView(travelLocDetailTv)
+
+        fun refreshTravelProofGps() {
+            VerifiedPlacesManager.captureActivityLocationFix(
+                context = this@MainActivity,
+                selectedPlace = activeTravelDest,
+                categories = setOf(VerifiedPlacesManager.PlaceCategory.TRAVEL),
+                requirePlaceConfirmed = true
+            ) { fix ->
+                runOnUiThread {
+                    selectedTravelLocationFix = fix
+                    val orig = if (bookedOriginName.isNotBlank()) "$bookedOriginName → " else ""
+                    val destLbl = activeTravelDest?.placeName ?: "No Destination Selected"
+                    travelLocStatusTv.text = "📍 $orig$destLbl · ${fix.status.badgeText}"
+                    travelLocStatusTv.setTextColor(
+                        Color.parseColor(
+                            when (fix.status) {
+                                VerifiedPlacesManager.GlobalLocationStatus.VERIFIED -> CLR_GREEN
+                                VerifiedPlacesManager.GlobalLocationStatus.OUTSIDE_REGISTERED_GEOFENCE,
+                                VerifiedPlacesManager.GlobalLocationStatus.LOCATION_REQUIRED -> "#F59E0B"
+                                else -> "#94A3B8"
+                            }
+                        )
+                    )
+                    travelLocDetailTv.text = fix.explanation
+                }
+            }
+        }
+        refreshTravelProofGps()
+
+        val trBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        trBtnRow.addView(TextView(this).apply {
+            text = if (travelPlaces.isEmpty()) "Register Destination" else "Change Destination"
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(CLR_GREEN))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = surfaceBg("#102A1F", 8, CLR_GREEN, 1)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
+            setOnClickListener {
+                startActivityForResult(
+                    Intent(this@MainActivity, VerifiedPlacesActivity::class.java)
+                        .putExtra(VerifiedPlacesActivity.EXTRA_INITIAL_CATEGORY, "TRAVEL")
+                        .putExtra(VerifiedPlacesActivity.EXTRA_RETURN_PLACE_ON_SAVE, true),
+                    VerifiedPlacesActivity.REQUEST_CODE
+                )
+            }
+        })
+        trBtnRow.addView(TextView(this).apply {
+            text = "Refresh GPS"
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = surfaceBg("#1E293B", 8, "#475569", 1)
+            setOnClickListener { refreshTravelProofGps() }
+        })
+        travelLocCard.addView(trBtnRow)
+        dialogView.addView(travelLocCard)
 
         // Description Section
         dialogView.addView(TextView(this).apply {
@@ -19253,29 +20985,23 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             }
         }
         val btnGallery = TextView(this).apply {
-            text = "🖼️ Choose Photo"
+            text = "📍 Live GPS + Gemma"
             textSize = 12f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor(CLR_GREEN))
             gravity = Gravity.CENTER
             setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = surfaceBg(CLR_SURFACE_LOW, 10, "#475569", 1)
+            background = surfaceBg("#102A1F", 10, CLR_GREEN, 1)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 pendingPhotoPurpose = "TRAVEL"
-                try {
-                    startActivityForResult(
-                        Intent(Intent.ACTION_GET_CONTENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "image/*"
-                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png", "image/webp"))
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        },
-                        REQ_HOURLY_EVIDENCE_PICK
-                    )
-                } catch (e: Exception) {
-                    Toast.makeText(this@MainActivity, "Could not open image picker: ${e.message}", Toast.LENGTH_SHORT).show()
+                val capIntent = Intent(this@MainActivity, LocationEvidenceCaptureActivity::class.java).apply {
+                    putExtra(LocationEvidenceCaptureActivity.EXTRA_PLACE_ID, activeTravelDest?.placeId.orEmpty())
+                    putExtra(LocationEvidenceCaptureActivity.EXTRA_ACTIVITY_TYPE, "TRAVEL")
+                    putExtra(LocationEvidenceCaptureActivity.EXTRA_EVIDENCE_CONTEXT, "TRAVEL")
+                    putExtra(LocationEvidenceCaptureActivity.EXTRA_REQUIRED_PHOTOS, 1)
                 }
+                startActivityForResult(capIntent, LocationEvidenceCaptureActivity.REQUEST_CODE)
             }
         }
         photoButtonsRow.addView(btnCamera)
@@ -19388,6 +21114,11 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     val depTime = targetDetails.optString("departure_time")
                     val durHours = targetDetails.optInt("duration_hours", 3)
                     val hourSlot = if (depTime.isNotBlank()) "$depTime (${durHours}h)" else "TRAVEL"
+                    val locFix = selectedTravelLocationFix
+                    val destPlaceId = activeTravelDest?.placeId ?: targetDetails.optString("destination_place_id", "")
+                    val destName = activeTravelDest?.placeName ?: targetDetails.optString("destination_name", "")
+                    val origPlaceId = targetDetails.optString("origin_place_id", "")
+                    val locVerified = locFix?.isVerified == true && destPlaceId.isNotBlank()
 
                     val payload = JSONObject().apply {
                         put("submission_id", subId)
@@ -19405,43 +21136,71 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                         put("evidence_filename", travelProofName)
                         put("image_count", 1)
                         put("image_base64", previewBase64)
+                        put("require_location", true)
+                        if (destPlaceId.isNotBlank()) put("verified_place_id", destPlaceId)
+                        if (destName.isNotBlank()) put("destination_name", destName)
+                        if (origPlaceId.isNotBlank()) put("origin_place_id", origPlaceId)
+                        if (locFix != null) put("location_context", locFix.toJson())
                     }
 
                     val syncEventId = db.enqueueSyncEvent("ACTIVITY_PROOF_SUBMITTED", payload, this@MainActivity)
-                    try {
-                        val nowIsoStr = db.formatMsToIso(db.authoritativeNowMs())
-                        db.writableDatabase.execSQL(
-                            "UPDATE scheduled_activities SET status='SUBMITTED', submitted_at=? WHERE activity_id=? OR (date=? AND type='TRAVEL')",
-                            arrayOf(nowIsoStr, actId, date)
-                        )
-                        db.reconcileHourlyTravelConflicts(date)
-                    } catch (_: Throwable) {}
+                    val (syncedOnline, _) = runCatching { db.flushSyncEventsQueue(this@MainActivity) }.getOrDefault(Pair(false, 0))
 
-                    var analysis = JSONObject()
-                    try {
-                        analysis = db.analyzeAndRecordEvidence(
-                            evidenceId = evId,
-                            submissionId = subId,
-                            activityId = actId,
-                            date = date,
-                            category = "TRAVEL",
-                            description = desc,
-                            fileName = travelProofName,
-                            mimeType = "image/jpeg",
-                            bytes = photoBytes,
-                            userDescription = "[TRAVEL] $desc"
-                        )
-                        db.reconcileHourlyTravelConflicts(date)
-                    } catch (_: Throwable) {}
-                    try { db.flushSyncEventsQueue(this@MainActivity) } catch (_: Throwable) {}
+                    var finalMsg = ""
+                    if (!locVerified) {
+                        // Location Gate: preserve evidence cleanly without approving or awarding points
+                        runCatching {
+                            val nowIsoStr = db.formatMsToIso(db.authoritativeNowMs())
+                            db.writableDatabase.execSQL(
+                                "UPDATE scheduled_activities SET status='SUBMITTED', validation_status='LOCATION_REQUIRED', points=0, submitted_at=? WHERE activity_id=? OR (date=? AND type='TRAVEL')",
+                                arrayOf(nowIsoStr, actId, date)
+                            )
+                        }
+                        finalMsg = "LOCATION_REQUIRED: Travel proof saved without awarding points (${locFix?.explanation ?: "Confirm destination GPS"})."
+                    } else if (!syncedOnline) {
+                        runCatching {
+                            val nowIsoStr = db.formatMsToIso(db.authoritativeNowMs())
+                            db.writableDatabase.execSQL(
+                                "UPDATE scheduled_activities SET status='SUBMITTED', validation_status='SAVED_OFFLINE', points=0, submitted_at=? WHERE activity_id=? OR (date=? AND type='TRAVEL')",
+                                arrayOf(nowIsoStr, actId, date)
+                            )
+                        }
+                        finalMsg = "SAVED OFFLINE — AWAITING SYNC ($destName). Evidence & GPS metadata stored locally."
+                    } else {
+                        runCatching {
+                            val nowIsoStr = db.formatMsToIso(db.authoritativeNowMs())
+                            db.writableDatabase.execSQL(
+                                "UPDATE scheduled_activities SET status='SUBMITTED', submitted_at=? WHERE activity_id=? OR (date=? AND type='TRAVEL')",
+                                arrayOf(nowIsoStr, actId, date)
+                            )
+                            db.reconcileHourlyTravelConflicts(date)
+                        }
+                        var analysis = JSONObject()
+                        runCatching {
+                            analysis = db.analyzeAndRecordEvidence(
+                                evidenceId = evId,
+                                submissionId = subId,
+                                activityId = actId,
+                                date = date,
+                                category = "TRAVEL",
+                                description = desc,
+                                fileName = travelProofName,
+                                mimeType = "image/jpeg",
+                                bytes = photoBytes,
+                                userDescription = "[TRAVEL -> $destName] $desc"
+                            )
+                            db.reconcileHourlyTravelConflicts(date)
+                        }
+                        val pts = analysis.optInt("points_awarded", 0)
+                        finalMsg = if (pts > 0) "✓ Travel proof verified at $destName! +$pts points added." else "Travel proof submitted & synced ($destName) ✓"
+                    }
+
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         travelSubmissionInProgress = false
                         haptic(1)
-                        val pts = analysis.optInt("points_awarded", 0)
-                        val msg = if (pts > 0) "✓ Travel proof validated! +$pts points added." else "Travel proof submitted for review ✓"
-                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                        dispatchStrictBotEvent("PROOF_ACCEPTED", if (pts > 0) "Travel proof validated (+$pts pts)." else "Travel proof submitted.")
+                        Toast.makeText(this@MainActivity, finalMsg, Toast.LENGTH_LONG).show()
+                        dispatchStrictBotEvent("PROOF_ACCEPTED", finalMsg)
                         try { travelDialogRef?.dismiss() } catch (_: Throwable) {}
                         travelDialogRef = null
                         try { refreshUi() } catch (_: Throwable) {}
@@ -19463,6 +21222,72 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         }
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialog.show()
+    }
+
+    private fun showGymLocationPickerThenRun(
+        onPicked: (VerifiedPlacesManager.VerifiedPlace?, VerifiedPlacesManager.ActivityLocationFix?) -> Unit
+    ) {
+        val gymPlaces = VerifiedPlacesManager.getPlacesByCategory(
+            this,
+            VerifiedPlacesManager.PlaceCategory.GYM,
+            VerifiedPlacesManager.PlaceCategory.CUSTOM
+        )
+        if (gymPlaces.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Register Gym Location First")
+                .setMessage("Before activating Gym Mode, register or select your Gym location in Manage Places so your session and workout evidence are tied to an authoritative location.")
+                .setPositiveButton("Register Gym Location") { _, _ ->
+                    startActivityForResult(
+                        Intent(this@MainActivity, VerifiedPlacesActivity::class.java)
+                            .putExtra(VerifiedPlacesActivity.EXTRA_INITIAL_CATEGORY, "GYM")
+                            .putExtra(VerifiedPlacesActivity.EXTRA_RETURN_PLACE_ON_SAVE, true),
+                        VerifiedPlacesActivity.REQUEST_CODE
+                    )
+                }
+                .setNeutralButton("Activate (GPS Only)") { _, _ ->
+                    VerifiedPlacesManager.captureActivityLocationFix(this, null, setOf(VerifiedPlacesManager.PlaceCategory.GYM), false) { fix ->
+                        runOnUiThread { onPicked(null, fix) }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+
+        val items = gymPlaces.map { "${it.placeName} (${it.category.displayLabel})" }.toTypedArray() + "Register Another Gym Location"
+        var chosenIdx = gymPlaces.indexOfFirst { it.placeId == selectedGymPlaceId }.coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Select Gym Location")
+            .setSingleChoiceItems(items, chosenIdx) { dlg, which ->
+                if (which >= gymPlaces.size) {
+                    dlg.dismiss()
+                    startActivityForResult(
+                        Intent(this@MainActivity, VerifiedPlacesActivity::class.java)
+                            .putExtra(VerifiedPlacesActivity.EXTRA_INITIAL_CATEGORY, "GYM")
+                            .putExtra(VerifiedPlacesActivity.EXTRA_RETURN_PLACE_ON_SAVE, true),
+                        VerifiedPlacesActivity.REQUEST_CODE
+                    )
+                } else {
+                    chosenIdx = which
+                }
+            }
+            .setPositiveButton("Verify GPS & Continue") { _, _ ->
+                val chosen = gymPlaces.getOrNull(chosenIdx)
+                selectedGymPlaceId = chosen?.placeId.orEmpty()
+                VerifiedPlacesManager.captureActivityLocationFix(
+                    context = this@MainActivity,
+                    selectedPlace = chosen,
+                    categories = setOf(VerifiedPlacesManager.PlaceCategory.GYM),
+                    requirePlaceConfirmed = true
+                ) { fix ->
+                    runOnUiThread {
+                        selectedGymLocationFix = fix
+                        onPicked(chosen, fix)
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showGymProofDialog(selectedActivity: DisciplineScoringRules.ScheduledActivityItem? = null) {
@@ -19551,9 +21376,124 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 textSize = 11.5f
                 setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
                 setTextColor(Color.parseColor(CLR_GREEN))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) }
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
             })
         }
+
+        // Registered Gym Location Card + Live Fix Check
+        val gymPlaces = VerifiedPlacesManager.getPlacesByCategory(
+            this,
+            VerifiedPlacesManager.PlaceCategory.GYM,
+            VerifiedPlacesManager.PlaceCategory.CUSTOM
+        )
+        val actSavedPid = runCatching { JSONObject(targetAct?.detailsJson ?: "{}").optString("gym_place_id") }.getOrDefault("")
+            .ifBlank { selectedGymPlaceId }
+            .ifBlank { db.getConfigValue("active_gym_place_id_$date", "") }
+        var activeGymPlace = gymPlaces.firstOrNull { it.placeId == actSavedPid } ?: gymPlaces.firstOrNull()
+        selectedGymPlaceId = activeGymPlace?.placeId.orEmpty()
+
+        val gymLocCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = surfaceBg(CLR_SURFACE_LOW, 10, "#334155", 1)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
+        }
+        val gymLocStatusTv = TextView(this).apply {
+            text = if (activeGymPlace != null) {
+                "📍 Gym: ${activeGymPlace!!.placeName} · Checking GPS…"
+            } else {
+                "⚠️ LOCATION REQUIRED: Register a Gym location in Manage Places."
+            }
+            textSize = 11.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(if (activeGymPlace != null) CLR_CYAN else "#F59E0B"))
+        }
+        gymLocCard.addView(gymLocStatusTv)
+        val gymLocDetailTv = TextView(this).apply {
+            text = selectedGymLocationFix?.explanation ?: "Capturing fresh GPS fix for verification…"
+            textSize = 10.5f
+            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+            setPadding(0, dp(3), 0, dp(6))
+        }
+        gymLocCard.addView(gymLocDetailTv)
+
+        fun refreshGymProofGps() {
+            VerifiedPlacesManager.captureActivityLocationFix(
+                context = this@MainActivity,
+                selectedPlace = activeGymPlace,
+                categories = setOf(VerifiedPlacesManager.PlaceCategory.GYM),
+                requirePlaceConfirmed = true
+            ) { fix ->
+                runOnUiThread {
+                    selectedGymLocationFix = fix
+                    val plLabel = activeGymPlace?.placeName ?: "No Gym Selected"
+                    gymLocStatusTv.text = "📍 $plLabel · ${fix.status.badgeText}"
+                    gymLocStatusTv.setTextColor(
+                        Color.parseColor(
+                            when (fix.status) {
+                                VerifiedPlacesManager.GlobalLocationStatus.VERIFIED -> CLR_GREEN
+                                VerifiedPlacesManager.GlobalLocationStatus.OUTSIDE_REGISTERED_GEOFENCE,
+                                VerifiedPlacesManager.GlobalLocationStatus.LOCATION_REQUIRED -> "#F59E0B"
+                                else -> "#94A3B8"
+                            }
+                        )
+                    )
+                    gymLocDetailTv.text = fix.explanation
+                }
+            }
+        }
+        refreshGymProofGps()
+
+        val gymLocBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        gymLocBtnRow.addView(TextView(this).apply {
+            text = if (gymPlaces.isEmpty()) "Register Gym" else "Change Gym"
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(CLR_GREEN))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = surfaceBg("#102A1F", 8, CLR_GREEN, 1)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
+            setOnClickListener {
+                if (gymPlaces.size > 1) {
+                    val names = gymPlaces.map { "${it.placeName} (${it.category.displayLabel})" }.toTypedArray() + "Register Another Gym"
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Select Gym Location")
+                        .setItems(names) { _, idx ->
+                            if (idx >= gymPlaces.size) {
+                                startActivityForResult(
+                                    Intent(this@MainActivity, VerifiedPlacesActivity::class.java)
+                                        .putExtra(VerifiedPlacesActivity.EXTRA_INITIAL_CATEGORY, "GYM")
+                                        .putExtra(VerifiedPlacesActivity.EXTRA_RETURN_PLACE_ON_SAVE, true),
+                                    VerifiedPlacesActivity.REQUEST_CODE
+                                )
+                            } else {
+                                activeGymPlace = gymPlaces[idx]
+                                selectedGymPlaceId = activeGymPlace!!.placeId
+                                refreshGymProofGps()
+                            }
+                        }
+                        .show()
+                } else {
+                    startActivityForResult(
+                        Intent(this@MainActivity, VerifiedPlacesActivity::class.java)
+                            .putExtra(VerifiedPlacesActivity.EXTRA_INITIAL_CATEGORY, "GYM")
+                            .putExtra(VerifiedPlacesActivity.EXTRA_RETURN_PLACE_ON_SAVE, true),
+                        VerifiedPlacesActivity.REQUEST_CODE
+                    )
+                }
+            }
+        })
+        gymLocBtnRow.addView(TextView(this).apply {
+            text = "Refresh GPS"
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = surfaceBg("#1E293B", 8, "#475569", 1)
+            setOnClickListener { refreshGymProofGps() }
+        })
+        gymLocCard.addView(gymLocBtnRow)
+        dialogView.addView(gymLocCard)
 
         // Image Proof Section (NO DESCRIPTION FIELD)
         dialogView.addView(TextView(this).apply {
@@ -19584,29 +21524,23 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             }
         }
         val btnGallery = TextView(this).apply {
-            text = "🖼️ Choose Photo"
+            text = "📍 Live GPS + Gemma"
             textSize = 12f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor(CLR_GREEN))
             gravity = Gravity.CENTER
             setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = surfaceBg(CLR_SURFACE_LOW, 10, "#475569", 1)
+            background = surfaceBg("#102A1F", 10, CLR_GREEN, 1)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 pendingPhotoPurpose = "GYM"
-                try {
-                    startActivityForResult(
-                        Intent(Intent.ACTION_GET_CONTENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "image/*"
-                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png", "image/webp"))
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        },
-                        REQ_HOURLY_EVIDENCE_PICK
-                    )
-                } catch (e: Exception) {
-                    Toast.makeText(this@MainActivity, "Could not open image picker: ${e.message}", Toast.LENGTH_SHORT).show()
+                val capIntent = Intent(this@MainActivity, LocationEvidenceCaptureActivity::class.java).apply {
+                    putExtra(LocationEvidenceCaptureActivity.EXTRA_PLACE_ID, activeGymPlace?.placeId.orEmpty())
+                    putExtra(LocationEvidenceCaptureActivity.EXTRA_ACTIVITY_TYPE, "GYM")
+                    putExtra(LocationEvidenceCaptureActivity.EXTRA_EVIDENCE_CONTEXT, "GYM")
+                    putExtra(LocationEvidenceCaptureActivity.EXTRA_REQUIRED_PHOTOS, 1)
                 }
+                startActivityForResult(capIntent, LocationEvidenceCaptureActivity.REQUEST_CODE)
             }
         }
         photoButtonsRow.addView(btnCamera)
@@ -19688,7 +21622,11 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     photoName = gymProofName,
                     isDevMode = isDevMode,
                     slot = slot,
-                    schedVer = targetAct?.scheduleVersion?.coerceAtLeast(1) ?: 1
+                    schedVer = targetAct?.scheduleVersion?.coerceAtLeast(1) ?: 1,
+                    gymPlaceId = activeGymPlace?.placeId.orEmpty(),
+                    gymPlaceName = activeGymPlace?.placeName.orEmpty(),
+                    locationFix = selectedGymLocationFix,
+                    requireLocation = true
                 )
                 if (!receipt.success) {
                     Toast.makeText(this@MainActivity, receipt.message, Toast.LENGTH_LONG).show()
@@ -19696,8 +21634,11 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 }
 
                 haptic(1)
-                dispatchStrictBotEvent("PROOF_ACCEPTED", receipt.message)
-                Toast.makeText(this@MainActivity, receipt.message, Toast.LENGTH_LONG).show()
+                val finalMsg = if (selectedGymLocationFix == null || !selectedGymLocationFix!!.isVerified) {
+                    "LOCATION_REQUIRED: Proof saved (${receipt.submissionId}) without points — ${selectedGymLocationFix?.explanation ?: "Verify Gym location"}."
+                } else receipt.message
+                dispatchStrictBotEvent("PROOF_ACCEPTED", finalMsg)
+                Toast.makeText(this@MainActivity, finalMsg, Toast.LENGTH_LONG).show()
                 gymProofBytes = null
                 gymProofName = "gym_proof.jpg"
                 try { gymDialogRef?.dismiss() } catch (_: Throwable) {}
@@ -19721,16 +21662,32 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         dialog.show()
     }
 
-    private fun triggerServerSync() {
+    internal fun triggerServerSync() {
         triggerBotMessage("Syncing your records...", "SYNCING")
         Thread {
+            val fbOk = if (FirebaseConfig.isCloudSyncEnabled(this@MainActivity) && FirebaseAuthManager.isSignedIn(this@MainActivity)) {
+                FirebaseFirestoreSyncEngine.syncNowBlocking(this@MainActivity, "manual_server_sync")
+            } else false
             val (okFlush, count) = db.flushSyncEventsQueue(this@MainActivity)
             val (okHb, status) = db.sendHeartbeat(this@MainActivity)
             db.syncRoutineScheduleWithServer()
             db.syncRoutineScheduleWithServer(db.nowDate())
+            val anyOk = fbOk || okHb
             runOnUiThread {
-                triggerBotMessage(if (okHb && okFlush) "This phone received a PC heartbeat and submitted $count queued events." else "Sync remains pending. Records are retained locally.", "IDLE")
-                Toast.makeText(this@MainActivity, if (okHb) "Records synced with PC ✓ ($count events)" else "PC unreachable ($status). Records safe in local queue.", Toast.LENGTH_SHORT).show()
+                val botMsg = when {
+                    fbOk && okHb -> "Cloud Firestore & PC synced ✓ ($count LAN events)."
+                    fbOk -> "Synced with Firebase Cloud Firestore ✓."
+                    okHb && okFlush -> "This phone received a PC heartbeat and submitted $count queued events."
+                    else -> "Sync remains pending. Records are retained locally."
+                }
+                triggerBotMessage(botMsg, "IDLE")
+                val toastMsg = when {
+                    fbOk && okHb -> "Firebase & PC synced ✓"
+                    fbOk -> "Firebase Firestore synced ✓"
+                    okHb -> "Records synced with PC ✓ ($count events)"
+                    else -> "Cloud/PC unreachable ($status). Records safe in local queue."
+                }
+                Toast.makeText(this@MainActivity, toastMsg, Toast.LENGTH_SHORT).show()
                 refreshUi()
             }
         }.start()
@@ -19799,37 +21756,71 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             }, initH, initM, false).show()
         }
 
-        val scroll = ScrollView(this)
+        val modalShell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(14))
+            background = surfaceBg(CLR_MODAL, 22, EverydayTropicalTheme.palette(this@MainActivity).borderFocus, 1)
+        }
+        val headerHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = false
+            isNestedScrollingEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
         val dialogView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(20), dp(22), dp(16))
-            background = surfaceBg(CLR_MODAL, 24, CLR_INDIGO, 1)
+            setPadding(dp(2), dp(2), dp(2), dp(8))
         }
         scroll.addView(dialogView)
+        val footerHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+        }
+        modalShell.addView(headerHost)
+        modalShell.addView(scroll)
+        modalShell.addView(footerHost)
 
         var dialogRef: AlertDialog? = null
 
         fun renderForm() {
+            val savedScrollY = scroll.scrollY
+            headerHost.removeAllViews()
             dialogView.removeAllViews()
+            footerHost.removeAllViews()
 
-            dialogView.addView(TextView(this).apply {
+            val titleRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            titleRow.addView(TextView(this).apply {
                 text = "SCHEDULE TOMORROW"
-                textSize = 15f
+                textSize = 16f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(Color.WHITE)
-                letterSpacing = 0.05f
+                letterSpacing = 0.04f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
-            dialogView.addView(makeSecondaryButton("REQUEST A CHANGE • SIX-HOUR NOTICE", CLR_CYAN) {
+            titleRow.addView(TextView(this).apply {
+                text = "$nextDate · ${if (isLocked) "LOCKED" else "DRAFT"}"
+                textSize = 11f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor(if (isLocked) CLR_GREEN else CLR_AMBER))
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+                background = surfaceBg(if (isLocked) "#0E2D20" else "#261E0D", 99, if (isLocked) CLR_GREEN else CLR_AMBER, 1)
+            })
+            headerHost.addView(titleRow)
+            headerHost.addView(makeSecondaryButton("REQUEST A CHANGE • SIX-HOUR NOTICE", CLR_CYAN) {
                 dialogRef?.dismiss()
                 strictBotChat.show("I need to change my schedule. ")
             }.apply {
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(8) }
-            })
-            dialogView.addView(TextView(this).apply {
-                text = "$nextDate • ${if (isLocked) "LOCKED (SCHEDULED)" else "DRAFT"}"
-                textSize = 11.5f
-                setTextColor(Color.parseColor(if (isLocked) CLR_GREEN else CLR_AMBER))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) }
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(10) }
             })
 
             if (isLocked) {
@@ -19949,7 +21940,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                         setTextColor(Color.parseColor(CLR_GREEN))
                     })
                     addView(TextView(context).apply {
-                        text = "No gym workout session will be created for tomorrow. Alternate-day recurring routine history and anchor are preserved."
+                        text = "No gym workout session will be created for tomorrow."
                         textSize = 10.5f
                         setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
                         setPadding(0, dp(2), 0, 0)
@@ -20372,17 +22363,19 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                 }
             }
 
-            // === BOTTOM ACTION BUTTONS ===
+            // === STICKY FOOTER ACTION BUTTONS ===
             val btnRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) }
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
-            btnRow.addView(makeSecondaryButton("LATER", CLR_TEXT_DIM) {
+            btnRow.addView(makeSecondaryButton("Later", CLR_TEXT_DIM) {
                 db.saveNextDayDraft(wakeupTarget, bath1Slot, gymTarget, gymEnabled, org.json.JSONArray(), dismissed = true, scheduleDate = nextDate, gymDurationMinutes = gymDuration)
                 Toast.makeText(this, "Draft saved. Remember to confirm tomorrow's routine!", Toast.LENGTH_SHORT).show()
                 dialogRef?.dismiss()
                 refreshUi()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
             })
 
             val reviewBtn = makePrimaryButton("REVIEW SCHEDULE", CLR_GREEN) {
@@ -20498,17 +22491,29 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     }
                     .show()
             }
-            btnRow.addView(reviewBtn)
-            dialogView.addView(btnRow)
+            btnRow.addView(reviewBtn.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.55f)
+            })
+            footerHost.addView(btnRow)
+            scroll.post { scroll.scrollTo(0, savedScrollY) }
         }
 
         renderForm()
 
         dialogRef = AlertDialog.Builder(this)
-            .setView(scroll)
+            .setView(modalShell)
             .setCancelable(true)
             .create()
         dialogRef.show()
+        dialogRef.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            val dm = resources.displayMetrics
+            setLayout(
+                (dm.widthPixels - dp(24)).coerceAtMost(dp(520)),
+                (dm.heightPixels * 0.86f).toInt()
+            )
+        }
     }
 
     private fun loadSchedulePendingDraftIfNeeded() {
@@ -20793,7 +22798,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     setTextColor(Color.parseColor(CLR_GREEN))
                 })
                 addView(TextView(context).apply {
-                    text = "No gym workout session will be created for today. Alternate-day recurring routine history and anchor are preserved."
+                    text = "No gym workout session will be created for today."
                     textSize = 10.5f
                     setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
                     setPadding(0, dp(2), 0, 0)
@@ -21335,7 +23340,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         contentContainer.addView(mainLayout)
     }
 
-    private fun showDeviceCenterDialog() {
+    internal fun showDeviceCenterDialog() {
         val isReg = db.isDeviceRegistered()
         val reg = db.getDeviceRegistration()
 
@@ -21871,125 +23876,42 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     // ANDROID ADMIN MODE CONSOLE
     // ════════════════════════════════════════════════════════
 
-    private fun promptAdminPinDialog() {
-        val padH = dp(if (isWideLayout()) 22 else 16)
-        val padV = dp(if (isWideLayout()) 18 else 14)
-        val dialogView = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(padH, padV, padH, padV)
-            background = surfaceBg(CLR_MODAL, 20, CLR_INDIGO, 1)
-        }
-
-        dialogView.addView(TextView(this).apply {
-            text = "🛡 ADMINISTRATOR AUTHENTICATION"
-            textSize = 14f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            letterSpacing = 0.05f
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(6) }
-        })
-
-        val isDefault = db.isDefaultAdminPin()
-        dialogView.addView(TextView(this).apply {
-            text = if (isDefault) {
-                "Enter Administrator PIN: 1234\n\nYou can change this temporary PIN later in Settings → Change Admin Access Key."
+    internal fun promptAdminPinDialog() {
+        showBotanicalAdminPinDialog(
+            reason = if (db.isDefaultAdminPin()) {
+                "Enter Administrator PIN to unlock protected controls (rotate default PIN in Settings)"
             } else {
-                "Enter 4-digit Administrator Key to access protected controls."
+                "Enter your Administrator PIN to access protected controls"
             }
-            textSize = 11f
-            setTextColor(Color.parseColor(if (isDefault) CLR_AMBER else CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        })
-
-        val pinInput = EditText(this).apply {
-            hint = "••••"
-            textSize = 24f
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor(CLR_TEXT_DIM))
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            background = surfaceBg(CLR_SURFACE_LOW, 14, CLR_INDIGO, 1)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            filters = arrayOf(android.text.InputFilter.LengthFilter(6))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(20) }
-        }
-        dialogView.addView(pinInput)
-
-        val scrollWrap = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            addView(dialogView)
-        }
-
-        val alert = AlertDialog.Builder(this)
-            .setView(scrollWrap)
-            .setCancelable(true)
-            .create()
-
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-        }
-
-        val cancelBtn = makeSecondaryButton("CANCEL", CLR_TEXT_DIM) {
-            alert.dismiss()
-        }
-        btnRow.addView(cancelBtn)
-
-        val submitBtn = makePrimaryButton("AUTHENTICATE", CLR_INDIGO) {
-            val pin = pinInput.text.toString().trim()
-            val lockoutLeft = db.getPinLockoutRemainingSeconds()
-            if (lockoutLeft > 0) {
-                haptic(3)
-                Toast.makeText(this, "Rate limited. Locked out for ${lockoutLeft}s", Toast.LENGTH_LONG).show()
-                return@makePrimaryButton
-            }
-            if (db.verifyAdminPin(pin)) {
-                if (!AdminSecurityRules.canOpenProtectedConsole(db.isDefaultAdminPin(), db.isTemporaryAdminPinAuthorized())) {
-                    alert.dismiss()
-                    Toast.makeText(
-                        this,
-                        "Change the initial administrator key before opening protected controls.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    promptChangeAdminPinDialog()
-                    return@makePrimaryButton
-                }
+        ) { _ ->
+            if (!AdminSecurityRules.canOpenProtectedConsole(db.isDefaultAdminPin(), db.isTemporaryAdminPinAuthorized())) {
+                Toast.makeText(
+                    this,
+                    "Change the initial administrator key before opening protected controls.",
+                    Toast.LENGTH_LONG
+                ).show()
+                promptChangeAdminPinDialog()
+            } else {
                 isAdminMode = true
                 activeTab = "ADMIN"
                 adminSubTab = "PERMISSIONS"
                 haptic(1)
                 triggerBotMessage("Administrator Mode active.", "SUCCESS")
                 Toast.makeText(this, "Admin mode authenticated ✓", Toast.LENGTH_SHORT).show()
-                alert.dismiss()
-                refreshUi()
-            } else {
-                haptic(3)
-                pinInput.setText("")
-                val nowLockout = db.getPinLockoutRemainingSeconds()
-                if (nowLockout > 0) {
-                    Toast.makeText(this, "5 failed attempts. Locked out for ${nowLockout}s", Toast.LENGTH_LONG).show()
-                } else {
-                    Toast.makeText(this, "Invalid PIN. Access denied ❌", Toast.LENGTH_SHORT).show()
+                val reg = db.getDeviceRegistration()
+                val adminAcctId = reg?.optString("user_id").orEmpty().ifBlank { "local_admin" }
+                val devId = reg?.optString("device_id").orEmpty().ifBlank { db.getStableDeviceId(this) }
+                AccessibilityPermissionReminderManager.onFirstAdminLoginSuccess(this, adminAcctId, devId)
+                if (!StrictEnforcementService.isServiceRunning()) {
+                    StrictEnforcementService.start(applicationContext)
                 }
+                AccessibilityGraceManager.checkAccessibilityState(applicationContext, forceRescheduleAlarm = true)
+                refreshUi()
             }
         }
-        btnRow.addView(submitBtn)
-        spaceDialogButtons(btnRow, cancelBtn, submitBtn)
-        dialogView.addView(btnRow)
-
-        alert.show()
-        pinInput.requestFocus()
     }
 
-    private fun promptChangeAdminPinDialog() {
+    internal fun promptChangeAdminPinDialog() {
         val padH = dp(if (isWideLayout()) 22 else 16)
         val padV = dp(if (isWideLayout()) 18 else 14)
         val dialogView = LinearLayout(this).apply {
@@ -22010,7 +23932,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         })
 
         dialogView.addView(TextView(this).apply {
-            text = "Replace the initial personal setup key (1234) with your private 4-digit PIN."
+            text = "Replace the initial administrator setup key with your private 4-digit PIN."
             textSize = 11f
             setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
             layoutParams = LinearLayout.LayoutParams(
@@ -22035,7 +23957,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             }
         }
 
-        val currPinInput = createPinField("Current PIN (e.g. 1234)")
+        val currPinInput = createPinField("Current Administrator PIN")
         val newPinInput = createPinField("New 4-digit PIN")
         val confirmPinInput = createPinField("Confirm New 4-digit PIN")
 
@@ -22103,1431 +24025,38 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
         currPinInput.requestFocus()
     }
 
-    private fun renderAdminTab(st: org.json.JSONObject, score: Int) {
-        val date = db.nowDate()
-        val metrics = db.getAdminMetrics(date, isDevMode)
-        val pendingProofs = db.getPendingProofs()
-
-        // 1. Admin Hero Header
-        val headerCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(20), dp(20), dp(20))
-            background = gradientBg("#1E1B4B", "#0F172A", 24, strokeHex = CLR_INDIGO)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        }
-
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-        }
-
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleCol.addView(TextView(this).apply {
-            text = "STRICTROUTINES ADMIN"
-            textSize = 18f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            letterSpacing = 0.05f
-        })
-        titleCol.addView(TextView(this).apply {
-            text = "Today • Real-time Oversight & Control"
-            textSize = 11f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-        })
-        topRow.addView(titleCol)
-
-        // Exit button
-        topRow.addView(makeSecondaryButton("🚪 EXIT", CLR_RED) {
-            isAdminMode = false
-            activeTab = "HOME"
-            haptic(0)
-            Toast.makeText(this, "Exited Admin Mode", Toast.LENGTH_SHORT).show()
-            refreshUi()
-        })
-        headerCard.addView(topRow)
-        contentContainer.addView(headerCard)
-
-        // 2. Navigation Tabs
-        contentContainer.addView(sectionHeading("ADMIN CONTROLS"))
-
-        val navScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        }
-        val navRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-
-        val tabs = listOf(
-            Triple("OVERVIEW", "📊 OVERVIEW", CLR_VIOLET),
-            Triple("PERMISSIONS", "🔑 PERMISSIONS", CLR_INDIGO),
-            Triple("PROOFS", "📸 PROOFS (${pendingProofs.size})", CLR_AMBER),
-            Triple("SCORING", "⚡ SCORING", CLR_BLUE),
-            Triple("DEVICES", "💻 DEVICES", CLR_GREEN),
-            Triple("AUDIT", "📜 AUDIT LOG", CLR_CYAN)
-        )
-
-        tabs.forEach { (subId, label, color) ->
-            val isSel = adminSubTab == subId
-            val pill = TextView(this).apply {
-                text = label
-                textSize = 11f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(if (isSel) "#FFFFFF" else CLR_TEXT_SECONDARY))
-                setPadding(dp(16), dp(10), dp(16), dp(10))
-                background = if (isSel) gradientBg(color, darken(color, 0.6f), 99)
-                             else surfaceBg(CLR_SURFACE, 99, CLR_TEXT_DIM, 1)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = dp(8) }
-                applySpringTouch {
-                    adminSubTab = subId
-                    refreshUi()
-                }
-            }
-            navRow.addView(pill)
-        }
-        navScroll.addView(navRow)
-        contentContainer.addView(navScroll)
-
-        // 3. Subtab Content
-        when (adminSubTab) {
-            "OVERVIEW" -> renderAdminOverviewTab(date, score, pendingProofs, metrics)
-            "PERMISSIONS" -> renderAdminPermissionsTab()
-            "PROOFS" -> renderAdminProofsTab(pendingProofs)
-            "SCORING" -> renderAdminScoringTab(date, score)
-            "DEVICES" -> renderAdminDevicesTab()
-            "AUDIT" -> renderAdminAuditTab()
-            else -> renderAdminOverviewTab(date, score, pendingProofs, metrics)
-        }
-    }
-
-    private fun renderAdminOverviewTab(date: String, score: Int, pendingProofs: List<org.json.JSONObject>, metrics: org.json.JSONObject) {
-        // Metrics Grid (Dashboard Summary)
-        contentContainer.addView(sectionHeading("TODAY'S METRICS"))
-
-        val gridRow1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-        }
-        val gridRow2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        }
-
-        fun metricCard(title: String, value: String, accentHex: String, weight: Float = 1f): LinearLayout =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(14), dp(12), dp(14))
-                background = surfaceBg(CLR_SURFACE, 18, accentHex, 1)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight).apply {
-                    rightMargin = dp(6); leftMargin = dp(6)
-                }
-                addView(TextView(this@MainActivity).apply {
-                    text = value
-                    textSize = 20f
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(Color.parseColor(accentHex))
-                    gravity = Gravity.CENTER
-                })
-                addView(TextView(this@MainActivity).apply {
-                    text = title
-                    textSize = 9.5f
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                    gravity = Gravity.CENTER
-                    letterSpacing = 0.04f
-                })
-            }
-
-        gridRow1.addView(metricCard("Pending Proofs", "${pendingProofs.size}", CLR_AMBER))
-        gridRow1.addView(metricCard("Pending Reviews", "${metrics.optInt("pending_reviews")}", CLR_CYAN))
-        gridRow1.addView(metricCard("Average Score", "$score", CLR_BLUE))
-
-        gridRow2.addView(metricCard("Missed Tasks", "${metrics.optInt("missed_tasks")}", CLR_RED))
-        gridRow2.addView(metricCard("Violations", "${metrics.optInt("violations")}", CLR_PINK))
-        gridRow2.addView(metricCard("Devices", "2 / 2", CLR_GREEN))
-        gridRow2.addView(metricCard("Sync", "Healthy", CLR_GREEN))
-
-        contentContainer.addView(gridRow1)
-        contentContainer.addView(gridRow2)
-
-        // Administration Modules Navigation
-        contentContainer.addView(sectionHeading("ADMIN MODULES"))
-        val quickCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = surfaceBg(CLR_SURFACE, 18)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        }
-        listOf(
-            Triple("📸 Review Pending Proofs (${pendingProofs.size})", CLR_AMBER, "PROOFS"),
-            Triple("🔑 Manage Permissions", CLR_INDIGO, "PERMISSIONS"),
-            Triple("⚡ Adjust Scoring", CLR_BLUE, "SCORING"),
-            Triple("💻 Manage Devices", CLR_GREEN, "DEVICES"),
-            Triple("📜 View Audit Log", CLR_CYAN, "AUDIT")
-        ).forEachIndexed { idx, (label, color, tab) ->
-            if (idx > 0) {
-                val divider = View(this).apply {
-                    background = surfaceBg(CLR_TEXT_DIM, 1)
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
-                        leftMargin = dp(8); rightMargin = dp(8)
-                    }
-                }
-                quickCard.addView(divider)
-            }
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(8), dp(10), dp(8), dp(10))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-                applySpringTouch {
-                    adminSubTab = tab
-                    refreshUi()
-                }
-            }
-            row.addView(TextView(this).apply {
-                text = label
-                textSize = 13f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(color))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            row.addView(TextView(this).apply {
-                text = "→"
-                textSize = 16f
-                setTextColor(Color.parseColor(color))
-            })
-            quickCard.addView(row)
-        }
-        contentContainer.addView(quickCard)
-    }
-
-    private fun renderAdminPermissionsTab() {
-        // Warning banner if using default key
-        if (db.isDefaultAdminPin()) {
-            val warnCard = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = surfaceBg("#271B11", 18, CLR_AMBER, 1)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(16) }
-            }
-            warnCard.addView(TextView(this).apply {
-                text = "⚠️ INITIAL SETUP KEY ACTIVE (1234)"
-                textSize = 12f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_AMBER))
-                letterSpacing = 0.05f
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(4) }
-            })
-            warnCard.addView(TextView(this).apply {
-                text = "StrictRoutines is currently secured with the default setup key. For security, please change this to a private 4-digit PIN."
-                textSize = 11f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(12) }
-            })
-            warnCard.addView(makePrimaryButton("CHANGE ADMIN KEY", CLR_AMBER, widthMatchParent = true) {
-                promptChangeAdminPinDialog()
-            })
-            contentContainer.addView(warnCard)
-        }
-
-        fun addPermCard(title: String, desc: String, statusText: String, statusColor: String, actionText: String? = null, onAction: (() -> Unit)? = null) {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = surfaceBg(CLR_SURFACE, 18, CLR_TEXT_DIM, 1)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
-            }
-
-            val topRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(6) }
-            }
-
-            val titleCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            titleCol.addView(TextView(this).apply {
-                text = title
-                textSize = 13f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-            })
-            titleCol.addView(TextView(this).apply {
-                text = desc
-                textSize = 10.5f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            })
-            topRow.addView(titleCol)
-
-            val badge = TextView(this).apply {
-                text = statusText
-                textSize = 10f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(statusColor))
-                setPadding(dp(10), dp(4), dp(10), dp(4))
-                background = surfaceBg(CLR_SURFACE_LOW, 8, statusColor, 1)
-            }
-            topRow.addView(badge)
-            card.addView(topRow)
-
-            if (actionText != null && onAction != null) {
-                val actBtn = makeSecondaryButton(actionText, CLR_INDIGO) {
-                    onAction()
-                }
-                actBtn.layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(4) }
-                card.addView(actBtn)
-            }
-
-            contentContainer.addView(card)
-        }
-
-        // Section 1: Android Permission Controls
-        contentContainer.addView(sectionHeading("ANDROID PERMISSION CONTROLS"))
-
-        // Camera
-        val hasCamera = checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        addPermCard(
-            "📷 Camera Permission",
-            "Proof captures & morning wake-up verification",
-            if (hasCamera) "Granted / Enabled" else "Not granted",
-            if (hasCamera) CLR_GREEN else CLR_RED,
-            if (!hasCamera) "Open Settings" else null
-        ) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = android.net.Uri.fromParts("package", packageName, null)
-            })
-        }
-
-        // Microphone
-        val hasMic = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        addPermCard(
-            "🎙 Microphone Permission",
-            "Audio proof recording & ambient audio verification",
-            if (hasMic) "Granted / Enabled" else "Not granted",
-            if (hasMic) CLR_GREEN else CLR_RED,
-            if (!hasMic) "Open Settings" else null
-        ) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = android.net.Uri.fromParts("package", packageName, null)
-            })
-        }
-
-        // Notifications
-        val notifMgr = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
-        val hasNotifs = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-            notifMgr?.areNotificationsEnabled() == true
-        } else true
-        addPermCard(
-            "🔔 Notification Access",
-            "Discipline alerts & hourly checkpoints delivery",
-            if (hasNotifs) "Granted / Enabled" else "Not granted",
-            if (hasNotifs) CLR_GREEN else CLR_RED,
-            if (!hasNotifs) "Open Notification Settings" else null
-        ) {
-            val intent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                }
-            } else {
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                    data = android.net.Uri.fromParts("package", packageName, null)
-                }
-            }
-            startActivity(intent)
-        }
-
-        val fullScreenAllowed = android.os.Build.VERSION.SDK_INT < 34 || notifMgr?.canUseFullScreenIntent() == true
-        addPermCard(
-            "🔔 Lock-screen bot reminders",
-            "Scheduled alarm popups can wake the display. Your screen lock stays enabled.",
-            if (fullScreenAllowed) "Full-screen alerts available" else "Notification fallback · access required",
-            if (fullScreenAllowed) CLR_GREEN else CLR_AMBER,
-            if (!fullScreenAllowed) "Allow full-screen alerts" else null
-        ) {
-            if (android.os.Build.VERSION.SDK_INT >= 34) {
-                runCatching { startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
-                    data = android.net.Uri.fromParts("package", packageName, null)
-                }) }.onFailure { Toast.makeText(this, "Open Android app settings → Full-screen notifications", Toast.LENGTH_LONG).show() }
-            }
-        }
-
-        // Bluetooth
-        val btAdapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
-        val hasBt = (btAdapter != null && btAdapter.isEnabled) && (
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
-                checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
-            else
-                checkSelfPermission(android.Manifest.permission.BLUETOOTH) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        )
-        addPermCard(
-            "🎧 Bluetooth / Audio Permissions",
-            "Wake-up earbuds verification & peripheral tracking",
-            if (hasBt) "Granted / Enabled" else if (btAdapter == null) "Unsupported" else "Permission required",
-            if (hasBt) CLR_GREEN else if (btAdapter == null) "#64748B" else CLR_AMBER,
-            if (!hasBt && btAdapter != null) "Open Bluetooth Settings" else null
-        ) {
-            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-        }
-
-        // Optional Usage Access is distinct from explicit target-monitoring consent.
-        val hasUsage = TargetAppMonitoringPolicy.canReadUsage(this)
-        addPermCard(
-            "📊 Selected-App Monitoring",
-            "Only installed Instagram, YouTube, Samsung Music or Spotify apps you choose",
-            TargetAppMonitoringPolicy.monitoringStatus(this),
-            if (hasUsage) CLR_GREEN else CLR_AMBER,
-            "Choose apps / manage consent"
-        ) {
-            DisciplinePermissionManager.showTargetAppMonitoringSettings(this)
-        }
-
-        // QR Scanner & Pairing
-        val hasNet = HardwareDeviceVerifier.isNetworkOrWifiAvailable(this)
-        val qrPairingReady = hasCamera && hasNet
-        addPermCard(
-            "📱 QR Scanner & Device Pairing",
-            "Local Wi-Fi discovery & desktop QR handshake",
-            if (qrPairingReady) "Granted / Enabled" else "Permission required",
-            if (qrPairingReady) CLR_GREEN else CLR_AMBER,
-            "Open Device Center"
-        ) {
-            showDeviceCenterDialog()
-        }
-
-        // Section 2: Windows Host PC Controls
-        contentContainer.addView(sectionHeading("WINDOWS HOST CONTROLS"))
-
-        val pairInfo = db.getDevicePairingStatus()
-        val isPcPaired = pairInfo.optString("trust_status", "") in setOf("TRUSTED", "PAIRED", "REGISTERED") || db.isDeviceRegistered()
-        val pcName = pairInfo.optString("device_name", "Windows Host PC")
-
-        addPermCard(
-            "🖥 Startup / Background Operation",
-            "$pcName • Registry Run Key autostart configured",
-            if (isPcPaired) "Granted / Enabled" else "Permission required",
-            if (isPcPaired) CLR_GREEN else CLR_AMBER,
-            if (!isPcPaired) "Pair Windows PC" else null
-        ) {
-            showDeviceCenterDialog()
-        }
-
-        addPermCard(
-            "🔔 Notification Delivery",
-            "$pcName • Windows Action Center toast delivery active",
-            if (isPcPaired) "Granted / Enabled" else "Permission required",
-            if (isPcPaired) CLR_GREEN else CLR_AMBER
-        )
-
-        addPermCard(
-            "🌐 Browser Restriction Integration",
-            "$pcName • Edge & Chrome focus enforcement policies",
-            if (isPcPaired) "Granted / Enabled" else "Permission required",
-            if (isPcPaired) CLR_GREEN else CLR_AMBER
-        )
-
-        addPermCard(
-            "🛡 Application Restriction Capabilities",
-            "$pcName • Win32 process termination & job enforcement",
-            if (isPcPaired) "Granted / Enabled" else "Permission required",
-            if (isPcPaired) CLR_GREEN else CLR_AMBER
-        )
-
-        addPermCard(
-            "🔄 Device Synchronization",
-            "$pcName • HTTP StrictMesh active on port 8765",
-            if (isPcPaired) "Granted / Enabled" else "Not granted",
-            if (isPcPaired) CLR_GREEN else CLR_RED,
-            "Force Sync"
-        ) {
-            triggerServerSync()
-        }
-
-        addPermCard(
-            "🔑 Available OS Permissions",
-            "$pcName • Windows standard user token verified",
-            if (isPcPaired) "Granted / Enabled" else "Not granted",
-            if (isPcPaired) CLR_GREEN else CLR_RED
-        )
-    }
-
-    private fun renderAdminProofsTab(pendingProofs: List<org.json.JSONObject>) {
-        if (pendingProofs.isEmpty()) {
-            contentContainer.addView(buildEmptyState("✓", "No Pending Proofs", "All submitted verification evidence has been reviewed."))
-            return
-        }
-
-        pendingProofs.forEach { pr ->
-            val eid = pr.optString("evidence_id")
-            val taskCode = pr.optString("task_code")
-            val taskTitle = pr.optString("task_title")
-            val priority = pr.optString("priority", "NORMAL")
-            val submittedAt = pr.optString("submitted_at")
-            val category = pr.optString("category").ifBlank { "Unavailable" }
-
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = surfaceBg(CLR_SURFACE, 20, if (priority == "HIGH") CLR_AMBER else CLR_TEXT_DIM, 1)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(12) }
-            }
-
-            // Top row: Title + Category + Priority
-            val r1 = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(6) }
-            }
-            val titleView = TextView(this).apply {
-                text = taskTitle
-                textSize = 14f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val catBadge = TextView(this).apply {
-                text = "CATEGORY: $category"
-                textSize = 9.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(if (category == "Unavailable") CLR_TEXT_DIM else CLR_CYAN))
-                setPadding(dp(8), dp(3), dp(8), dp(3))
-                background = surfaceBg(CLR_SURFACE_LOW, 8, if (category == "Unavailable") CLR_BORDER else CLR_CYAN, 1)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(6) }
-            }
-            val priBadge = TextView(this).apply {
-                text = priority
-                textSize = 9f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(if (priority == "HIGH") CLR_AMBER else CLR_BLUE))
-                setPadding(dp(8), dp(3), dp(8), dp(3))
-                background = surfaceBg(CLR_SURFACE_LOW, 8, if (priority == "HIGH") CLR_AMBER else CLR_BLUE, 1)
-            }
-            r1.addView(titleView)
-            r1.addView(catBadge)
-            r1.addView(priBadge)
-            card.addView(r1)
-
-            // Info row
-            card.addView(TextView(this).apply {
-                text = "Category: $category  •  ID: $eid  •  Task: $taskCode  •  Submitted: $submittedAt"
-                textSize = 10.5f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(12) }
-            })
-
-            var targetPts = pr.optInt("points", 0)
-            if (targetPts <= 0) {
-                targetPts = when {
-                    taskCode.contains("GYM", ignoreCase = true) -> 15
-                    taskCode.contains("TRAVEL", ignoreCase = true) -> 10
-                    taskCode.contains("BATH", ignoreCase = true) -> 5
-                    taskCode.contains("WAKE", ignoreCase = true) -> 15
-                    else -> 8
-                }
-            }
-
-            // Actions row: Approve (+targetPts) vs Reject
-            val actRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
-            }
-
-            val rejectBtn = makeSecondaryButton("❌ REJECT", CLR_RED) {
-                showProofRejectionDialog(eid)
-            }
-            rejectBtn.layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(10) }
-            actRow.addView(rejectBtn)
-
-            val approveBtn = makePrimaryButton("✅ APPROVE (+$targetPts)", CLR_GREEN) {
-                if (db.approveProof(eid, "admin", targetPts)) {
-                    haptic(1)
-                    showFloatingPoints(targetPts)
-                    triggerBotMessage("Proof approved (+$targetPts points).", "SUCCESS")
-                    Toast.makeText(this@MainActivity, "Proof approved (+$targetPts pts) ✓", Toast.LENGTH_SHORT).show()
-                    triggerServerSync()
-                    refreshUi()
-                }
-            }
-            actRow.addView(approveBtn)
-
-            card.addView(actRow)
-            contentContainer.addView(card)
-        }
-    }
-
-    private fun showProofRejectionDialog(evidenceId: String) {
-        val reasons = arrayOf(
-            "Unclear or blurry evidence",
-            "Incomplete task requirements",
-            "Timestamp mismatch / captured late",
-            "Fabricated or non-compliant evidence",
-            "Other reason"
-        )
-        var selectedIdx = 0
-
-        val dialogView = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(12))
-            background = surfaceBg(CLR_MODAL, 20, CLR_RED, 1)
-        }
-
-        dialogView.addView(TextView(this).apply {
-            text = "REJECT EVIDENCE PROOF"
-            textSize = 15f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_RED))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(6) }
-        })
-
-        dialogView.addView(TextView(this).apply {
-            text = "Select a structured rejection category and optional explanation:"
-            textSize = 11f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-        })
-
-        val noteInput = EditText(this).apply {
-            hint = "Optional rejection note for user..."
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor(CLR_TEXT_DIM))
-            background = surfaceBg(CLR_SURFACE_LOW, 12, CLR_TEXT_DIM, 1)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12); bottomMargin = dp(16) }
-        }
-
-        val alert = AlertDialog.Builder(this)
-            .setTitle("Reject Proof: $evidenceId")
-            .setSingleChoiceItems(reasons, selectedIdx) { _, which ->
-                selectedIdx = which
-            }
-            .setView(noteInput)
-            .setNegativeButton("CANCEL", null)
-            .setPositiveButton("REJECT") { _, _ ->
-                val reasonCat = reasons[selectedIdx]
-                val note = noteInput.text.toString().trim()
-                if (db.rejectProof(evidenceId, "admin", reasonCat, note)) {
-                    haptic(3)
-                    triggerBotMessage("Proof rejected.", "WARNING")
-                    Toast.makeText(this, "Proof rejected ($reasonCat) ❌", Toast.LENGTH_SHORT).show()
-                    triggerServerSync()
-                    refreshUi()
-                }
-            }
-            .create()
-
-        alert.show()
-    }
-
-    private fun renderAdminScoringTab(date: String, currentScore: Int) {
-        // 0. Hero Score Header Card
-        val heroCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            background = surfaceBg(CLR_SURFACE, 20, CLR_BLUE, 1)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(14) }
-        }
-        val heroCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        heroCol.addView(TextView(this).apply {
-            text = "AUTHORITATIVE SCORING ENGINE"
-            textSize = 14f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            letterSpacing = 0.04f
-        })
-        heroCol.addView(TextView(this).apply {
-            text = "Today • $date  •  ${if (isDevMode) "DEV MODE" else "STRICT PROD"}"
-            textSize = 11f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            setPadding(0, dp(2), 0, 0)
-        })
-        heroCard.addView(heroCol)
-
-        val scorePill = TextView(this).apply {
-            text = "⚡ $currentScore / 100"
-            textSize = 15f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(scoreColor(currentScore)))
-            background = surfaceBg(CLR_SURFACE_LOW, 12, scoreColor(currentScore), 1)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-        }
-        heroCard.addView(scorePill)
-        contentContainer.addView(heroCard)
-
-        // 1. Controlled Score Adjustment Card
-        val adjCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-            background = surfaceBg(CLR_SURFACE, 20, CLR_BLUE, 1)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        }
-
-        adjCard.addView(TextView(this).apply {
-            text = "CONTROLLED SCORE ADJUSTMENT"
-            textSize = 15f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(4) }
-        })
-
-        adjCard.addView(TextView(this).apply {
-            text = "Direct score overwrites are forbidden. Adjustments generate an audited ScoreEvent in the immutable ledger."
-            textSize = 11f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        })
-
-        // Quick adjustment chip buttons
-        val chipRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-        }
-
-        val deltaInput = EditText(this).apply {
-            setText("5")
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
-            textSize = 16f
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = surfaceBg(CLR_SURFACE_LOW, 12, CLR_BLUE, 1)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(dp(70), ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-
-        listOf(5, 10, -5, -10).forEach { d ->
-            val chip = TextView(this).apply {
-                text = "${if (d > 0) "+$d" else "$d"} pts"
-                textSize = 11f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                background = surfaceBg(if (d > 0) CLR_GREEN else CLR_RED, 12)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = dp(8) }
-                applySpringTouch {
-                    deltaInput.setText(d.toString())
-                }
-            }
-            chipRow.addView(chip)
-        }
-        chipRow.addView(deltaInput)
-        adjCard.addView(chipRow)
-
-        // Mandatory Reason Input
-        adjCard.addView(TextView(this).apply {
-            text = "MANDATORY REASON / RATIONALE"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_AMBER))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(4) }
-        })
-
-        val reasonInput = EditText(this).apply {
-            hint = "E.g. Exceptional deep work milestone verified..."
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor(CLR_TEXT_DIM))
-            background = surfaceBg(CLR_SURFACE_LOW, 12, CLR_TEXT_DIM, 1)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        }
-        adjCard.addView(reasonInput)
-
-        // Submit Button with progress / double-click protection
-        var isApplyingAdjustment = false
-        var applyBtn: LinearLayout? = null
-        applyBtn = makePrimaryButton("APPLY SCORE ADJUSTMENT", CLR_BLUE, widthMatchParent = true) { btn ->
-            if (isApplyingAdjustment) return@makePrimaryButton
-            if (!isAdminMode) {
-                haptic(3)
-                Toast.makeText(this, "Administrator session required.", Toast.LENGTH_SHORT).show()
-                return@makePrimaryButton
-            }
-            val deltaStr = deltaInput.text.toString().trim()
-            val reason = reasonInput.text.toString().trim()
-            val delta = deltaStr.toIntOrNull() ?: 0
-
-            if (delta == 0) {
-                haptic(3)
-                Toast.makeText(this, "Adjustment delta cannot be 0.", Toast.LENGTH_SHORT).show()
-                return@makePrimaryButton
-            }
-            if (reason.isBlank()) {
-                haptic(3)
-                Toast.makeText(this, "Reason is mandatory for score adjustment!", Toast.LENGTH_LONG).show()
-                return@makePrimaryButton
-            }
-
-            isApplyingAdjustment = true
-            btn.isEnabled = false
-            (btn.getChildAt(0) as? TextView)?.text = "APPLYING ADJUSTMENT..."
-            btn.alpha = 0.6f
-
-            liveStateWorker.execute {
-                try {
-                    val newScore = db.adjustScoreControlled(date, isDevMode, delta, reason, "admin")
-                    uiHandler.post {
-                        isApplyingAdjustment = false
-                        btn.isEnabled = true
-                        (btn.getChildAt(0) as? TextView)?.text = "APPLY SCORE ADJUSTMENT"
-                        btn.alpha = 1f
-                        haptic(1)
-                        showFloatingPoints(delta)
-                        triggerBotMessage("Score adjusted by $delta points (Current: $newScore).", "SUCCESS")
-                        Toast.makeText(this@MainActivity, "Adjustment applied: ${if (delta >= 0) "+$delta" else "$delta"} pts ✓", Toast.LENGTH_SHORT).show()
-                        reasonInput.setText("")
-                        refreshUi()
-                    }
-                } catch (e: Exception) {
-                    uiHandler.post {
-                        isApplyingAdjustment = false
-                        btn.isEnabled = true
-                        (btn.getChildAt(0) as? TextView)?.text = "APPLY SCORE ADJUSTMENT"
-                        btn.alpha = 1f
-                        haptic(3)
-                        Toast.makeText(this@MainActivity, "Adjustment failed: ${e.message}", Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-        }
-        applyBtn.let { adjCard.addView(it) }
-        contentContainer.addView(adjCard)
-
-        // 2. Pending Deduction Proposals Card (with async loading & safe item handling)
-        val propCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-            background = surfaceBg(CLR_SURFACE, 20, CLR_AMBER, 1)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        }
-
-        propCard.addView(TextView(this).apply {
-            text = "PENDING DEDUCTION PROPOSALS"
-            textSize = 15f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(4) }
-        })
-
-        propCard.addView(TextView(this).apply {
-            text = "Secondary clients (Windows EXE) cannot deduct points independently. Suspected violations require explicit human authorization."
-            textSize = 11f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(14) }
-        })
-
-        val propItemsContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        val propLoadingView = ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(8); bottomMargin = dp(8) }
-        }
-        propItemsContainer.addView(propLoadingView)
-        propCard.addView(propItemsContainer)
-        contentContainer.addView(propCard)
-
-        // 3. Extension Disablement Enforcement Rule Card
-        val ruleCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-            background = surfaceBg(CLR_SURFACE, 20, CLR_BORDER, 1)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        }
-
-        val ruleHeaderRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
-            }
-        }
-
-        ruleHeaderRow.addView(TextView(this).apply {
-            text = "EXTENSION ENFORCEMENT RULE"
-            textSize = 15f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-
-        var isRuleEnabled = db.getConfigValue("chrome_extension_penalty_enabled", "1") == "1"
-        val ruleToggle = androidx.appcompat.widget.SwitchCompat(this).apply {
-            isChecked = isRuleEnabled
-            setOnCheckedChangeListener { _, isChecked ->
-                isRuleEnabled = isChecked
-                liveStateWorker.execute {
-                    db.setConfigValue("chrome_extension_penalty_enabled", if (isChecked) "1" else "0")
-                }
-                haptic(1)
-                Toast.makeText(this@MainActivity, "Extension rule ${if (isChecked) "ENABLED" else "DISABLED"}", Toast.LENGTH_SHORT).show()
-            }
-        }
-        ruleHeaderRow.addView(ruleToggle)
-        ruleCard.addView(ruleHeaderRow)
-
-        ruleCard.addView(TextView(this).apply {
-            text = "Desktop Chrome extension interruption monitoring and penalty proposals. Windows detects interruptions; Android confirms all deductions."
-            textSize = 11f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-        })
-
-        // Grace Period Selection Row
-        ruleCard.addView(TextView(this).apply {
-            text = "CONFIGURED GRACE PERIOD"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_AMBER))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(6) }
-        })
-
-        val graceOptions = listOf(5, 7, 10)
-        var selectedGrace = db.getConfigValue("chrome_extension_grace_minutes", "5").toIntOrNull() ?: 5
-        if (selectedGrace !in graceOptions) selectedGrace = 5
-
-        val graceRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
-            }
-        }
-
-        val graceChips = mutableListOf<TextView>()
-        val updateGraceChips = {
-            for ((idx, mins) in graceOptions.withIndex()) {
-                val chip = graceChips[idx]
-                val isSel = (mins == selectedGrace)
-                chip.background = surfaceBg(if (isSel) CLR_BLUE else CLR_SURFACE_LOW, 10, if (isSel) CLR_BLUE else CLR_BORDER, 1)
-                chip.setTextColor(if (isSel) Color.WHITE else Color.parseColor(CLR_TEXT_SECONDARY))
-            }
-        }
-
-        for (mins in graceOptions) {
-            val chip = TextView(this).apply {
-                text = "$mins min${if (mins == 5) " (Default)" else ""}"
-                textSize = 11.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    rightMargin = if (mins != 10) dp(6) else 0
-                }
-                gravity = Gravity.CENTER
-                setOnClickListener {
-                    selectedGrace = mins
-                    liveStateWorker.execute {
-                        db.setConfigValue("chrome_extension_grace_minutes", mins.toString())
-                    }
-                    haptic(1)
-                    updateGraceChips()
-                    Toast.makeText(this@MainActivity, "Grace period set to $mins min", Toast.LENGTH_SHORT).show()
-                }
-            }
-            graceChips.add(chip)
-            graceRow.addView(chip)
-        }
-        updateGraceChips()
-        ruleCard.addView(graceRow)
-
-        // Rule Details / Metadata
-        val metaContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = surfaceBg(CLR_SURFACE_LOW, 10)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-
-        listOf(
-            "Rule Version" to "extension-disabled-v1",
-            "Penalty Rate" to "-1 point / complete minute after grace",
-            "Human Confirmation" to "Always require Android confirmation",
-            "Authority" to "Android Authoritative Ledger"
-        ).forEach { (label, value) ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(3)
-                }
-            }
-            row.addView(TextView(this).apply {
-                text = label
-                textSize = 10.5f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            row.addView(TextView(this).apply {
-                text = value
-                textSize = 10.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-            })
-            metaContainer.addView(row)
-        }
-        ruleCard.addView(metaContainer)
-        contentContainer.addView(ruleCard)
-
-        // 4. Today's Scoring Activity / Ledger History Card
-        val actCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-            background = surfaceBg(CLR_SURFACE, 20, CLR_TEXT_DIM, 1)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        }
-        actCard.addView(TextView(this).apply {
-            text = "TODAY'S SCORING HISTORY"
-            textSize = 15f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(4) }
-        })
-        actCard.addView(TextView(this).apply {
-            text = "Audited score events committed to the daily authoritative ledger."
-            textSize = 11f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-        })
-        val actItemsContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        val actLoadingView = ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(8); bottomMargin = dp(8) }
-        }
-        actItemsContainer.addView(actLoadingView)
-        actCard.addView(actItemsContainer)
-        contentContainer.addView(actCard)
-
-        // 5. Asynchronous Loader for Proposals and Scoring History
-        val inFlightProposals = mutableSetOf<String>()
-        fun loadScoringDataAsync() {
-            propItemsContainer.removeAllViews()
-            propItemsContainer.addView(propLoadingView)
-            actItemsContainer.removeAllViews()
-            actItemsContainer.addView(actLoadingView)
-
-            liveStateWorker.execute {
-                val proposals = runCatching { db.getDeductionProposals(status = "AWAITING_CONFIRMATION", limit = 50) }.getOrDefault(JSONArray())
-                val events = runCatching { db.getScoreEvents(date, isDevMode) }.getOrDefault(JSONArray())
-
-                uiHandler.post {
-                    if (isDestroyed || !screenResumed) return@post
-                    propItemsContainer.removeAllViews()
-                    actItemsContainer.removeAllViews()
-
-                    // Render Proposals
-                    if (proposals.length() == 0) {
-                        propItemsContainer.addView(TextView(this@MainActivity).apply {
-                            text = "✓ No pending deduction proposals. All secondary clients are clean."
-                            textSize = 12f
-                            setTextColor(Color.parseColor(CLR_GREEN))
-                            setPadding(0, dp(6), 0, dp(6))
-                        })
-                    } else {
-                        for (i in 0 until proposals.length()) {
-                            val prop = proposals.optJSONObject(i) ?: continue
-                            val pid = prop.optString("proposal_id", "")
-                            if (pid.isBlank()) continue
-                            val pts = prop.optInt("proposed_points", -10)
-                            val reason = prop.optString("reason", "Violation detected")
-                            val origin = prop.optString("originating_device", "SECONDARY_CLIENT")
-                            val evType = prop.optString("event_type", "VIOLATION")
-                            val pTime = prop.optString("timestamp", "")
-
-                            val item = LinearLayout(this@MainActivity).apply {
-                                orientation = LinearLayout.VERTICAL
-                                setPadding(dp(14), dp(12), dp(14), dp(12))
-                                background = surfaceBg(CLR_SURFACE_LOW, 14, CLR_BORDER, 1)
-                                layoutParams = LinearLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                                ).apply { bottomMargin = dp(10) }
-                            }
-
-                            val rowHeader = LinearLayout(this@MainActivity).apply {
-                                orientation = LinearLayout.HORIZONTAL
-                                gravity = Gravity.CENTER_VERTICAL
-                                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                            }
-
-                            val evJson = prop.optString("evidence_json", "")
-                            val evidence = prop.optJSONObject("evidence") ?: if (evJson.isNotBlank()) runCatching { JSONObject(evJson) }.getOrNull() else null
-                            val isExtEvent = evType == "BROWSER_EXTENSION_DISABLED"
-                            val headerTitle = if (isExtEvent) "CHROME EXTENSION DISABLED" else evType
-                            val headerColor = if (isExtEvent) CLR_RED else CLR_AMBER
-
-                            rowHeader.addView(TextView(this@MainActivity).apply {
-                                text = "$headerTitle  ($pts pts proposed)"
-                                textSize = 12.5f
-                                setTypeface(typeface, Typeface.BOLD)
-                                setTextColor(Color.parseColor(headerColor))
-                                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                            })
-
-                            rowHeader.addView(TextView(this@MainActivity).apply {
-                                text = "AWAITING CONFIRMATION"
-                                textSize = 9.5f
-                                setTypeface(typeface, Typeface.BOLD)
-                                setTextColor(Color.parseColor(CLR_AMBER))
-                                background = surfaceBg(CLR_AMBER, 6)
-                                setPadding(dp(6), dp(2), dp(6), dp(2))
-                            })
-
-                            item.addView(rowHeader)
-
-                            val extraMeta = if (evidence != null) {
-                                val ep = evidence.optString("episode_id", "")
-                                val min = evidence.optInt("minute_index", 0)
-                                val graceMin = evidence.optInt("grace_policy_minutes", 5)
-                                "\nEpisode: $ep • Minute: $min • Grace: ${graceMin}m"
-                            } else ""
-
-                            item.addView(TextView(this@MainActivity).apply {
-                                text = "$reason$extraMeta\nDevice: $origin • $pTime"
-                                textSize = 11f
-                                setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-                                setPadding(0, dp(6), 0, dp(10))
-                            })
-
-                            // Action buttons: Approve vs Reject
-                            val btnRow = LinearLayout(this@MainActivity).apply {
-                                orientation = LinearLayout.HORIZONTAL
-                                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                            }
-
-                            var approveBtn: LinearLayout? = null
-                            var rejectBtn: LinearLayout? = null
-
-                            approveBtn = makePrimaryButton("AUTHORIZE DEDUCTION", CLR_RED, widthMatchParent = false) { btn ->
-                                if (pid in inFlightProposals) return@makePrimaryButton
-                                inFlightProposals.add(pid)
-                                btn.isEnabled = false
-                                rejectBtn?.isEnabled = false
-                                (btn.getChildAt(0) as? TextView)?.text = "AUTHORIZING..."
-                                btn.alpha = 0.6f
-
-                                liveStateWorker.execute {
-                                    val res = runCatching { db.approveDeductionProposal(pid, approver = "admin", isDevMode = isDevMode) }
-                                        .getOrElse { Pair(false, "Error: ${it.message}") }
-                                    uiHandler.post {
-                                        inFlightProposals.remove(pid)
-                                        if (res.first) {
-                                            haptic(1)
-                                            triggerBotMessage(res.second, "WARNING")
-                                            Toast.makeText(this@MainActivity, res.second, Toast.LENGTH_SHORT).show()
-                                            loadScoringDataAsync()
-                                        } else {
-                                            btn.isEnabled = true
-                                            rejectBtn?.isEnabled = true
-                                            (btn.getChildAt(0) as? TextView)?.text = "AUTHORIZE DEDUCTION"
-                                            btn.alpha = 1f
-                                            Toast.makeText(this@MainActivity, "Approval failed: ${res.second}", Toast.LENGTH_LONG).show()
-                                        }
-                                    }
-                                }
-                            }
-                            approveBtn?.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f).apply { rightMargin = dp(8) }
-                            approveBtn?.let { btnRow.addView(it) }
-
-                            rejectBtn = makeSecondaryButton("REJECT", CLR_SURFACE) {
-                                if (pid in inFlightProposals) return@makeSecondaryButton
-                                inFlightProposals.add(pid)
-                                approveBtn?.isEnabled = false
-                                rejectBtn?.isEnabled = false
-                                (rejectBtn?.getChildAt(0) as? TextView)?.text = "REJECTING..."
-                                rejectBtn?.alpha = 0.6f
-
-                                liveStateWorker.execute {
-                                    val res = runCatching { db.rejectDeductionProposal(pid, approver = "admin", reason = "Rejected by user") }
-                                        .getOrElse { Pair(false, "Error: ${it.message}") }
-                                    uiHandler.post {
-                                        inFlightProposals.remove(pid)
-                                        if (res.first) {
-                                            haptic(1)
-                                            triggerBotMessage(res.second, "SUCCESS")
-                                            Toast.makeText(this@MainActivity, res.second, Toast.LENGTH_SHORT).show()
-                                            loadScoringDataAsync()
-                                        } else {
-                                            approveBtn?.isEnabled = true
-                                            rejectBtn?.isEnabled = true
-                                            (rejectBtn?.getChildAt(0) as? TextView)?.text = "REJECT"
-                                            rejectBtn?.alpha = 1f
-                                            Toast.makeText(this@MainActivity, "Rejection failed: ${res.second}", Toast.LENGTH_LONG).show()
-                                        }
-                                    }
-                                }
-                            }
-                            rejectBtn?.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                            rejectBtn?.let { btnRow.addView(it) }
-
-                            item.addView(btnRow)
-                            propItemsContainer.addView(item)
-                        }
-                    }
-
-                    // Render Scoring History Events
-                    if (events.length() == 0) {
-                        actItemsContainer.addView(TextView(this@MainActivity).apply {
-                            text = "No point activity recorded today yet."
-                            textSize = 12f
-                            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                            setPadding(0, dp(6), 0, dp(6))
-                        })
-                    } else {
-                        val maxEvents = minOf(events.length(), 20)
-                        // Show most recent first
-                        for (i in (events.length() - 1) downTo (events.length() - maxEvents)) {
-                            val ev = events.optJSONObject(i) ?: continue
-                            val pts = ev.optInt("points", 0)
-                            val evType = ev.optString("event_type", "EVENT")
-                            val desc = ev.optString("description", "")
-                            val ts = ev.optString("timestamp", "")
-                            val isPos = pts >= 0
-
-                            val evRow = LinearLayout(this@MainActivity).apply {
-                                orientation = LinearLayout.HORIZONTAL
-                                gravity = Gravity.CENTER_VERTICAL
-                                setPadding(dp(12), dp(8), dp(12), dp(8))
-                                background = surfaceBg(CLR_SURFACE_LOW, 10)
-                                layoutParams = LinearLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                                ).apply { bottomMargin = dp(6) }
-                            }
-
-                            val ptsBadge = TextView(this@MainActivity).apply {
-                                text = "${if (isPos) "+" else ""}$pts"
-                                textSize = 11f
-                                setTypeface(typeface, Typeface.BOLD)
-                                setTextColor(Color.parseColor(if (isPos) CLR_GREEN else CLR_RED))
-                                background = surfaceBg(if (isPos) CLR_GREEN else CLR_RED, 6)
-                                setPadding(dp(8), dp(3), dp(8), dp(3))
-                                layoutParams = LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                                    rightMargin = dp(10)
-                                }
-                                gravity = Gravity.CENTER
-                            }
-                            evRow.addView(ptsBadge)
-
-                            val evDetailCol = LinearLayout(this@MainActivity).apply {
-                                orientation = LinearLayout.VERTICAL
-                                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                            }
-                            evDetailCol.addView(TextView(this@MainActivity).apply {
-                                text = "$evType  •  $ts"
-                                textSize = 9.5f
-                                setTextColor(Color.parseColor(CLR_TEXT_DIM))
-                            })
-                            evDetailCol.addView(TextView(this@MainActivity).apply {
-                                text = desc
-                                textSize = 11f
-                                setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
-                            })
-                            evRow.addView(evDetailCol)
-                            actItemsContainer.addView(evRow)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Trigger initial async load
-        loadScoringDataAsync()
-    }
-
-    private fun renderAdminDevicesTab() {
-        contentContainer.addView(sectionHeading("MANAGED DEVICE PAIRING"))
-
-        val pairInfo = db.getDevicePairingStatus()
-        val trustStatus = pairInfo.optString("trust_status", "UNPAIRED")
-        val devName = pairInfo.optString("device_name", "")
-        if (trustStatus == "UNPAIRED" || devName.isEmpty() || devName == "No PC Paired") {
-            contentContainer.addView(buildEmptyState("📱", "No Devices Connected", "Connect and pair an authorized Windows PC to begin syncing."))
-            return
-        }
-
-        val dCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = surfaceBg(CLR_SURFACE, 18, CLR_GREEN, 1)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
-        }
-        val dCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        dCol.addView(TextView(this).apply {
-            text = devName
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-        })
-        dCol.addView(TextView(this).apply {
-            text = "${pairInfo.optString("platform", "WINDOWS")} • $trustStatus"
-            textSize = 10f
-            setTextColor(Color.parseColor(CLR_GREEN))
-        })
-        dCard.addView(dCol)
-        dCard.addView(TextView(this).apply {
-            text = "✓ PAIRED"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_GREEN))
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            background = surfaceBg(CLR_SURFACE_LOW, 8, CLR_GREEN, 1)
-        })
-        contentContainer.addView(dCard)
-    }
-
-    private fun renderAdminAuditTab() {
-        contentContainer.addView(sectionHeading("IMMUTABLE AUDIT TRAIL"))
-
-        val logs = db.getAdminAuditLogs(25)
-        if (logs.isEmpty()) {
-            contentContainer.addView(buildEmptyState("📜", "No Audit Logs Yet", "Actions performed by administrators will appear here."))
-            return
-        }
-
-        logs.forEach { log ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = surfaceBg(CLR_SURFACE, 16, CLR_TEXT_DIM, 1)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
-            }
-
-            val top = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(4) }
-            }
-            top.addView(TextView(this).apply {
-                text = log.optString("action_type")
-                textSize = 12f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_CYAN))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            top.addView(TextView(this).apply {
-                text = log.optString("timestamp").takeLast(8)
-                textSize = 10f
-                setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            })
-            row.addView(top)
-
-            row.addView(TextView(this).apply {
-                text = "By ${log.optString("admin_user")} • ${log.optString("field_changed")}: ${log.optString("old_value")} -> ${log.optString("new_value")}"
-                textSize = 10.5f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            })
-
-            contentContainer.addView(row)
-        }
-    }
-
     // ════════════════════════════════════════════════════════
     // INCOMING INTENT HANDLER (test commands / notifications)
     // ════════════════════════════════════════════════════════
 
     private fun handleIncomingIntent(incoming: Intent?) {
+        val notificationId = (incoming?.getStringExtra(StrictRecordsMessagingService.EXTRA_NOTIFICATION_ID)
+            ?: incoming?.getStringExtra("notification_id")).orEmpty()
+        if (notificationId.isNotBlank()) {
+            incoming?.removeExtra(StrictRecordsMessagingService.EXTRA_NOTIFICATION_ID)
+            incoming?.removeExtra("notification_id")
+            FirebaseNotificationPushManager.recordOpened(this, notificationId)
+            activeTab = "HOME"
+            window.decorView.post { headerBellBtn?.performClick() }
+        }
+        incoming?.getStringExtra(HealthScreenCaptureService.EXTRA_CAPTURE)?.let { name ->
+            incoming.removeExtra(HealthScreenCaptureService.EXTRA_CAPTURE)
+            window.decorView.post { FloatingHealthAssistantController.reviewSavedCapture(this, db, name) }
+            return
+        }
+        if (incoming?.getBooleanExtra("START_MIFITNESS_CAPTURE", false) == true) {
+            incoming.removeExtra("START_MIFITNESS_CAPTURE")
+            window.decorView.post { startActivity(Intent(this, HealthScreenCaptureActivity::class.java)) }
+            return
+        }
+        if (incoming?.getStringExtra("NAVIGATE_TO") == "HEALTH_MAINTENANCE" ||
+            incoming?.getStringExtra("EXTRA_NAVIGATE_TO") == "HYDRATION_TRACKER" ||
+            incoming?.action == "ACTION_OPEN_HYDRATION_TRACKER") {
+            incoming?.removeExtra("NAVIGATE_TO")
+            incoming?.removeExtra("EXTRA_NAVIGATE_TO")
+            window.decorView.post { activeTab = "HEALTH"; refreshUi() }
+            return
+        }
 
         if (incoming?.getStringExtra("OPEN_MODAL") != null || incoming?.getStringExtra("TASK_TYPE") != null) {
             hasAutoPromptedOnLaunch = true
@@ -23580,7 +24109,7 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
                     packageNameOrApp = "com.google.android.youtube",
                     appLocks = db.getRemoteAppLocks(),
                     nextTaskTitle = "Complete scheduled Wake-Up verification",
-                    nextTaskWindow = "07:00–09:30"
+                    nextTaskWindow = WindowStateRules.wakeUpWindowShortRange(db.isCollegeDayForWakeUp(db.nowDate()))
                 )
                 StrictBotOverlayController.showStrictBotPopup(this, decision)
             }
@@ -23949,56 +24478,146 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
     // ═══════════════════════════════════════════════════════════════════════
     // GPAY-STYLE TRANSACTION HISTORY & POINTS LEDGER SYSTEM
     // ═══════════════════════════════════════════════════════════════════════
-    private var txFilterCategory: String = "ALL"
-    private var txSearchText: String = ""
-    private val CLR_TEXT = CLR_TEXT_PRIMARY
-    private val CLR_TEXT_MUTED = CLR_TEXT_DIM
+    internal var txFilterCategory: String = "ALL"
+    internal var txSearchText: String = ""
+    internal val CLR_TEXT: String get() = CLR_TEXT_PRIMARY
+    internal val CLR_TEXT_MUTED: String get() = CLR_TEXT_DIM
 
-    private fun promptAdminPinDialog(reason: String, onSuccess: () -> Unit) {
-        val padH = dp(if (isWideLayout()) 22 else 16)
-        val padV = dp(if (isWideLayout()) 18 else 14)
+    internal fun promptAdminPinDialog(reason: String, onSuccess: () -> Unit) {
+        showBotanicalAdminPinDialog(reason = reason) { _ -> onSuccess() }
+    }
+
+    internal fun promptAdminPinWithVerifiedPin(reason: String, onVerified: (verifiedPin: String) -> Unit) {
+        showBotanicalAdminPinDialog(reason = reason, onVerified = onVerified)
+    }
+
+    private fun showBotanicalAdminPinDialog(reason: String, onVerified: (String) -> Unit) {
+        val padH = dp(18)
+        val padV = dp(16)
+        val forestBg = "#0F271E"
+        val inputBg = "#091B14"
+        val ivory = "#F5F0E4"
+        val sage = "#B7C9BE"
+        val mutedGold = "#C5A153"
+
         val dialogView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(padH, padV, padH, padV)
-            background = surfaceBg(CLR_MODAL, 20, CLR_INDIGO, 1)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.parseColor(forestBg))
+                setStroke(dp(1), Color.parseColor(mutedGold))
+            }
         }
 
-        dialogView.addView(TextView(this).apply {
-            text = "🛡 ADMINISTRATOR AUTHENTICATION"
-            textSize = 14f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            letterSpacing = 0.05f
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(6) }
+            ).apply { bottomMargin = dp(8) }
+        }
+        val shieldBadge = TextView(this).apply {
+            text = "🛡"
+            textSize = 16f
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#183A2C"))
+                setStroke(dp(1), Color.parseColor("#66C5A153"))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { rightMargin = dp(10) }
+        }
+        headerRow.addView(shieldBadge)
+        headerRow.addView(TextView(this).apply {
+            text = "ADMINISTRATOR AUTHENTICATION"
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(ivory))
+            letterSpacing = 0.03f
         })
+        dialogView.addView(headerRow)
 
         dialogView.addView(TextView(this).apply {
             text = reason
-            textSize = 11f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+            textSize = 12.5f
+            setTextColor(Color.parseColor(sage))
+            setLineSpacing(dp(2).toFloat(), 1f)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
+            ).apply { bottomMargin = dp(12) }
         })
 
+        // Masked numeric input row with compact Show/Hide toggle (no oversized giant field)
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor(inputBg))
+                setStroke(dp(1), Color.parseColor("#99C5A153"))
+            }
+            setPadding(dp(10), dp(4), dp(8), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)
+            ).apply { bottomMargin = dp(10) }
+        }
+
+        var pinVisible = false
         val pinInput = EditText(this).apply {
-            hint = "••••"
-            textSize = 24f
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor(CLR_TEXT_DIM))
+            hint = "Enter PIN"
+            textSize = 16f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            setTextColor(Color.parseColor(ivory))
+            setHintTextColor(Color.parseColor("#6E887B"))
+            background = null
+            letterSpacing = 0.22f
             inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            background = surfaceBg(CLR_SURFACE_LOW, 14, CLR_INDIGO, 1)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            filters = arrayOf(android.text.InputFilter.LengthFilter(6))
+            filters = arrayOf(android.text.InputFilter.LengthFilter(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+        val toggleVisBtn = TextView(this).apply {
+            text = "Show"
+            textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(mutedGold))
+            gravity = Gravity.CENTER
+            minWidth = dp(48)
+            minHeight = dp(38)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener {
+                pinVisible = !pinVisible
+                val sel = pinInput.selectionStart
+                pinInput.inputType = if (pinVisible) {
+                    android.text.InputType.TYPE_CLASS_NUMBER
+                } else {
+                    android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                }
+                pinInput.setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                if (sel >= 0) pinInput.setSelection(sel)
+                text = if (pinVisible) "Hide" else "Show"
+            }
+        }
+        inputRow.addView(pinInput)
+        inputRow.addView(toggleVisBtn)
+        dialogView.addView(inputRow)
+
+        val errorBanner = TextView(this).apply {
+            visibility = View.GONE
+            textSize = 12f
+            setTextColor(Color.parseColor("#FCA5A5"))
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#3B1618"))
+                setStroke(dp(1), Color.parseColor("#99EF4444"))
+            }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(20) }
+            ).apply { bottomMargin = dp(10) }
         }
-        dialogView.addView(pinInput)
+        dialogView.addView(errorBanner)
 
         val scrollWrap = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
@@ -24010,694 +24629,129 @@ private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
             .setView(scrollWrap)
             .setCancelable(true)
             .create()
+        alert.window?.setBackgroundDrawableResource(android.R.color.transparent)
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
         }
 
-        val cancelBtn = makeSecondaryButton("CANCEL", CLR_TEXT_DIM) {
-            alert.dismiss()
+        val cancelBtn = TextView(this).apply {
+            text = "Cancel"
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(sage))
+            gravity = Gravity.CENTER
+            minHeight = dp(42)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#163528"))
+                setStroke(dp(1), Color.parseColor("#4B6B5C"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)
+            ).apply { rightMargin = dp(10) }
+            setOnClickListener { alert.dismiss() }
         }
-        btnRow.addView(cancelBtn)
 
-        val submitBtn = makePrimaryButton("CONFIRM", CLR_INDIGO) {
+        val submitBtn = TextView(this).apply {
+            text = "Confirm PIN"
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0B1E17"))
+            gravity = Gravity.CENTER
+            minHeight = dp(42)
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor(mutedGold))
+            }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42))
+        }
+
+        submitBtn.setOnClickListener {
             val pin = pinInput.text.toString().trim()
+            if (pin.length < 4) {
+                errorBanner.text = "Please enter at least 4 digits."
+                errorBanner.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
             val lockoutLeft = db.getPinLockoutRemainingSeconds()
             if (lockoutLeft > 0) {
                 haptic(3)
-                Toast.makeText(this, "Rate limited. Locked out for ${lockoutLeft}s", Toast.LENGTH_LONG).show()
-                return@makePrimaryButton
+                errorBanner.text = "Too many attempts. Locked out for ${lockoutLeft}s."
+                errorBanner.visibility = View.VISIBLE
+                return@setOnClickListener
             }
-            if (db.verifyAdminPin(pin)) {
-                alert.dismiss()
-                onSuccess()
-            } else {
-                haptic(3)
-                pinInput.setText("")
-                val nowLockout = db.getPinLockoutRemainingSeconds()
-                if (nowLockout > 0) {
-                    Toast.makeText(this, "5 failed attempts. Locked out for ${nowLockout}s", Toast.LENGTH_LONG).show()
-                } else {
-                    Toast.makeText(this, "Invalid PIN. Access denied ❌", Toast.LENGTH_SHORT).show()
+
+            errorBanner.visibility = View.GONE
+            submitBtn.isEnabled = false
+            submitBtn.text = "Verifying…"
+
+            Thread {
+                val base = db.discoverServerEndpoint(this, scanLan = false)?.trimEnd('/')
+                var serverReachable = false
+                var serverValid = false
+                var serverErr = ""
+                if (!base.isNullOrBlank()) {
+                    try {
+                        val url = java.net.URL("$base/api/admin/verify_pin")
+                        val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            connectTimeout = 3500
+                            readTimeout = 5000
+                            doOutput = true
+                            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                        }
+                        val body = JSONObject().put("pin", pin).toString()
+                        conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                        val code = conn.responseCode
+                        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                        val txt = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                        conn.disconnect()
+                        serverReachable = true
+                        val resp = runCatching { JSONObject(txt) }.getOrNull()
+                        serverValid = (code in 200..299) && (resp?.optBoolean("valid", false) == true)
+                        serverErr = resp?.optString("error", "").orEmpty()
+                    } catch (_: Exception) {
+                        serverReachable = false
+                    }
                 }
-            }
+
+                val verified = if (serverReachable) serverValid else db.verifyAdminPin(pin)
+                runOnUiThread {
+                    submitBtn.isEnabled = true
+                    submitBtn.text = "Confirm PIN"
+                    if (verified) {
+                        alert.dismiss()
+                        onVerified(pin)
+                    } else {
+                        haptic(3)
+                        pinInput.setText("")
+                        val lockNow = db.getPinLockoutRemainingSeconds()
+                        errorBanner.text = when {
+                            serverErr.isNotBlank() -> serverErr
+                            lockNow > 0 -> "5 failed attempts. Locked out for ${lockNow}s."
+                            else -> "Incorrect Administrator PIN."
+                        }
+                        errorBanner.visibility = View.VISIBLE
+                    }
+                }
+            }.start()
         }
+
+        btnRow.addView(cancelBtn)
         btnRow.addView(submitBtn)
-        spaceDialogButtons(btnRow, cancelBtn, submitBtn)
         dialogView.addView(btnRow)
 
         alert.show()
         pinInput.requestFocus()
     }
 
-    private fun renderTransactionsTab(st: JSONObject, score: Int) {
-        val date = db.nowDate()
-        val isTablet = isWideLayout()
-
-        // 1. Top Navigation Bar / Header
-        val headerCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = gradientBg("#0F172A", "#090D16", 20, strokeHex = "#1E293B")
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
-            }
-        }
-
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
-            }
-        }
-
-        val backBtn = TextView(this).apply {
-            text = "← BACK"
-            textSize = 12f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_CYAN))
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = surfaceBg(CLR_ELEVATED, 12, CLR_CYAN, 1)
-            setOnClickListener {
-                activeTab = "HOME"
-                refreshUi()
-            }
-        }
-        topRow.addView(backBtn)
-
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = dp(12)
-            }
-        }
-        titleCol.addView(TextView(this).apply {
-            text = "POINTS HISTORY"
-            textSize = if (isTablet) 18f else 16f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT))
-            letterSpacing = 0.05f
-        })
-        titleCol.addView(TextView(this).apply {
-            text = "Authoritative GPay-style transaction ledger & score verification"
-            textSize = 10f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-        })
-        topRow.addView(titleCol)
-
-        val resetBtn = TextView(this).apply {
-            text = "RESET TO 0"
-            textSize = 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_AMBER))
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            background = surfaceBg(CLR_ELEVATED, 12, CLR_AMBER, 1)
-            setOnClickListener {
-                promptAdminPinDialog("Enter Administrator PIN to execute idempotent points reset to 0") {
-                    val res = db.executeInitialResetIfNeeded(date, isDevMode)
-                    val already = res.optBoolean("already_applied", false)
-                    val msg = if (!already) "Authoritative points reset to 0 completed ✓" else "Initial reset already applied previously."
-                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
-                    refreshUi()
-                }
-            }
-        }
-        topRow.addView(resetBtn)
-        headerCard.addView(topRow)
-        contentContainer.addView(headerCard)
-
-        // Fetch data
-        val historyData = db.getUnifiedTransactionHistory(
-            targetDate = date,
-            categoryFilter = if (txFilterCategory == "ALL" || txFilterCategory == "GAINS" || txFilterCategory == "LOSSES" || txFilterCategory == "PROPOSED") null else txFilterCategory,
-            searchQuery = txSearchText.ifBlank { null },
-            isDevMode = isDevMode
-        )
-
-        val confirmedScore = historyData.optInt("current_confirmed_balance", score)
-        val allTx = historyData.optJSONArray("transactions") ?: JSONArray()
-        var totalGained = 0
-        var totalLost = 0
-        val filteredTxList = mutableListOf<JSONObject>()
-
-        for (i in 0 until allTx.length()) {
-            val tx = allTx.getJSONObject(i)
-            val amt = tx.optInt("amount", 0)
-            val stStr = tx.optString("status")
-            val confirmed = tx.optBoolean("confirmed", false)
-            val reset = tx.optString("category") in listOf("Initial Reset", "Daily Reset")
-            if (confirmed && !reset) {
-                if (amt > 0) totalGained += amt
-                else if (amt < 0 && stStr != "Proposed — Not Deducted") totalLost += kotlin.math.abs(amt)
-            }
-
-            var include = true
-            if (txFilterCategory == "GAINS" && (amt <= 0 || !confirmed || reset)) include = false
-            if (txFilterCategory == "LOSSES" && (amt >= 0 || !confirmed || reset)) include = false
-            if (txFilterCategory == "PROPOSED" && stStr != "Proposed — Not Deducted") include = false
-
-            if (include) filteredTxList.add(tx)
-        }
-
-        // 2. Hero Balance Card (GPay style)
-        val heroCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(20), dp(20), dp(20))
-            background = gradientBg("#0F2231", "#08131C", 24, strokeHex = CLR_CYAN)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
-            }
-        }
-
-        val balHeaderRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        balHeaderRow.addView(TextView(this).apply {
-            text = "AUTHORITATIVE CONFIRMED BALANCE"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            letterSpacing = 0.08f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        balHeaderRow.addView(TextView(this).apply {
-            text = "✓ VERIFIED"
-            textSize = 9.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_GREEN))
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            background = surfaceBg("#064E3B", 12, CLR_GREEN, 1)
-        })
-        heroCard.addView(balHeaderRow)
-
-        val scoreRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(6)
-                bottomMargin = dp(4)
-            }
-        }
-        scoreRow.addView(TextView(this).apply {
-            text = confirmedScore.toString()
-            textSize = if (isTablet) 42f else 36f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(scoreColor(confirmedScore)))
-        })
-        scoreRow.addView(TextView(this).apply {
-            text = " POINTS"
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = dp(6)
-                bottomMargin = dp(6)
-            }
-        })
-        heroCard.addView(scoreRow)
-
-        val unverifiedCount = (0 until allTx.length()).count {
-            allTx.getJSONObject(it).optString("status") == "Proposed — Not Deducted"
-        }
-        heroCard.addView(TextView(this).apply {
-            text = "Android ledger confirmed • $unverifiedCount pending deduction${if (unverifiedCount == 1) "" else "s"} • ${historyData.optString("sync_status")}"
-            textSize = 10.5f
-            setTextColor(Color.parseColor(CLR_TEXT_MUTED))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
-            }
-        })
-
-        // 3 Metric Summary Boxes
-        val metricsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        fun createMetricBox(label: String, value: String, colorHex: String): LinearLayout {
-            return LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(dp(8), dp(10), dp(8), dp(10))
-                background = surfaceBg(CLR_SURFACE, 14, "#1E293B", 1)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    setMargins(dp(3), 0, dp(3), 0)
-                }
-                addView(TextView(this@MainActivity).apply {
-                    text = label
-                    textSize = 9f
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(Color.parseColor(CLR_TEXT_MUTED))
-                })
-                addView(TextView(this@MainActivity).apply {
-                    text = value
-                    textSize = 13f
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(Color.parseColor(colorHex))
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dp(2)
-                    }
-                })
-            }
-        }
-        metricsRow.addView(createMetricBox("Gained (+)", "+$totalGained pts", CLR_GREEN))
-        metricsRow.addView(createMetricBox("Lost (−)", "-$totalLost pts", CLR_RED))
-        metricsRow.addView(createMetricBox("Entries", "${filteredTxList.size}", CLR_CYAN))
-        heroCard.addView(metricsRow)
-        contentContainer.addView(heroCard)
-
-        // 3. Search Bar
-        val searchCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = surfaceBg(CLR_SURFACE, 14, "#334155", 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
-            }
-        }
-        searchCard.addView(TextView(this).apply {
-            text = "🔍"
-            textSize = 14f
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = dp(8)
-            }
-        })
-        val searchEdit = EditText(this).apply {
-            hint = "Search reason, task, or ID..."
-            setHintTextColor(Color.parseColor(CLR_TEXT_DIM))
-            setTextColor(Color.parseColor(CLR_TEXT))
-            textSize = 12f
-            background = null
-            setText(txSearchText)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                    txSearchText = s?.toString() ?: ""
-                }
-                override fun afterTextChanged(s: Editable?) {}
-            })
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
-                    refreshUi()
-                    true
-                } else false
-            }
-        }
-        searchCard.addView(searchEdit)
-        val goBtn = TextView(this).apply {
-            text = "FILTER"
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_CYAN))
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            setOnClickListener { refreshUi() }
-        }
-        searchCard.addView(goBtn)
-        contentContainer.addView(searchCard)
-
-        // 4. Horizontal Filter Chips ScrollView
-        val chipsScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
-            }
-        }
-        val chipsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val chipOptions = listOf("ALL", "GAINS", "LOSSES", "PROPOSED", "Wake-up", "Hourly", "Gym", "Restriction", "Initial Reset")
-        for (chip in chipOptions) {
-            val isActive = txFilterCategory.equals(chip, ignoreCase = true)
-            val chipView = TextView(this).apply {
-                text = when (chip) {
-                    "ALL" -> "All"
-                    "GAINS" -> "Gains (+)"
-                    "LOSSES" -> "Losses (−)"
-                    "PROPOSED" -> "Proposed"
-                    else -> chip
-                }
-                textSize = 11f
-                setTypeface(typeface, if (isActive) Typeface.BOLD else Typeface.NORMAL)
-                setTextColor(Color.parseColor(if (isActive) "#090D16" else CLR_TEXT_SECONDARY))
-                setPadding(dp(12), dp(6), dp(12), dp(6))
-                background = if (isActive) {
-                    surfaceBg(CLR_CYAN, 16)
-                } else {
-                    surfaceBg(CLR_SURFACE, 16, "#334155", 1)
-                }
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    rightMargin = dp(6)
-                }
-                setOnClickListener {
-                    txFilterCategory = chip
-                    refreshUi()
-                }
-            }
-            chipsRow.addView(chipView)
-        }
-        chipsScroll.addView(chipsRow)
-        contentContainer.addView(chipsScroll)
-
-        // 5. Transactions List
-        if (filteredTxList.isEmpty()) {
-            contentContainer.addView(buildEmptyState("🧾", "No Transactions Found", "No points events match the selected filters or search query."))
-            return
-        }
-
-        for (tx in filteredTxList) {
-            val title = tx.optString("title", "Points Event")
-            val reason = tx.optString("reason", "No reason recorded")
-            val amt = tx.optInt("amount", 0)
-            val amtStr = tx.optString("amount_formatted", "$amt pts")
-            val status = tx.optString("status", "Approved")
-            val ts = tx.optString("timestamp_formatted", tx.optString("timestamp", "Recent"))
-            val cat = tx.optString("category", "General")
-            val origin = tx.optString("origin", "Android APK")
-
-            val txCard = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = surfaceBg(CLR_SURFACE, 16, "#1E293B", 1)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(8)
-                }
-                applySpringTouch {
-                    showTransactionDetailDialog(tx)
-                }
-            }
-
-            // Category Icon
-            val iconTxt = when {
-                cat.contains("wake", ignoreCase = true) -> "⏰"
-                cat.contains("hourly", ignoreCase = true) -> "⏱️"
-                cat.contains("gym", ignoreCase = true) -> "🏋️"
-                cat.contains("bath", ignoreCase = true) -> "🚿"
-                cat.contains("sleep", ignoreCase = true) -> "🌙"
-                cat.contains("restriction", ignoreCase = true) -> "⚠️"
-                cat.contains("reset", ignoreCase = true) -> "⚖️"
-                cat.contains("reversal", ignoreCase = true) -> "↩️"
-                else -> "🪙"
-            }
-            val iconView = TextView(this).apply {
-                text = iconTxt
-                textSize = 18f
-                gravity = Gravity.CENTER
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                background = surfaceBg(CLR_ELEVATED, 14)
-                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
-                    rightMargin = dp(12)
-                }
-            }
-            txCard.addView(iconView)
-
-            // Middle Info
-            val midCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            midCol.addView(TextView(this).apply {
-                text = title
-                textSize = 12.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_TEXT))
-            })
-            midCol.addView(TextView(this).apply {
-                text = cleanUserFacingText(reason)
-                textSize = 10.5f
-                setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(2)
-                    bottomMargin = dp(4)
-                }
-            })
-            val metaRow = TextView(this).apply {
-                text = "📅 $ts  •  🏷️ $cat  •  📱 $origin"
-                textSize = 9f
-                setTextColor(Color.parseColor(CLR_TEXT_DIM))
-            }
-            midCol.addView(metaRow)
-            txCard.addView(midCol)
-
-            // Right Amount & Status
-            val rightCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.END
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    leftMargin = dp(8)
-                }
-            }
-            val amtColor = when {
-                status == "Proposed — Not Deducted" -> CLR_AMBER
-                amtStr.contains("Balance set") -> CLR_CYAN
-                amt > 0 -> CLR_GREEN
-                amt < 0 -> CLR_RED
-                else -> CLR_TEXT_MUTED
-            }
-            rightCol.addView(TextView(this).apply {
-                text = amtStr
-                textSize = 13.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(amtColor))
-            })
-            val (statusColor, statusBg) = when (status) {
-                "Proposed — Not Deducted" -> Pair(CLR_AMBER, "#451A03")
-                "Rejected" -> Pair(CLR_TEXT_MUTED, "#1E293B")
-                "Reversed" -> Pair("#C084FC", "#3B0764")
-                "Completed" -> Pair(CLR_CYAN, "#083344")
-                else -> Pair(CLR_GREEN, "#064E3B")
-            }
-            rightCol.addView(TextView(this).apply {
-                text = if (status == "Proposed — Not Deducted") "PENDING" else status.uppercase()
-                textSize = 8.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(statusColor))
-                setPadding(dp(6), dp(2), dp(6), dp(2))
-                background = surfaceBg(statusBg, 8, statusColor, 1)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(4)
-                }
-            })
-            txCard.addView(rightCol)
-
-            contentContainer.addView(txCard)
-        }
-    }
-
-    private fun showTransactionDetailDialog(tx: JSONObject) {
-        val title = tx.optString("title", "Transaction Details")
-        val reason = tx.optString("reason", "Legacy transaction — reason unavailable")
-        val amtStr = tx.optString("amount_formatted", "${tx.optInt("amount")} pts")
-        val status = tx.optString("status", "Approved")
-        val ts = tx.optString("timestamp_formatted", tx.optString("timestamp", "—"))
-        val date = tx.optString("date", "—")
-        val cat = tx.optString("category", "General")
-        val origin = tx.optString("origin", "Android APK")
-        val rule = tx.optString("rule_applied", "Scoring Protocol Standard Rule")
-        val refId = tx.optString("reference_id", tx.optString("transaction_id", "—"))
-        val isProp = status == "Proposed — Not Deducted"
-
-        val panel = FrameLayout(this).apply {
-            background = surfaceBg(CLR_MODAL, 28, CLR_BLUE, 1)
-            elevation = dp(24).toFloat()
-            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
-            translationY = dp(700).toFloat()
-        }
-        val scroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-        }
-        val inner = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(24), dp(22), dp(40))
-        }
-
-        // Handle pill
-        inner.addView(View(this).apply {
-            background = surfaceBg(CLR_TEXT_DIM, 4)
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = dp(16)
-            }
-        })
-
-        // Top category badge & title
-        inner.addView(TextView(this).apply {
-            text = cat.uppercase()
-            textSize = 10f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_CYAN))
-            letterSpacing = 0.08f
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            background = surfaceBg("#0E2A38", 8, CLR_CYAN, 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
-            }
-        })
-        inner.addView(TextView(this).apply {
-            text = title
-            textSize = 18f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
-            }
-        })
-
-        // Amount card
-        val amtCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = surfaceBg(CLR_SURFACE, 14, "#1E293B", 1)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(16)
-            }
-        }
-        val amtLeft = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        amtLeft.addView(TextView(this).apply {
-            text = "TRANSACTION IMPACT"
-            textSize = 9f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_MUTED))
-        })
-        amtLeft.addView(TextView(this).apply {
-            text = amtStr
-            textSize = 22f
-            setTypeface(typeface, Typeface.BOLD)
-            val amtCol = when {
-                isProp -> CLR_AMBER
-                amtStr.contains("Balance set") -> CLR_CYAN
-                tx.optInt("amount") > 0 -> CLR_GREEN
-                tx.optInt("amount") < 0 -> CLR_RED
-                else -> CLR_TEXT_MUTED
-            }
-            setTextColor(Color.parseColor(amtCol))
-        })
-        amtCard.addView(amtLeft)
-        amtCard.addView(TextView(this).apply {
-            text = status
-            textSize = 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(if (isProp) CLR_AMBER else CLR_GREEN))
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            background = surfaceBg(if (isProp) "#451A03" else "#064E3B", 10, if (isProp) CLR_AMBER else CLR_GREEN, 1)
-        })
-        inner.addView(amtCard)
-
-        // Metadata grid
-        fun addField(label: String, value: String, isMono: Boolean = false) {
-            val fieldLayout = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(12)
-                }
-            }
-            fieldLayout.addView(TextView(this).apply {
-                text = label.uppercase()
-                textSize = 9.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_TEXT_MUTED))
-                letterSpacing = 0.05f
-            })
-            fieldLayout.addView(TextView(this).apply {
-                text = value
-                textSize = 12f
-                if (isMono) typeface = Typeface.MONOSPACE
-                setTextColor(Color.parseColor(CLR_TEXT))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(2)
-                }
-            })
-            inner.addView(fieldLayout)
-        }
-
-        addField("Reason / Explanation", reason)
-        addField("Established Scoring Rule", rule)
-        addField("Event Date & Time", "$date at $ts")
-        addField("Origin Device", origin)
-        addField("Reference ID", refId, isMono = true)
-
-        val humanConf = tx.optJSONObject("human_confirmation")
-        if (humanConf != null) {
-            val req = humanConf.optBoolean("required", false)
-            val obtained = humanConf.optBoolean("obtained", false)
-            val by = humanConf.optString("authorized_by", "")
-            val confTxt = if (req) {
-                if (obtained) "Confirmed by $by ✓" else "Awaiting Explicit Human Confirmation ⏳"
-            } else {
-                "Automated Rule Execution (No confirmation required)"
-            }
-            addField("Human Confirmation Status", confTxt)
-        }
-
-        // Proposal action buttons
-        if (isProp) {
-            val actRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(8)
-                    bottomMargin = dp(8)
-                }
-            }
-            val authBtn = makePrimaryButton("AUTHORIZE DEDUCTION", CLR_GREEN) {
-                promptAdminPinDialog("Enter Administrator PIN to authorize deduction") {
-                    val (ok, resMsg) = db.approveDeductionProposal(refId, approver = "Primary Administrator", isDevMode = isDevMode)
-                    if (ok) {
-                        Toast.makeText(this@MainActivity, "Deduction proposal authorized ✓", Toast.LENGTH_SHORT).show()
-                        panel.animate().translationY(dp(700).toFloat()).setDuration(DUR_MED).withEndAction { rootFrame.removeView(panel) }.start()
-                        refreshUi()
-                    } else {
-                        Toast.makeText(this@MainActivity, "Authorization failed: $resMsg", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            authBtn.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) }
-            actRow.addView(authBtn)
-
-            val rejBtn = makePrimaryButton("REJECT PROPOSAL", CLR_RED) {
-                promptAdminPinDialog("Enter Administrator PIN to reject proposal") {
-                    val (ok, resMsg) = db.rejectDeductionProposal(refId, approver = "Primary Administrator", reason = "Rejected by administrator")
-                    if (ok) {
-                        Toast.makeText(this@MainActivity, "Proposal rejected (0 points deducted) ✓", Toast.LENGTH_SHORT).show()
-                        panel.animate().translationY(dp(700).toFloat()).setDuration(DUR_MED).withEndAction { rootFrame.removeView(panel) }.start()
-                        refreshUi()
-                    } else {
-                        Toast.makeText(this@MainActivity, "Rejection failed: $resMsg", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            rejBtn.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6) }
-            actRow.addView(rejBtn)
-
-            inner.addView(actRow)
-        }
-
-        // Close button
-        val closeBtn = makePrimaryButton("CLOSE", CLR_BLUE, widthMatchParent = true) {
-            panel.animate().translationY(dp(700).toFloat()).setDuration(DUR_MED).withEndAction { rootFrame.removeView(panel) }.start()
-        }
-        closeBtn.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(12)
-        }
-        inner.addView(closeBtn)
-
-        scroll.addView(inner)
-        panel.addView(scroll)
-        rootFrame.addView(panel)
-        panel.animate().translationY(0f).setDuration(DUR_SLOW).setInterpolator(DecelerateInterpolator(1.8f)).start()
-        panel.setOnClickListener {
-            panel.animate().translationY(dp(700).toFloat()).setDuration(DUR_MED).withEndAction { rootFrame.removeView(panel) }.start()
-        }
-    }
 
     // ════════════════════════════════════════════════════════
     // Local records and device pairing do not require a cloud account.

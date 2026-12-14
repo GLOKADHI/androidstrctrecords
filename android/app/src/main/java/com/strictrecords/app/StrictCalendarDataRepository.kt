@@ -1,5 +1,9 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -8,6 +12,7 @@ import java.util.Date
 import java.util.GregorianCalendar
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.Executors
 
 /**
  * Read-only data repository for the StrictRecords Interactive Calendar.
@@ -19,6 +24,103 @@ object StrictCalendarDataRepository {
 
     const val TIMEZONE = "Asia/Kolkata"
     const val DEFAULT_LAUNCH_DATE = "2026-10-25"
+    private const val CALENDAR_CACHE_TTL_MS = 15_000L
+
+    private val calendarExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "StrictCalendarRepoWorker").apply { isDaemon = true }
+    }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val requestDeduplicator = InFlightRequestDeduplicator(defaultExecutor = calendarExecutor)
+
+    fun getCachedMonthDays(monthStr: String): List<MonthDaySummary>? =
+        ScreenStateCacheManager.shared.getCachedPayload<List<MonthDaySummary>>("cal:month:$monthStr")?.payload
+
+    fun getCachedDateDetails(dateStr: String): DateDetails? =
+        ScreenStateCacheManager.shared.getCachedPayload<DateDetails>("cal:date:$dateStr")?.payload
+
+    fun invalidateCache(monthOrDate: String? = null) {
+        if (monthOrDate.isNullOrBlank()) {
+            requestDeduplicator.clearAll()
+        } else {
+            ScreenStateCacheManager.shared.invalidatePayload("cal:month:$monthOrDate")
+            ScreenStateCacheManager.shared.invalidatePayload("cal:date:$monthOrDate")
+            requestDeduplicator.invalidate("cal:month:$monthOrDate")
+            requestDeduplicator.invalidate("cal:date:$monthOrDate")
+        }
+    }
+
+    /**
+     * Non-blocking stale-while-revalidate loader for month summary grid.
+     * Immediately emits cached data (if any) and coalesces concurrent DB queries off the main thread.
+     */
+    fun loadMonthDaysAsync(
+        db: StrictRecordsLocalDb,
+        monthStr: String,
+        todayDate: String = GymRoutineDates.today(db.authoritativeNowMs()),
+        forceRefresh: Boolean = false,
+        onCached: ((List<MonthDaySummary>) -> Unit)? = null,
+        onFresh: (List<MonthDaySummary>) -> Unit
+    ) {
+        getCachedMonthDays(monthStr)?.let { cached ->
+            onCached?.let { cb -> mainHandler.post { cb(cached) } }
+        }
+        requestDeduplicator.executeAsync(
+            key = "cal:month:$monthStr:$todayDate",
+            cooldownMs = if (forceRefresh) 0L else 2_000L,
+            force = forceRefresh,
+            executor = calendarExecutor,
+            onResult = { res ->
+                res.onSuccess { days ->
+                    mainHandler.post { onFresh(days) }
+                }
+            }
+        ) {
+            val fresh = loadMonthDays(db, monthStr, todayDate)
+            ScreenStateCacheManager.shared.putCachedPayload(
+                key = "cal:month:$monthStr",
+                payload = fresh,
+                softTtlMs = CALENDAR_CACHE_TTL_MS,
+                sourceLabel = "LOCAL_SQLITE"
+            )
+            fresh
+        }
+    }
+
+    /**
+     * Non-blocking stale-while-revalidate loader for single-date details.
+     */
+    fun loadDateDetailsAsync(
+        db: StrictRecordsLocalDb,
+        dateStr: String,
+        todayDate: String = GymRoutineDates.today(db.authoritativeNowMs()),
+        forceRefresh: Boolean = false,
+        onCached: ((DateDetails) -> Unit)? = null,
+        onFresh: (DateDetails) -> Unit
+    ) {
+        getCachedDateDetails(dateStr)?.let { cached ->
+            onCached?.let { cb -> mainHandler.post { cb(cached) } }
+        }
+        requestDeduplicator.executeAsync(
+            key = "cal:date:$dateStr:$todayDate",
+            cooldownMs = if (forceRefresh) 0L else 2_000L,
+            force = forceRefresh,
+            executor = calendarExecutor,
+            onResult = { res ->
+                res.onSuccess { details ->
+                    mainHandler.post { onFresh(details) }
+                }
+            }
+        ) {
+            val fresh = loadDateDetails(db, dateStr, todayDate)
+            ScreenStateCacheManager.shared.putCachedPayload(
+                key = "cal:date:$dateStr",
+                payload = fresh,
+                softTtlMs = CALENDAR_CACHE_TTL_MS,
+                sourceLabel = "LOCAL_SQLITE"
+            )
+            fresh
+        }
+    }
 
     data class MonthDaySummary(
         val date: String,                  // "YYYY-MM-DD"

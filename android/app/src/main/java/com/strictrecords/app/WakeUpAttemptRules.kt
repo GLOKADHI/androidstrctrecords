@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 object WakeUpAttemptRules {
@@ -64,4 +66,12 @@ object WakeUpAttemptRules {
         !c.audioOptional && !c.trackHashMatches -> "CONFIGURED_TRACK_MISMATCH"
         else -> null
     }
+
+    fun wakeUpAwardIdempotencyKey(accountId: String, date: String): String {
+        val cleanAcc = accountId.trim().ifBlank { "user_lok" }
+        return "wakeup_award_${cleanAcc}_${date.trim()}"
+    }
+
+    fun hasVerifiedLedgerCredit(validationStatus: String, transactionId: String?): Boolean =
+        validationStatus.trim().equals("APPROVED", ignoreCase = true) && !transactionId.isNullOrBlank()
 }

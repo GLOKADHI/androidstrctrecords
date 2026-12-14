@@ -475,6 +475,57 @@ class StrictDualCameraProctor:
                 "recent_events": self.event_manager.get_recent_events(limit=10),
             }
 
+    def ingest_structured_observation(self, observation: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        """
+        Processes an authenticated observation event from iOS or PC,
+        correlates with cross-view telemetry, and returns (should_penalize, recorded_event).
+        """
+        with self.lock:
+            source = observation.get("source_id", "UNKNOWN")
+            evt_type = observation.get("event_type", "OBSERVATION")
+            confidence = float(observation.get("confidence", 0.0))
+            ts = float(observation.get("event_timestamp_epoch", time.time()))
+
+            win_face = getattr(self.windows_proctor, "face_detected", False)
+
+            severity = "INFO"
+            description = observation.get("event_details", {}).get("description") or evt_type
+
+            if evt_type == "IOS_ORIENTATION_CHANGED":
+                severity = "INFO"
+                description = "iOS camera orientation changed."
+            elif evt_type == "IOS_FACE_NOT_VISIBLE":
+                if win_face:
+                    severity = "ADVISORY"
+                    description = "Face temporarily outside iOS camera view (PC camera verified present)."
+                else:
+                    severity = "WARNING"
+                    description = "Repeated face absence detected across camera views."
+            elif evt_type in ("IOS_CAMERA_BLOCKED", "PC_CAMERA_BLOCKED"):
+                severity = "WARNING"
+                description = f"Camera obstruction detected on {source}."
+            elif evt_type in ("IOS_EXTRA_PERSON", "PC_EXTRA_PERSON"):
+                severity = "CRITICAL" if confidence > 0.85 else "WARNING"
+                description = f"Unexpected additional person detected in {source} view."
+            elif evt_type == "IOS_TRACK_INTERRUPTED":
+                severity = "WARNING"
+                description = "iOS camera track interrupted."
+
+            candidate = {
+                "event_id": f"evt_{uuid.uuid4().hex[:10]}",
+                "camera_source_id": source,
+                "event_type": evt_type,
+                "severity": severity,
+                "detection_timestamp": ts,
+                "confidence": confidence,
+                "description": description,
+            }
+
+            should_penalize, recorded = self.event_manager.record_candidate(candidate)
+            recorded["severity"] = severity
+            recorded["description"] = description
+            return should_penalize, recorded
+
     def stop(self) -> None:
         """Stops background workers and clears resources."""
         self._ios_stop_event.set()

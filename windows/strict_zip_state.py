@@ -48,7 +48,7 @@ def _unverified(status, hardware, offline):
 
 
 def _jpeg(encoded):
-    if not isinstance(encoded, str) or not 0 < len(encoded) < 65536:
+    if not isinstance(encoded, str) or not 0 < len(encoded) < 2000000:
         return None
     try:
         image = base64.b64decode(encoded, validate=True)
@@ -235,7 +235,16 @@ def runtime_payload(status, hardware, offline=False, browser=None):
     if not unverified:
         observed['ios_camera'] = ios_camera
         observed['ios_camera_preview'] = ios_camera_preview
-    return dict(snapshot=frontend_snapshot(status, hardware, offline), status=deepcopy(status),
+    screen = observed.get('ios_screen_share') or {}
+    stamp = _number(screen.get('last_frame_epoch'))
+    fresh = stamp is not None and 0 <= time.time() - stamp < 3
+    screen_frame = _jpeg(screen.get('preview_jpeg')) if fresh else None
+    ios_screen = dict(source='IOS_FULL_SCREEN_SHARE', jpeg=screen_frame,
+        last_frame_at=stamp, receiving=fresh, width=screen.get('width'), height=screen.get('height'),
+        receive_fps=screen.get('received_fps') if fresh else 0,
+        processing_fps=screen.get('processing_fps') if fresh else 0)
+    return dict(ios_screen=ios_screen, ios_media_health=observed.get('ios_media_health', {}),
+                snapshot=frontend_snapshot(status, hardware, offline), status=deepcopy(status),
                 hardware=observed, offline=unverified, ios_camera=ios_camera, ios_camera_preview=ios_camera_preview,
                 browser=deepcopy(browser) if isinstance(browser, dict) else {},
                 endEnabled=end_enabled(status, hardware, offline))

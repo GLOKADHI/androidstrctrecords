@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.animation.ObjectAnimator
@@ -17,9 +19,12 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -69,11 +74,13 @@ object FloatingAccessibilityCountdownOverlay {
     @Volatile private var rootView: View? = null
     @Volatile private var cardContainer: FrameLayout? = null
     @Volatile private var expandedView: LinearLayout? = null
-    @Volatile private var minimizedView: FrameLayout? = null
+    @Volatile private var minimizedView: LinearLayout? = null
     @Volatile private var botViewExpanded: CompactStrictBotView? = null
     @Volatile private var botViewMinimized: CompactStrictBotView? = null
     @Volatile private var labelTextView: TextView? = null
+    @Volatile private var warningTextView: TextView? = null
     @Volatile private var countdownTextView: TextView? = null
+    @Volatile private var minimizedCountdownView: TextView? = null
     @Volatile private var subtextView: TextView? = null
     @Volatile private var pulseAnimator: ObjectAnimator? = null
 
@@ -83,9 +90,29 @@ object FloatingAccessibilityCountdownOverlay {
     @Volatile private var currentUrgencyState = UrgencyState.NORMAL
     @Volatile private var lastKnownRemainingMs = 300_000L
     @Volatile private var lastSettingsTapMs = 0L
+    @Volatile private var lastRecordedX = -1
+    @Volatile private var lastRecordedY = -1
 
     private var tickRunnable: Runnable? = null
     private var appContext: Context? = null
+
+    fun clampOverlayPosition(
+        x: Int,
+        y: Int,
+        viewWidth: Int,
+        viewHeight: Int,
+        screenWidth: Int,
+        screenHeight: Int,
+        statusBarHeight: Int,
+        navBarHeight: Int,
+        marginPx: Int
+    ): Pair<Int, Int> {
+        val minX = marginPx.coerceAtLeast(0)
+        val maxX = (screenWidth - viewWidth - marginPx).coerceAtLeast(minX)
+        val minY = (statusBarHeight + marginPx).coerceAtLeast(0)
+        val maxY = (screenHeight - viewHeight - navBarHeight - marginPx).coerceAtLeast(minY)
+        return Pair(x.coerceIn(minX, maxX), y.coerceIn(minY, maxY))
+    }
 
     // Pure logic methods for unit testing & state transitions
 
@@ -180,6 +207,7 @@ object FloatingAccessibilityCountdownOverlay {
     fun isMinimized(): Boolean = isMinimized
 
     fun showOrUpdate(context: Context, remainingMs: Long? = null) {
+        if (ExamProtectionManager.isSuspended(context) || FamilyModeManager.isFamilyModeActive(context)) { hide(); return }
         val handler = mainHandler
         if (handler != null && Looper.myLooper() != handler.looper) {
             handler.post { showOrUpdate(context, remainingMs) }
@@ -189,34 +217,67 @@ object FloatingAccessibilityCountdownOverlay {
         val app = context.applicationContext
         appContext = app
 
-        // 1. Verify overlay permission
-        if (!Settings.canDrawOverlays(app)) {
+        // 1. Verify overlay permission (SYSTEM_ALERT_WINDOW)
+        if (!AccessibilityGraceManager.canDrawOverlay(app)) {
             Log.w(TAG, "Overlay permission not granted; cannot display floating countdown")
             hide()
             return
         }
 
-        // 2. Check accessibility state - if genuinely enabled and connected, do not show
-        val isA11yEnabled = HardwareDeviceVerifier.isAccessibilityServiceEnabled(app, StrictAccessibilityService::class.java)
-        val isConnected = StrictAccessibilityService.activeInstance != null
-        if (isA11yEnabled && isConnected) {
+        // 2. Check authoritative accessibility state - only display while a genuine interruption grace/overdue episode is active
+        val snapshot = StrictAccessibilityServiceDetector.inspectSystem(app)
+        var status = AccessibilityGraceManager.getUiStatus(app)
+        if (snapshot.state == AccessibilityServiceOperationalState.ENABLED && !status.isInterrupted) {
+            hide()
+            return
+        }
+        if (snapshot.state == AccessibilityServiceOperationalState.UNKNOWN && !status.isInterrupted) {
+            hide()
+            return
+        }
+        if (!status.isInterrupted) {
+            status = AccessibilityGraceManager.checkAccessibilityState(app)
+        }
+        if (!status.isInterrupted) {
             hide()
             return
         }
 
-        val currentRemaining = remainingMs ?: run {
-            val status = AccessibilityGraceManager.getUiStatus(app)
-            status.effectiveCountdownMs
-        }
+        val currentRemaining = remainingMs?.takeIf { it != 0L || status.overdueSeconds > 0L }
+            ?: status.effectiveCountdownMs
         lastKnownRemainingMs = currentRemaining
+        runCatching { FloatingAccessibilityFlashCardOverlay.hide() }
 
         if (rootView == null) {
-            createAndAttachOverlay(app, currentRemaining)
+            createAndAttachOverlay(app, currentRemaining, status)
         } else {
-            updateViewContent(currentRemaining)
+            updateViewContent(currentRemaining, status)
         }
 
+        val currentPkg = HardwareDeviceVerifier.detectActiveForegroundApp(app)
+            ?: UsageAccessMonitor.foreground().packageName.orEmpty()
+        val screenInteractive = HardwareDeviceVerifier.isMonitoringScreenAvailable(app)
+        val inOwnApp = currentPkg.isNotBlank() && currentPkg == app.packageName
+        val shouldHideForScreen = !screenInteractive || inOwnApp || isSettingsPackage(currentPkg) || !isPackageEligible(app, currentPkg)
+        rootView?.visibility = if (shouldHideForScreen) View.GONE else View.VISIBLE
+
         startTicker()
+    }
+
+    /** Restores overlay from minimized state when StrictRecords returns to foreground. */
+    fun onAppReturnedToForeground(context: Context? = null) {
+        val handler = mainHandler
+        if (handler != null && Looper.myLooper() != handler.looper) {
+            handler.post { onAppReturnedToForeground(context) }
+            return
+        }
+        if (isMinimized) {
+            if (rootView != null) {
+                setMinimizedState(false)
+            } else {
+                isMinimized = false
+            }
+        }
     }
 
     fun hide() {
@@ -244,11 +305,16 @@ object FloatingAccessibilityCountdownOverlay {
         botViewExpanded = null
         botViewMinimized = null
         labelTextView = null
+        warningTextView = null
         countdownTextView = null
+        minimizedCountdownView = null
         subtextView = null
         windowManager = null
         isAttached = false
+        isMinimized = false
         isTemporarilyHidden = false
+        lastRecordedX = -1
+        lastRecordedY = -1
     }
 
     fun setScreenTemporarilyHidden(hidden: Boolean) {
@@ -271,34 +337,42 @@ object FloatingAccessibilityCountdownOverlay {
     }
 
     fun setMinimizedState(minimized: Boolean) {
-        if (isMinimized == minimized || rootView == null) return
+        if (isMinimized == minimized) return
         isMinimized = minimized
-
+        val root = rootView ?: return
         val context = appContext ?: return
         val density = context.resources.displayMetrics.density
 
         if (minimized) {
             expandedView?.visibility = View.GONE
             minimizedView?.visibility = View.VISIBLE
-            updateLayoutParams(width = (54 * density).toInt(), height = (54 * density).toInt())
+            updateLayoutParams(width = (122 * density).toInt(), height = (42 * density).toInt())
         } else {
             minimizedView?.visibility = View.GONE
             expandedView?.visibility = View.VISIBLE
-            updateLayoutParams(width = (172 * density).toInt(), height = (62 * density).toInt())
+            val expandedW = ((context.resources.displayMetrics.widthPixels * 0.72f).toInt())
+                .coerceIn((228 * density).toInt(), (268 * density).toInt())
+            updateLayoutParams(width = expandedW, height = ViewGroup.LayoutParams.WRAP_CONTENT)
         }
 
         updateBorder(currentUrgencyState)
+        root.invalidate()
     }
 
     // Window Creation & Layout
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun createAndAttachOverlay(context: Context, remainingMs: Long) {
+    private fun createAndAttachOverlay(
+        context: Context,
+        remainingMs: Long,
+        initialStatus: AccessibilityGraceManager.AccessibilityStatus
+    ) {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
         windowManager = wm
 
-        val density = context.resources.displayMetrics.density
-        fun dp(v: Float) = (v * density).toInt()
+        val dm = context.resources.displayMetrics
+        val density = dm.density
+        fun dp(v: Float) = (v * density).toInt().coerceAtLeast(1)
 
         val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -307,13 +381,29 @@ object FloatingAccessibilityCountdownOverlay {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val initialWidth = if (isMinimized) dp(54f) else dp(172f)
-        val initialHeight = if (isMinimized) dp(54f) else dp(62f)
+        val expandedW = (dm.widthPixels * 0.72f).toInt().coerceIn(dp(228f), dp(268f))
+        val initialWidth = if (isMinimized) dp(122f) else expandedW
+        val initialHeight = if (isMinimized) dp(42f) else ViewGroup.LayoutParams.WRAP_CONTENT
+        val approxHeight = if (isMinimized) dp(42f) else dp(138f)
 
-        // Calculate status bar inset so overlay stays clearly below system status bar and cutouts
         val statusBarHeight = getStatusBarHeight(context)
-        val topMargin = statusBarHeight + dp(8f)
-        val rightMargin = dp(12f)
+        val navBarHeight = getNavigationBarHeight(context)
+        val marginPx = dp(10f)
+        val defaultX = (dm.widthPixels - initialWidth - dp(12f)).coerceAtLeast(marginPx)
+        val defaultY = statusBarHeight + dp(10f)
+        val startX = if (lastRecordedX >= 0) lastRecordedX else defaultX
+        val startY = if (lastRecordedY >= 0) lastRecordedY else defaultY
+        val clamped = clampOverlayPosition(
+            x = startX,
+            y = startY,
+            viewWidth = initialWidth,
+            viewHeight = approxHeight,
+            screenWidth = dm.widthPixels,
+            screenHeight = dm.heightPixels,
+            statusBarHeight = statusBarHeight,
+            navBarHeight = navBarHeight,
+            marginPx = marginPx
+        )
 
         val params = WindowManager.LayoutParams(
             initialWidth,
@@ -324,109 +414,231 @@ object FloatingAccessibilityCountdownOverlay {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.END
-            x = rightMargin
-            y = topMargin
+            gravity = Gravity.TOP or Gravity.START
+            x = clamped.first
+            y = clamped.second
         }
 
-        // Card Container
-        val card = FrameLayout(context).apply {
+        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.coerceAtLeast(dp(6f))
+        val card = object : FrameLayout(context) {
+            private var downRawX = 0f
+            private var downRawY = 0f
+            private var startLpX = 0
+            private var startLpY = 0
+            private var dragging = false
+
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downRawX = ev.rawX
+                        downRawY = ev.rawY
+                        startLpX = params.x
+                        startLpY = params.y
+                        dragging = false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = kotlin.math.abs(ev.rawX - downRawX)
+                        val dy = kotlin.math.abs(ev.rawY - downRawY)
+                        if (dx > touchSlop || dy > touchSlop) {
+                            dragging = true
+                            return true
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
+                }
+                return super.onInterceptTouchEvent(ev)
+            }
+
+            @SuppressLint("ClickableViewAccessibility")
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downRawX = event.rawX
+                        downRawY = event.rawY
+                        startLpX = params.x
+                        startLpY = params.y
+                        dragging = false
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = (event.rawX - downRawX).toInt()
+                        val dy = (event.rawY - downRawY).toInt()
+                        if (!dragging && (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop)) {
+                            dragging = true
+                        }
+                        if (dragging) {
+                            val vw = width.takeIf { it > 0 } ?: initialWidth
+                            val vh = height.takeIf { it > 0 } ?: approxHeight
+                            val curDm = context.resources.displayMetrics
+                            val pos = clampOverlayPosition(
+                                x = startLpX + dx,
+                                y = startLpY + dy,
+                                viewWidth = vw,
+                                viewHeight = vh,
+                                screenWidth = curDm.widthPixels,
+                                screenHeight = curDm.heightPixels,
+                                statusBarHeight = getStatusBarHeight(context),
+                                navBarHeight = getNavigationBarHeight(context),
+                                marginPx = marginPx
+                            )
+                            params.x = pos.first
+                            params.y = pos.second
+                            lastRecordedX = pos.first
+                            lastRecordedY = pos.second
+                            runCatching { wm.updateViewLayout(this, params) }
+                        }
+                        return true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!dragging && isMinimized) {
+                            toggleMinimize()
+                        }
+                        dragging = false
+                        return true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        dragging = false
+                        return true
+                    }
+                }
+                return super.onTouchEvent(event)
+            }
+        }.apply {
             clipChildren = false
             clipToPadding = false
         }
         cardContainer = card
 
-        // 1. Expanded layout (Horizontal pill: Robot | Labels & Countdown & Subtext | Minimize Chevron)
+        // 1. Expanded layout (Compact floating timer card with [Open Settings] + [Minimize])
         val expanded = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6f), dp(4f), dp(8f), dp(4f))
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
             visibility = if (isMinimized) View.GONE else View.VISIBLE
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { handlePillTap(context) }
         }
         expandedView = expanded
 
-        // Crowned Robot Head
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(4f)
+            }
+        }
         val botExpanded = CompactStrictBotView(context).apply {
-            val botSize = dp(40f)
+            val botSize = dp(24f)
             layoutParams = LinearLayout.LayoutParams(botSize, botSize).apply {
                 marginEnd = dp(6f)
             }
         }
         botViewExpanded = botExpanded
-        expanded.addView(botExpanded)
-
-        // Text Column
-        val textLayout = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f)
-        }
+        headerRow.addView(botExpanded)
 
         val label = TextView(context).apply {
-            text = "ACCESSIBILITY OFF"
-            textSize = 9.5f
-            setTextColor(Color.parseColor("#CAD7E2"))
+            text = "STRICTRECORDS — ACCESSIBILITY OFF"
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#E2E8F0"))
             setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
             includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f)
         }
         labelTextView = label
-        textLayout.addView(label)
+        headerRow.addView(label)
+        expanded.addView(headerRow)
+
+        val warnLine = TextView(context).apply {
+            text = "⚠ Enable Accessibility"
+            textSize = 12f
+            setTextColor(Color.parseColor("#FDE68A"))
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(3f)
+            }
+        }
+        warningTextView = warnLine
+        expanded.addView(warnLine)
 
         val countdown = TextView(context).apply {
-            text = formatCountdown(remainingMs)
-            textSize = 16.5f
+            text = "Time remaining: ${formatCountdown(remainingMs)}"
+            textSize = 15.5f
             setTextColor(UrgencyState.NORMAL.textColor)
             setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
             includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(2f)
+            }
         }
         countdownTextView = countdown
-        textLayout.addView(countdown)
+        expanded.addView(countdown)
 
         val subtext = TextView(context).apply {
             text = formatSubtext(remainingMs, UrgencyState.NORMAL)
-            textSize = 9.5f
+            textSize = 10f
             setTextColor(UrgencyState.NORMAL.textColor)
             setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
             includeFontPadding = false
             visibility = if (text.isNotBlank()) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6f)
+            }
         }
         subtextView = subtext
-        textLayout.addView(subtext)
+        expanded.addView(subtext)
 
-        expanded.addView(textLayout)
-
-        // Chevron minimize button
-        val chevronContainer = FrameLayout(context).apply {
-            val chevronSize = dp(24f)
-            layoutParams = LinearLayout.LayoutParams(chevronSize, chevronSize).apply {
-                marginStart = dp(4f)
+        val actionsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4f)
             }
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.argb(38, 255, 255, 255))
-            }
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { toggleMinimize() }
         }
 
-        val chevronText = TextView(context).apply {
-            text = "⌄"
-            textSize = 15f
+        val openSettingsBtn = Button(context).apply {
+            text = "Open Settings"
+            isAllCaps = false
+            textSize = 11.5f
             setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
+            minHeight = dp(32f)
+            minimumHeight = dp(32f)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10f).toFloat()
+                setColor(Color.parseColor("#0284C7"))
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(32f), 1.3f).apply {
+                marginEnd = dp(6f)
+            }
+            setOnClickListener { openAccessibilitySettings(context) }
         }
-        chevronContainer.addView(chevronText)
-        expanded.addView(chevronContainer)
+        actionsRow.addView(openSettingsBtn)
 
-        card.addView(expanded, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val minimizeBtn = Button(context).apply {
+            text = "Minimize"
+            isAllCaps = false
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD))
+            setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
+            minHeight = dp(32f)
+            minimumHeight = dp(32f)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10f).toFloat()
+                setColor(Color.parseColor("#26FFFFFF"))
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(32f), 1.0f)
+            setOnClickListener { setMinimizedState(true) }
+        }
+        actionsRow.addView(minimizeBtn)
+        expanded.addView(actionsRow)
 
-        // 2. Minimized layout (Circular/Square pill with just the crowned robot head)
-        val minimized = FrameLayout(context).apply {
+        card.addView(expanded, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        // 2. Minimized layout (Compact floating countdown pill; tap to expand, countdown stays live)
+        val minimized = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8f), dp(4f), dp(10f), dp(4f))
             visibility = if (isMinimized) View.VISIBLE else View.GONE
             isClickable = true
             isFocusable = true
@@ -435,19 +647,41 @@ object FloatingAccessibilityCountdownOverlay {
         minimizedView = minimized
 
         val botMinimized = CompactStrictBotView(context).apply {
-            val botSize = dp(38f)
-            layoutParams = FrameLayout.LayoutParams(botSize, botSize, Gravity.CENTER)
+            val botSize = dp(24f)
+            layoutParams = LinearLayout.LayoutParams(botSize, botSize).apply {
+                marginEnd = dp(6f)
+            }
         }
         botViewMinimized = botMinimized
         minimized.addView(botMinimized)
 
+        val minTimer = TextView(context).apply {
+            text = "⚠ ${formatCountdown(remainingMs)}"
+            textSize = 12.5f
+            setTextColor(UrgencyState.NORMAL.textColor)
+            setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+            includeFontPadding = false
+        }
+        minimizedCountdownView = minTimer
+        minimized.addView(minTimer)
+
         card.addView(minimized, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
+        if (rootView != null) {
+            updateViewContent(remainingMs, initialStatus)
+            return
+        }
         try {
             wm.addView(card, params)
             rootView = card
             isAttached = true
-            updateViewContent(remainingMs)
+            updateViewContent(remainingMs, initialStatus)
+        } catch (e: WindowManager.BadTokenException) {
+            Log.w(TAG, "BadTokenException attaching floating overlay (overlay permission/window unavailable): ${e.message}")
+            hide()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException attaching floating overlay: ${e.message}")
+            hide()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to attach floating overlay to window manager: ${e.message}")
             hide()
@@ -457,9 +691,28 @@ object FloatingAccessibilityCountdownOverlay {
     private fun updateLayoutParams(width: Int, height: Int) {
         val root = rootView ?: return
         val wm = windowManager ?: return
+        val context = appContext ?: return
         val params = root.layoutParams as? WindowManager.LayoutParams ?: return
+        val dm = context.resources.displayMetrics
+        val marginPx = (10f * dm.density).toInt().coerceAtLeast(1)
+        val approxHeight = if (height > 0) height else (138f * dm.density).toInt()
+        val clamped = clampOverlayPosition(
+            x = params.x,
+            y = params.y,
+            viewWidth = width,
+            viewHeight = approxHeight,
+            screenWidth = dm.widthPixels,
+            screenHeight = dm.heightPixels,
+            statusBarHeight = getStatusBarHeight(context),
+            navBarHeight = getNavigationBarHeight(context),
+            marginPx = marginPx
+        )
         params.width = width
         params.height = height
+        params.x = clamped.first
+        params.y = clamped.second
+        lastRecordedX = clamped.first
+        lastRecordedY = clamped.second
         try {
             wm.updateViewLayout(root, params)
         } catch (e: Exception) {
@@ -470,26 +723,48 @@ object FloatingAccessibilityCountdownOverlay {
     private fun updateBorder(urgency: UrgencyState) {
         val card = cardContainer ?: return
         val density = card.resources.displayMetrics.density
-        val cornerRadius = if (isMinimized) 27f * density else 24f * density
-        val strokeWidth = (1.5f * density).toInt()
+        val cornerRadius = if (isMinimized) 21f * density else 18f * density
+        val strokeWidth = (1.5f * density).toInt().coerceAtLeast(1)
 
         val bg = GradientDrawable().apply {
-            setColor(Color.argb(230, 10, 16, 29)) // dark translucent (#E60A101D)
+            setColor(Color.argb(236, 10, 16, 29)) // dark translucent (#EC0A101D)
             this.cornerRadius = cornerRadius
             setStroke(strokeWidth, urgency.borderColor)
         }
         card.background = bg
     }
 
-    private fun updateViewContent(remainingMs: Long) {
+    private fun updateViewContent(
+        remainingMs: Long,
+        status: AccessibilityGraceManager.AccessibilityStatus? = null
+    ) {
         val urgency = getUrgencyState(remainingMs)
         val timeString = formatCountdown(remainingMs)
         val sublineText = formatSubtext(remainingMs, urgency)
+        val missingType = status?.missingAccessType ?: AccessibilityGraceManager.MISSING_TYPE_ACCESSIBILITY
 
-        // Update labels and text
-        labelTextView?.text = "ACCESSIBILITY OFF"
-        countdownTextView?.text = timeString
-        countdownTextView?.setTextColor(urgency.textColor)
+        labelTextView?.text = when (missingType) {
+            AccessibilityGraceManager.MISSING_TYPE_USAGE_ACCESS -> "STRICTRECORDS — USAGE ACCESS OFF"
+            AccessibilityGraceManager.MISSING_TYPE_BOTH -> "STRICTRECORDS — PERMISSIONS OFF"
+            else -> "STRICTRECORDS — ACCESSIBILITY OFF"
+        }
+
+        warningTextView?.text = when {
+            remainingMs <= 0L && (status?.recordedPenaltyPoints ?: 0) > 0 ->
+                "⚠ Penalty Active (-${status?.recordedPenaltyPoints} pt)"
+            missingType == AccessibilityGraceManager.MISSING_TYPE_USAGE_ACCESS -> "⚠ Enable Usage Access"
+            missingType == AccessibilityGraceManager.MISSING_TYPE_BOTH -> "⚠ Enable Accessibility & Usage Access"
+            else -> "⚠ Enable Accessibility"
+        }
+
+        countdownTextView?.apply {
+            text = if (remainingMs > 0L) "Time remaining: $timeString" else "Overdue: $timeString"
+            setTextColor(urgency.textColor)
+        }
+        minimizedCountdownView?.apply {
+            text = "⚠ $timeString"
+            setTextColor(urgency.textColor)
+        }
 
         subtextView?.text = sublineText
         subtextView?.setTextColor(urgency.textColor)
@@ -570,13 +845,24 @@ object FloatingAccessibilityCountdownOverlay {
                     return
                 }
 
-                // 1. Verify accessibility recovery
-                val isA11yEnabled = HardwareDeviceVerifier.isAccessibilityServiceEnabled(app, StrictAccessibilityService::class.java)
-                val isConnected = StrictAccessibilityService.activeInstance != null
-                if (isA11yEnabled && isConnected) {
-                    Log.i(TAG, "Accessibility restored and connected. Removing floating overlay.")
+                // 1. Verify overlay permission & authoritative accessibility recovery
+                if (!AccessibilityGraceManager.canDrawOverlay(app)) {
                     hide()
                     return
+                }
+                val snapshot = StrictAccessibilityServiceDetector.inspectSystem(app)
+                val preStatus = AccessibilityGraceManager.getUiStatus(app)
+                if (snapshot.state == AccessibilityServiceOperationalState.ENABLED) {
+                    val afterStatus = if (preStatus.isInterrupted) {
+                        AccessibilityGraceManager.checkAccessibilityState(app)
+                    } else {
+                        preStatus
+                    }
+                    if (!afterStatus.isInterrupted) {
+                        Log.i(TAG, "Accessibility restored and connected. Removing floating overlay.")
+                        hide()
+                        return
+                    }
                 }
 
                 // 2. Query active foreground app to check eligibility / settings exclusion
@@ -584,7 +870,8 @@ object FloatingAccessibilityCountdownOverlay {
                     ?: UsageAccessMonitor.foreground().packageName.orEmpty()
 
                 val screenInteractive = HardwareDeviceVerifier.isMonitoringScreenAvailable(app)
-                val shouldHideForScreen = !screenInteractive || isSettingsPackage(currentPkg) || !isPackageEligible(app, currentPkg)
+                val inOwnApp = currentPkg.isNotBlank() && currentPkg == app.packageName
+                val shouldHideForScreen = !screenInteractive || inOwnApp || isSettingsPackage(currentPkg) || !isPackageEligible(app, currentPkg)
 
                 if (shouldHideForScreen) {
                     if (rootView?.visibility != View.GONE) {
@@ -601,7 +888,7 @@ object FloatingAccessibilityCountdownOverlay {
                 val effectiveMs = status.effectiveCountdownMs
                 lastKnownRemainingMs = effectiveMs
 
-                updateViewContent(effectiveMs)
+                updateViewContent(effectiveMs, status)
 
                 // 4. Trigger centered warning overlay when grace period completes (at 00:00 and overdue)
                 if (effectiveMs <= 0L && !shouldHideForScreen && currentPkg.isNotBlank() &&
@@ -629,10 +916,9 @@ object FloatingAccessibilityCountdownOverlay {
 
         if (status.effectiveCountdownMs <= 0L && currentPkg.isNotBlank() &&
             TargetAppMonitoringPolicy.isTargetPackage(currentPkg)) {
-            // Overdue state: reopen centered warning modal
+            // Overdue state over target app: reopen centered warning modal
             AccessibilityWarningOverlay.showOrUpdate(app, currentPkg)
         } else {
-            // Grace state or general tap: proceed directly to Android settings
             openAccessibilitySettings(context)
         }
     }
@@ -642,16 +928,28 @@ object FloatingAccessibilityCountdownOverlay {
         if (now - lastSettingsTapMs < 1000L) return
         lastSettingsTapMs = now
 
+        val app = context.applicationContext
+        val status = AccessibilityGraceManager.getUiStatus(app)
+        val action = if (status.missingAccessType == AccessibilityGraceManager.MISSING_TYPE_USAGE_ACCESS) {
+            Settings.ACTION_USAGE_ACCESS_SETTINGS
+        } else {
+            Settings.ACTION_ACCESSIBILITY_SETTINGS
+        }
+
         try {
-            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            val intent = Intent(action).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
-            context.startActivity(intent)
-            Toast.makeText(context, "StrictRecords • Turn ON Accessibility to resume monitoring", Toast.LENGTH_SHORT).show()
+            app.startActivity(intent)
+            Toast.makeText(
+                app,
+                "StrictRoutines • Turn ON Accessibility (if Restricted: App Info → ⋮ → Allow restricted settings)",
+                Toast.LENGTH_LONG
+            ).show()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to launch accessibility settings: ${e.message}")
             try {
-                context.startActivity(Intent(Settings.ACTION_SETTINGS).apply {
+                app.startActivity(Intent(Settings.ACTION_SETTINGS).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 })
             } catch (_: Exception) {}
@@ -666,5 +964,15 @@ object FloatingAccessibilityCountdownOverlay {
         }
         val density = context.resources.displayMetrics.density
         return if (result > 0) result else (32 * density).toInt()
+    }
+
+    private fun getNavigationBarHeight(context: Context): Int {
+        var result = 0
+        val resourceId = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        if (resourceId > 0) {
+            result = context.resources.getDimensionPixelSize(resourceId)
+        }
+        val density = context.resources.displayMetrics.density
+        return if (result > 0) result else (48 * density).toInt()
     }
 }

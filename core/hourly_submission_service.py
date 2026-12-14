@@ -512,6 +512,10 @@ class HourlySubmissionService:
                     "sha256": sha256_hash,
                     "dhash": dhash_val,
                     "ahash": ahash_val,
+                    "verified_place_id": str(payload.get("verified_place_id") or payload.get("gym_place_id") or payload.get("destination_place_id") or ""),
+                    "origin_place_id": str(payload.get("origin_place_id") or ""),
+                    "require_location": bool(payload.get("require_location", False)),
+                    "location_context": payload.get("location_context") if isinstance(payload.get("location_context"), dict) else None,
                 }
                 conn.execute(
                     "INSERT INTO evidence_files (evidence_id, date, is_dev_mode, record_type, related_record_id, file_path, timestamp, device_id, file_size_bytes, sha256_hash, metadata_json, is_deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
@@ -669,6 +673,10 @@ class HourlySubmissionService:
                     "hour_slot": hour_slot,
                     "has_evidence": True,
                     "reconciled_offline": False,
+                    "verified_place_id": str(payload.get("verified_place_id") or payload.get("gym_place_id") or payload.get("destination_place_id") or ""),
+                    "origin_place_id": str(payload.get("origin_place_id") or ""),
+                    "require_location": bool(payload.get("require_location", False)),
+                    "location_context": payload.get("location_context") if isinstance(payload.get("location_context"), dict) else None,
                 }
                 if strict_binding:
                     event_payload['strict_session_id'] = strict_binding['session_id']

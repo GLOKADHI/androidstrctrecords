@@ -142,6 +142,29 @@ async def redeem(client, store):
     return await response.json()
 
 
+def test_media_heartbeat_requires_auth_and_acknowledges_bound_identity(tmp_path, monkeypatch):
+    from windows.strict_ios_media_health import IOSMediaHealthManager
+    IOSMediaHealthManager.reset_instance()
+    async def run():
+        async with harness(tmp_path, monkeypatch) as (client, gateway, store):
+            response = await client.post('/ios-camera/heartbeat', headers=headers(),
+                json={'heartbeat_seq': 1, 'sources': {}})
+            assert response.status == 401
+            binding = await redeem(client, store)
+            body = dict(credential=binding['camera_credential'], heartbeat_seq=1,
+                connection_generation=1, session_id='untrusted-session', device_id='untrusted-device',
+                sources={'IOS_FRONT_CAMERA':dict(user_sharing_enabled=True)})
+            response = await client.post('/ios-camera/heartbeat', headers=headers(), json=body)
+            ack = await response.json()
+            assert ack['heartbeat_seq'] == 1 and ack['device_id'] == binding['camera_id']
+            actual = IOSMediaHealthManager.get_instance().get_source_diagnostics('IOS_FRONT_CAMERA')['last_heartbeat']
+            assert actual['session_id'] == 'session_real' and actual['device_id'] == binding['camera_id']
+            assert actual['session_id'] != body['session_id']
+            response = await client.post('/ios-camera/media-stopped', headers=headers(), json={})
+            assert response.status in (401, 404)
+    asyncio.run(run())
+
+
 def test_missing_config_and_insecure_config_never_start_camera():
     assert camera_configuration({})['configured'] is False
     base = {'STRICTRECORDS_IOS_CAMERA_ORIGIN': ORIGIN,
@@ -308,6 +331,108 @@ def test_authenticated_wss_signaling_does_not_claim_media_and_allows_stop(tmp_pa
     asyncio.run(run())
 
 
+def test_receiver_failure_has_distinct_close_code_and_sanitized_trace(tmp_path, monkeypatch):
+    async def run():
+        async with harness(tmp_path, monkeypatch) as (client, gateway, store):
+            events = []
+            gateway.config['diagnostic_sink'] = events.append
+            binding = await redeem(client, store)
+            async def failed_offer(*args, **kwargs):
+                raise RuntimeError('private-sdp-and-secret-must-not-be-logged')
+            gateway.receiver.offer = failed_offer
+            ws = await client.ws_connect('/ios-camera/signaling', headers=headers())
+            await ws.send_json({'type': 'authenticate', 'credential': binding['camera_credential']})
+            assert (await ws.receive_json())['type'] == 'authenticated'
+            await ws.send_json({'type': 'offer', 'sdp': 'private-offer'})
+            closed = await asyncio.wait_for(ws.receive(), 2)
+            assert closed.type == WSMsgType.CLOSE and closed.data == 1011
+            assert any(e.get('event') == 'receiver_failed' and e.get('error_name') == 'RuntimeError' for e in events)
+            serialized = json.dumps(events)
+            assert binding['camera_credential'] not in serialized
+            assert 'private-offer' not in serialized and 'private-sdp' not in serialized
+            await ws.close()
+    asyncio.run(run())
+
+
+def test_signaling_rate_limit_is_identifiable_in_diagnostics(tmp_path, monkeypatch):
+    async def run():
+        async with harness(tmp_path, monkeypatch) as (client, gateway, store):
+            events = []
+            gateway.config['diagnostic_sink'] = events.append
+            binding = await redeem(client, store)
+            ws = await client.ws_connect('/ios-camera/signaling', headers=headers())
+            await ws.send_json({'type': 'authenticate', 'credential': binding['camera_credential']})
+            await ws.receive_json()
+            for _ in range(101):
+                await ws.send_json({'type': 'stage_event', 'stage': 'test_frame_confirmation'})
+            closed = await asyncio.wait_for(ws.receive(), 3)
+            assert closed.type == WSMsgType.CLOSE and closed.data == 4003
+            assert any(e.get('event') == 'signaling_rate_exceeded' for e in events)
+            await ws.close()
+    asyncio.run(run())
+
+
+def test_early_ice_does_not_crash_signaling_before_the_first_offer(tmp_path, monkeypatch):
+    async def run():
+        async with harness(tmp_path, monkeypatch) as (client, gateway, store):
+            binding = await redeem(client, store)
+            ws = await client.ws_connect('/ios-camera/signaling', headers=headers())
+            await ws.send_json({'type': 'authenticate', 'credential': binding['camera_credential']})
+            await ws.receive_json()
+            await ws.send_json({'type': 'candidate', 'candidate': {'candidate': 'test-early-ice'}})
+            await ws.send_json({'type': 'offer', 'sdp': 'valid-test-offer'})
+            assert (await asyncio.wait_for(ws.receive_json(), 2))['type'] == 'answer'
+            assert any(event[0] == 'candidate' for event in gateway.receiver.events)
+            await ws.close()
+    asyncio.run(run())
+
+
+def test_timer_heartbeat_after_sdp_answer_keeps_video_signaling_open(tmp_path, monkeypatch):
+    async def run():
+        async with harness(tmp_path, monkeypatch) as (client, gateway, store):
+            selected = []
+            def authoritative_timer(pid, account):
+                selected.append((pid, account))
+                return {'session_id': 'real-study-id', 'remaining_seconds': 321, 'running': True}
+            gateway.manager._companion_timer = authoritative_timer
+            binding = await redeem(client, store)
+            ws = await client.ws_connect('/ios-camera/signaling', headers=headers())
+            await ws.send_json({'type': 'authenticate', 'credential': binding['camera_credential']})
+            await ws.receive_json()
+            await ws.send_json({'type': 'offer', 'sdp': 'valid-test-offer'})
+            assert (await ws.receive_json())['type'] == 'answer'
+            await ws.send_json({'type': 'IOS_TIMER_HEARTBEAT', 'sequence_number': 7,
+                                'session_id': 'untrusted-other-session', 'device_id': 'untrusted-device'})
+            ack = await asyncio.wait_for(ws.receive_json(), 2)
+            assert ack['type'] == 'IOS_TIMER_HEARTBEAT_ACK' and ack['success'] is True
+            assert ack['authoritative_timer_state']['remaining_seconds'] == 321
+            assert ack['session_id'] == 'real-study-id' and ack['sequence_number'] == 7
+            assert selected == [('prep_test', 'account')]
+            await ws.send_json({'type': 'offer', 'sdp': 'still-connected-offer'})
+            assert (await ws.receive_json())['type'] == 'answer'
+            await ws.close()
+    asyncio.run(run())
+
+
+def test_timer_poll_failure_does_not_close_camera_signaling(tmp_path, monkeypatch):
+    async def run():
+        async with harness(tmp_path, monkeypatch) as (client, gateway, store):
+            def unavailable(*args):
+                raise RuntimeError('private details')
+            gateway.manager._companion_timer = unavailable
+            binding = await redeem(client, store)
+            ws = await client.ws_connect('/ios-camera/signaling', headers=headers())
+            await ws.send_json({'type': 'authenticate', 'credential': binding['camera_credential']})
+            await ws.receive_json()
+            await ws.send_json({'type': 'IOS_TIMER_HEARTBEAT', 'sequence_number': 1})
+            ack = await ws.receive_json()
+            assert ack['success'] is False and ack['authoritative_timer_state'] == {}
+            await ws.send_json({'type': 'offer', 'sdp': 'still-connected-offer'})
+            assert (await ws.receive_json())['type'] == 'answer'
+            await ws.close()
+    asyncio.run(run())
+
+
 def test_rotated_credentials_refresh_receiver_turn_and_cleanup_invalid_old_secret(tmp_path, monkeypatch):
     async def run():
         counter = [0]
@@ -331,15 +456,15 @@ def test_rotated_credentials_refresh_receiver_turn_and_cleanup_invalid_old_secre
             assert answer['type'] == 'answer'
             assert gateway.receiver.ice_servers != first_ice
             assert any(event[:2] == ('reauthorize', rotated['camera_credential']) for event in gateway.receiver.events)
-            # Rotate again without WSS reauth. Closing this socket must release its
-            # receiver even though its old credential can no longer authenticate.
+            # Rotation changes the bearer, not the authenticated media registration.
+            # Losing the control socket must retain still-authorized media.
             store.rotate(rotated['camera_credential'])
             await ws.close()
             for _ in range(20):
                 if binding['camera_id'] not in gateway.sockets:
                     break
                 await asyncio.sleep(.01)
-            assert any(event[:2] == ('stop_camera', binding['camera_id']) for event in gateway.receiver.events)
+            assert not any(event[:2] == ('stop_camera', binding['camera_id']) for event in gateway.receiver.events)
     asyncio.run(run())
 
 

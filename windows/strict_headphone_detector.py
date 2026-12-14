@@ -256,6 +256,7 @@ class StrictHeadphoneDetector:
     def reset_session(self) -> None:
         """Resets violation counts for a new session."""
         with self._lock:
+            self._positive_samples = 0
             self.violations_count = 0
             self.current_violation = None
             self.is_paused_for_headphone = False
@@ -394,9 +395,11 @@ class StrictHeadphoneDetector:
                             )
                 self._prev_bt_devices = current_bt_set
 
+                if not res.get('prohibited_connected'): self._positive_samples = 0
                 if res.get('prohibited_connected'):
                     self._clean_samples_count = 0
-                    if not self.is_paused_for_headphone:
+                    self._positive_samples = getattr(self, '_positive_samples', 0) + 1
+                    if not self.is_paused_for_headphone and self._positive_samples >= 2:
                         self.violations_count += 1
                         self.is_paused_for_headphone = True
                         if self.integrity is not None:
@@ -415,6 +418,7 @@ class StrictHeadphoneDetector:
                         evidence_sources=res.get('evidence_sources', [])
                     )
                 elif self.is_paused_for_headphone:
+                    self._positive_samples = 0
                     self._clean_samples_count += 1
                     if self._clean_samples_count >= 2:
                         self.is_paused_for_headphone = False
@@ -427,6 +431,7 @@ class StrictHeadphoneDetector:
                                 source='AUDIO_ENFORCEMENT'
                             )
             else:
+                self._positive_samples = 0
                 self._clean_samples_count = 0
             self._snapshot = dict(res, violations_count=self.violations_count, is_paused=self.is_paused_for_headphone)
             self._last_sample = time.monotonic()

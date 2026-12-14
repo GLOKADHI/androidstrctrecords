@@ -111,22 +111,17 @@ class TaufaAiDemoTest {
     }
 
     @Test
-    fun testDemoDuplicateDetectionAgainstReferenceImages() {
-        val refImg = "Reference Image Data From Prior Occurrence".toByteArray(Charsets.UTF_8)
-        val res = TaufaAiValidator.runDemoValidation(
-            context = null,
-            category = "STUDY",
-            description = "Studied algorithms textbook chapter on graph traversal depth first and breadth first search.",
-            images = listOf(refImg.copyOf()),
-            referenceImages = listOf(refImg),
-            referenceSubmissionIds = listOf("ref_sub_prior_101"),
-            checkDuplicate = true
-        )
-        assertTrue(res.success)
-        assertEquals(0, res.score)
-        assertEquals("REJECTED", res.validatorStatus)
-        assertNotNull(res.duplicateResult)
-        assertTrue(res.duplicateResult!!.duplicateDetected)
+    fun testHistoricalReuseIsFlaggedForContextualReview() {
+        val image = "Reference Image Data From Prior Occurrence".toByteArray(Charsets.UTF_8)
+        val result = TaufaAiValidator.checkDuplicateEvidence(
+            context = null, submissionId = "new_occurrence", category = "STUDY",
+            description = "Studied graph traversal", images = listOf(image),
+            historicalSha256s = mapOf("prior_occurrence" to TaufaAiValidator.computeSha256(image)),
+            taskType = "HOURLY")
+        assertEquals("EXACT_REUSE_FLAGGED", result.validatorStatus)
+        assertEquals("prior_occurrence", result.matchedSubmissionId)
+        assertTrue(result.reviewRequired)
+        assertFalse("Reuse is a contextual-review flag, not an automatic rejection", result.duplicateDetected)
     }
 
     @Test

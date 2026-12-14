@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.AlertDialog
@@ -207,22 +209,11 @@ object MiFitnessSleepController {
             TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), activity.resources.displayMetrics
         ).toInt()
 
+        val p = EverydayTropicalTheme.palette(activity)
         val date = db.nowDate()
         val telemetry = getSleepCardTelemetry(db, date, isDevMode)
 
-        return LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = dp(12)
-            setPadding(pad, pad, pad, pad)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#161B22"))
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), Color.parseColor("#30363D"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-
+        return TropicalDesignComponents.standardCard(activity, paddingDp = 16f, cornerDp = 16f, bottomMarginDp = 10f).apply {
             // Header Row: Title & Points Pill
             val headerRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -231,16 +222,12 @@ object MiFitnessSleepController {
             }
 
             val iconBox = FrameLayout(activity).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { rightMargin = dp(10) }
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#0D2322"))
-                    cornerRadius = dp(8).toFloat()
-                    setStroke(dp(1), Color.parseColor("#1E3F3B"))
-                }
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(12) }
+                background = TropicalDesignComponents.cardDrawable(activity, fillHex = p.tealSoft, strokeHex = p.border, cornerDp = 12f)
             }
             iconBox.addView(TextView(activity).apply {
                 text = "🌙"
-                textSize = 15f
+                textSize = 18f
                 gravity = Gravity.CENTER
                 layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             })
@@ -248,82 +235,67 @@ object MiFitnessSleepController {
 
             val titleCol = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = dp(8)
+                }
             }
             titleCol.addView(TextView(activity).apply {
-                text = "UPLOAD SLEEP DATA"
-                textSize = 12f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
-                letterSpacing = 0.04f
+                text = "Upload Sleep Data"
+                textSize = EverydayTropicalTheme.Typography.CARD_TITLE_SP
+                typeface = EverydayTropicalTheme.sansBold(activity)
+                setTextColor(Color.parseColor(p.textPrimary))
             })
             titleCol.addView(TextView(activity).apply {
                 text = "Mi Fitness / Xiaomi Smartwatch Sleep Report"
-                textSize = 10f
-                setTextColor(Color.parseColor("#8B949E"))
+                textSize = EverydayTropicalTheme.Typography.METADATA_SP
+                typeface = EverydayTropicalTheme.sansRegular(activity)
+                setTextColor(Color.parseColor(p.textSecondary))
             })
             headerRow.addView(titleCol)
 
-            // Status Badge
-            val statusBadge = TextView(activity).apply {
-                text = telemetry.statusLabel
-                textSize = 10f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor(telemetry.statusColorHex))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#21262D"))
-                    cornerRadius = dp(99).toFloat()
-                    setStroke(dp(1), Color.parseColor(telemetry.statusColorHex))
-                }
-                setPadding(dp(8), dp(3), dp(8), dp(3))
+            val tone = when (telemetry.status) {
+                "APPROVED", "PARTIALLY_AWARDED", "ALREADY_AWARDED" -> TropicalDesignComponents.BadgeTone.SUCCESS
+                "REJECTED" -> TropicalDesignComponents.BadgeTone.ERROR
+                "DEADLINE_PASSED" -> TropicalDesignComponents.BadgeTone.NEUTRAL
+                "EVALUATING" -> TropicalDesignComponents.BadgeTone.GOLD
+                else -> TropicalDesignComponents.BadgeTone.WARNING
             }
-            headerRow.addView(statusBadge)
+            headerRow.addView(TropicalDesignComponents.statusIndicator(activity, telemetry.statusLabel, tone))
             addView(headerRow)
 
             // Info & Rules Row
-            val infoRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(8), 0, dp(4))
-            }
-            infoRow.addView(TextView(activity).apply {
-                text = "⚡ Bonus: up to 5 pts   •   ⏰ Deadline: 12:00 PM"
-                textSize = 11f
-                typeface = android.graphics.Typeface.MONOSPACE
-                setTextColor(Color.parseColor("#7EE787"))
+            addView(TextView(activity).apply {
+                text = "Bonus: up to 5 pts  ·  Deadline: 12:00 PM"
+                textSize = EverydayTropicalTheme.Typography.METADATA_SP
+                typeface = EverydayTropicalTheme.monoRegular(activity)
+                setTextColor(Color.parseColor(p.green))
+                setPadding(0, dp(10), 0, dp(4))
             })
-            addView(infoRow)
 
             // Summary description
-            val descTv = TextView(activity).apply {
+            addView(TextView(activity).apply {
                 text = telemetry.summaryLine
-                textSize = 10.5f
-                setTextColor(Color.parseColor("#8B949E"))
-                setPadding(0, 0, 0, dp(8))
-            }
-            addView(descTv)
+                textSize = EverydayTropicalTheme.Typography.SECONDARY_SP
+                typeface = EverydayTropicalTheme.sansRegular(activity)
+                setTextColor(Color.parseColor(p.textSecondary))
+                setLineSpacing(dp(2).toFloat(), 1f)
+                setPadding(0, 0, 0, dp(12))
+            })
 
-            // Action Button
-            val actionBtn = Button(activity).apply {
-                text = when {
-                    telemetry.isCompleted && telemetry.pointsAwarded > 0 -> "✓ VIEW SLEEP REPORT (+${telemetry.pointsAwarded} PTS)"
-                    telemetry.isCompleted -> "🔍 VIEW SLEEP REPORT (0 PTS)"
-                    telemetry.status == "EVALUATING" -> "⏳ VIEW SLEEP REPORT (PENDING)"
-                    telemetry.isDeadlinePassed -> "⏰ DEADLINE PASSED"
-                    else -> "🌙 SELECT SLEEP SCREENSHOT"
-                }
-                setTextColor(if (telemetry.isDeadlinePassed && !telemetry.isCompleted) Color.parseColor("#8B949E") else Color.WHITE)
-                textSize = 11.5f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                background = GradientDrawable().apply {
-                    setColor(if (telemetry.isCompleted || telemetry.isDeadlinePassed) Color.parseColor("#21262D") else Color.parseColor("#238636"))
-                    cornerRadius = dp(8).toFloat()
-                    setStroke(dp(1), Color.parseColor("#30363D"))
-                }
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                isEnabled = !telemetry.isDeadlinePassed || telemetry.isCompleted
-                setOnClickListener { onAction() }
+            val btnLabel = when {
+                telemetry.isCompleted && telemetry.pointsAwarded > 0 -> "View Sleep Report (+${telemetry.pointsAwarded} pts)"
+                telemetry.isCompleted -> "View Sleep Report (0 pts)"
+                telemetry.status == "EVALUATING" -> "View Sleep Report (Pending)"
+                telemetry.isDeadlinePassed -> "Deadline Passed"
+                else -> "Select Sleep Screenshot"
             }
+            val actionBtn = if (!telemetry.isCompleted && !telemetry.isDeadlinePassed) {
+                TropicalDesignComponents.primaryButton(activity, btnLabel) { onAction() }
+            } else {
+                TropicalDesignComponents.secondaryButton(activity, btnLabel, accentGold = false) { onAction() }
+            }
+            actionBtn.isEnabled = !telemetry.isDeadlinePassed || telemetry.isCompleted
+            if (!actionBtn.isEnabled) actionBtn.alpha = 0.55f
             addView(actionBtn)
 
             setOnClickListener { onAction() }
@@ -343,109 +315,98 @@ object MiFitnessSleepController {
             TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), activity.resources.displayMetrics
         ).toInt()
 
+        val p = EverydayTropicalTheme.palette(activity)
         val date = db.nowDate()
         val scroll = ScrollView(activity)
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            setBackgroundColor(Color.parseColor("#0D1117"))
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            setBackgroundColor(Color.parseColor(p.bg))
         }
         scroll.addView(root)
 
-        val titleTv = TextView(activity).apply {
-            text = "🌙 Mi Fitness Sleep Data Bonus"
-            textSize = 16f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-        }
-        root.addView(titleTv)
+        root.addView(TextView(activity).apply {
+            text = "Mi Fitness Sleep Bonus"
+            textSize = EverydayTropicalTheme.Typography.SECTION_HEADING_SP
+            typeface = EverydayTropicalTheme.sansBold(activity)
+            setTextColor(Color.parseColor(p.textPrimary))
+        })
 
-        val subtitleTv = TextView(activity).apply {
-            text = "Report Date: $date • Award up to 5 points"
-            textSize = 11.5f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(2), 0, dp(12))
-        }
-        root.addView(subtitleTv)
+        root.addView(TextView(activity).apply {
+            text = "Report Date: $date · Award up to 5 points"
+            textSize = EverydayTropicalTheme.Typography.SECONDARY_SP
+            typeface = EverydayTropicalTheme.sansRegular(activity)
+            setTextColor(Color.parseColor(p.textSecondary))
+            setPadding(0, dp(4), 0, dp(14))
+        })
 
-        // Existing submission check
         val existing = db.getSleepSubmission(date, isDevMode)
         val telemetry = getSleepCardTelemetry(db, date, isDevMode)
 
         // Policy Explainer Card
-        val policyCard = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#161B22"))
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor("#30363D"))
-            }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
-            }
-        }
+        val policyCard = TropicalDesignComponents.standardCard(activity, paddingDp = 16f, cornerDp = 14f, bottomMarginDp = 12f)
         policyCard.addView(TextView(activity).apply {
-            text = "SCORING RULES (DETERMINISTIC):"
-            textSize = 10.5f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#58A6FF"))
+            text = "Scoring Rules (Deterministic)"
+            textSize = EverydayTropicalTheme.Typography.METADATA_SP
+            typeface = EverydayTropicalTheme.sansBold(activity)
+            setTextColor(Color.parseColor(p.teal))
         })
         policyCard.addView(TextView(activity).apply {
             text = "• Sleep onset before midnight (e.g. 11:48 PM) + wake by 9:30 AM = 5 points\n" +
                 "• Sleep onset after midnight = -1 point per hour entered (12:30 AM = 4 pts, 1:30 AM = 3 pts, 2:30 AM = 2 pts)\n" +
                 "• Wake-up after 9:30 AM = 0 points\n" +
                 "• Upload deadline: strictly 12:00 PM on report date\n" +
-                "• Independent bonus: does not replace mandatory 3-step wake-up checks"
-            textSize = 10f
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setPadding(0, dp(4), 0, 0)
+                "• Independent bonus: does not replace mandatory wake-up verification"
+            textSize = EverydayTropicalTheme.Typography.SECONDARY_SP
+            typeface = EverydayTropicalTheme.sansRegular(activity)
+            setTextColor(Color.parseColor(p.textPrimary))
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(0, dp(6), 0, 0)
         })
         root.addView(policyCard)
 
         // Status / Submission Card
+        val statusStroke = EverydayTropicalTheme.remapColorHex(telemetry.statusColorHex)
         val statusCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#161B22"))
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor(telemetry.statusColorHex))
-            }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = TropicalDesignComponents.cardDrawable(activity, fillHex = p.surfaceSolid, strokeHex = statusStroke, cornerDp = 14f)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
+                bottomMargin = dp(14)
             }
         }
         statusCard.addView(TextView(activity).apply {
-            text = "CURRENT SUBMISSION STATUS: ${telemetry.statusLabel.uppercase(Locale.US)}"
-            textSize = 11f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor(telemetry.statusColorHex))
+            text = "Current Status: ${telemetry.statusLabel}"
+            textSize = EverydayTropicalTheme.Typography.CARD_TITLE_SP
+            typeface = EverydayTropicalTheme.sansBold(activity)
+            setTextColor(Color.parseColor(statusStroke))
         })
         statusCard.addView(TextView(activity).apply {
             text = telemetry.summaryLine
-            textSize = 10.5f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(3), 0, 0)
+            textSize = EverydayTropicalTheme.Typography.SECONDARY_SP
+            typeface = EverydayTropicalTheme.sansRegular(activity)
+            setTextColor(Color.parseColor(p.textSecondary))
+            setPadding(0, dp(4), 0, 0)
         })
         if (existing != null) {
             statusCard.addView(TextView(activity).apply {
                 val pts = existing.optInt("points_awarded", 0)
                 val rawScore = if (existing.isNull("sleep_score")) null else existing.optInt("sleep_score", -1).takeIf { it > 0 }
-                val scorePart = if (rawScore != null) "   •   Sleep report score: $rawScore" else ""
+                val scorePart = if (rawScore != null) " · Sleep score: $rawScore" else ""
                 val bonusLine = when (existing.optString("status", "")) {
                     "APPROVED", "PARTIALLY_AWARDED", "ALREADY_AWARDED" -> "StrictRecords bonus: +$pts point${if (pts == 1) "" else "s"}"
                     ProofSubmissionRules.States.SUBMITTED_PENDING_EVALUATION,
                     ProofSubmissionRules.States.EVALUATING -> "StrictRecords bonus: Pending evaluation"
                     else -> if (pts > 0) "StrictRecords bonus: +$pts points" else "StrictRecords bonus: 0 points"
                 }
-                text = "Sleep Onset: ${existing.optString("sleep_onset", "--")}   •   Wake: ${existing.optString("wake_up", "--")}\n" +
+                text = "Sleep Onset: ${existing.optString("sleep_onset", "--")} · Wake: ${existing.optString("wake_up", "--")}\n" +
                     "Duration: ${existing.optString("duration_text", "--")}$scorePart\n" +
                     bonusLine
-                textSize = 10f
-                typeface = android.graphics.Typeface.MONOSPACE
-                setTextColor(Color.parseColor("#58A6FF"))
-                setPadding(0, dp(4), 0, 0)
+                textSize = EverydayTropicalTheme.Typography.METADATA_SP
+                typeface = EverydayTropicalTheme.monoRegular(activity)
+                setTextColor(Color.parseColor(p.teal))
+                setLineSpacing(dp(2).toFloat(), 1f)
+                setPadding(0, dp(8), 0, 0)
             })
         }
         root.addView(statusCard)
@@ -459,109 +420,68 @@ object MiFitnessSleepController {
         val hasExistingSubmission = existing != null || pendingEval != null || telemetry.isCompleted || telemetry.status == "EVALUATING"
 
         if (hasExistingSubmission) {
-            val lockedCard = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#161B22"))
-                    cornerRadius = dp(8).toFloat()
-                    setStroke(dp(1), Color.parseColor("#30363D"))
-                }
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(8)
-                }
-                val lockMsg = when (telemetry.status) {
-                    "EVALUATING" -> "⏳ Sleep report submitted — verification pending. Submission locked."
-                    "APPROVED", "PARTIALLY_AWARDED" -> "✅ Sleep report verified & bonus awarded. Additional submissions are closed."
-                    "REJECTED" -> "🔒 Sleep report evaluated for this date. Additional screenshot submissions are closed."
-                    else -> "🔒 Sleep report already evaluated for this date. Additional screenshot submissions are closed."
-                }
-                addView(TextView(activity).apply {
-                    text = lockMsg
-                    setTextColor(Color.parseColor("#8B949E"))
-                    textSize = 11.5f
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
-                    gravity = Gravity.CENTER
-                })
+            val lockedCard = TropicalDesignComponents.standardCard(activity, paddingDp = 14f, cornerDp = 12f, bottomMarginDp = 10f)
+            val lockMsg = when (telemetry.status) {
+                "EVALUATING" -> "Sleep report submitted — verification pending. Submission locked."
+                "APPROVED", "PARTIALLY_AWARDED" -> "Sleep report verified & bonus awarded. Additional submissions are closed."
+                "REJECTED" -> "Sleep report evaluated for this date. Additional submissions are closed."
+                else -> "Sleep report already evaluated for this date. Additional submissions are closed."
             }
+            lockedCard.addView(TextView(activity).apply {
+                text = lockMsg
+                setTextColor(Color.parseColor(p.textSecondary))
+                textSize = EverydayTropicalTheme.Typography.SECONDARY_SP
+                typeface = EverydayTropicalTheme.sansBold(activity)
+                gravity = Gravity.CENTER
+            })
             root.addView(lockedCard)
         } else if (telemetry.isDeadlinePassed) {
-            val deadlineCard = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#161B22"))
-                    cornerRadius = dp(8).toFloat()
-                    setStroke(dp(1), Color.parseColor("#30363D"))
-                }
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(8)
-                }
-                addView(TextView(activity).apply {
-                    text = "⏰ 12:00 PM deadline has passed. New submissions for this date cannot be accepted."
-                    setTextColor(Color.parseColor("#8B949E"))
-                    textSize = 11.5f
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
-                    gravity = Gravity.CENTER
-                })
-            }
+            val deadlineCard = TropicalDesignComponents.standardCard(activity, paddingDp = 14f, cornerDp = 12f, bottomMarginDp = 10f)
+            deadlineCard.addView(TextView(activity).apply {
+                text = "12:00 PM deadline has passed. New submissions for this date cannot be accepted."
+                setTextColor(Color.parseColor(p.textSecondary))
+                textSize = EverydayTropicalTheme.Typography.SECONDARY_SP
+                typeface = EverydayTropicalTheme.sansBold(activity)
+                gravity = Gravity.CENTER
+            })
             root.addView(deadlineCard)
         } else {
-            // Launch screenshot picker for immediate acceptance & background evaluation
-            val selectScreenshotBtn = Button(activity).apply {
-                text = "📁 SELECT MI FITNESS SCREENSHOT"
-                setTextColor(Color.WHITE)
-                textSize = 11.5f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#21262D"))
-                    cornerRadius = dp(8).toFloat()
-                    setStroke(dp(1), Color.parseColor("#30363D"))
-                }
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(8)
-                }
-                setOnClickListener {
-                    activity.pickSleepScreenshot { uris ->
-                        if (uris.isEmpty()) return@pickSleepScreenshot
-                        if (uris.size > 1) {
-                            Toast.makeText(activity, "Please submit only one sleep-report screenshot.", Toast.LENGTH_LONG).show()
-                            return@pickSleepScreenshot
-                        }
-                        val receipt = ProofEvaluationManager.submitSleepReport(
-                            context = activity,
-                            db = db,
-                            uris = uris,
-                            date = date,
-                            isDevMode = isDevMode
-                        )
-                        if (!receipt.success) {
-                            Toast.makeText(activity, receipt.message, Toast.LENGTH_LONG).show()
-                            return@pickSleepScreenshot
-                        }
-
-                        Toast.makeText(activity, receipt.message, Toast.LENGTH_LONG).show()
-                        dialog.dismiss()
-                        onUpdated()
+            val selectBtn = TropicalDesignComponents.primaryButton(activity, "Select Mi Fitness Screenshot") {
+                activity.pickSleepScreenshot { uris ->
+                    if (uris.isEmpty()) return@pickSleepScreenshot
+                    if (uris.size > 1) {
+                        Toast.makeText(activity, "Please submit only one sleep-report screenshot.", Toast.LENGTH_LONG).show()
+                        return@pickSleepScreenshot
                     }
+                    val receipt = ProofEvaluationManager.submitSleepReport(
+                        context = activity,
+                        db = db,
+                        uris = uris,
+                        date = date,
+                        isDevMode = isDevMode
+                    )
+                    if (!receipt.success) {
+                        Toast.makeText(activity, receipt.message, Toast.LENGTH_LONG).show()
+                        return@pickSleepScreenshot
+                    }
+
+                    Toast.makeText(activity, receipt.message, Toast.LENGTH_LONG).show()
+                    dialog.dismiss()
+                    onUpdated()
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(10)
                 }
             }
-            root.addView(selectScreenshotBtn)
+            root.addView(selectBtn)
         }
 
-        val closeBtn = Button(activity).apply {
-            text = "CLOSE"
-            setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 11f
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.parseColor("#161B22"))
-            }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            setOnClickListener { dialog.dismiss() }
-        }
-        root.addView(closeBtn)
+        root.addView(TropicalDesignComponents.secondaryButton(activity, "Close", accentGold = false) {
+            dialog.dismiss()
+        })
 
+        EverydayTropicalTheme.applyThemeTypographyAndContrast(activity, root)
         dialog.show()
     }
 
@@ -579,112 +499,99 @@ object MiFitnessSleepController {
             TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), activity.resources.displayMetrics
         ).toInt()
 
+        val p = EverydayTropicalTheme.palette(activity)
         val date = db.nowDate()
         val scroll = ScrollView(activity)
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            setBackgroundColor(Color.parseColor("#0D1117"))
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            setBackgroundColor(Color.parseColor(p.bg))
         }
         scroll.addView(root)
 
-        val titleTv = TextView(activity).apply {
-            text = "🌙 Demo Test: Mi Sleep Algorithm"
-            textSize = 16f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+        val hdrRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(4)
+            }
         }
-        root.addView(titleTv)
+        hdrRow.addView(TextView(activity).apply {
+            text = "Demo Test: Mi Sleep Algorithm"
+            textSize = EverydayTropicalTheme.Typography.SECTION_HEADING_SP
+            typeface = EverydayTropicalTheme.sansBold(activity)
+            setTextColor(Color.parseColor(p.textPrimary))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            }
+        })
+        hdrRow.addView(TropicalDesignComponents.statusIndicator(activity, "DEMO", TropicalDesignComponents.BadgeTone.GOLD))
+        root.addView(hdrRow)
 
-        val subtitleTv = TextView(activity).apply {
-            text = "Diagnostic Mode • Zero Score Impact • Any Time of Day"
-            textSize = 11.5f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(2), 0, dp(12))
-        }
-        root.addView(subtitleTv)
+        root.addView(TextView(activity).apply {
+            text = "Diagnostic Mode · Zero Score Impact · Any Time of Day"
+            textSize = EverydayTropicalTheme.Typography.SECONDARY_SP
+            typeface = EverydayTropicalTheme.sansRegular(activity)
+            setTextColor(Color.parseColor(p.textSecondary))
+            setPadding(0, dp(2), 0, dp(14))
+        })
 
         // Explainer banner
         val infoBanner = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#161B22"))
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor("#388BFD"))
-            }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = TropicalDesignComponents.cardDrawable(activity, fillHex = p.tealSoft, strokeHex = p.teal, cornerDp = 14f)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
+                bottomMargin = dp(14)
             }
         }
         infoBanner.addView(TextView(activity).apply {
-            text = "ℹ️ ALGORITHM VERIFICATION SANDBOX"
-            textSize = 11f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#58A6FF"))
+            text = "Algorithm Verification Sandbox"
+            textSize = EverydayTropicalTheme.Typography.METADATA_SP
+            typeface = EverydayTropicalTheme.sansBold(activity)
+            setTextColor(Color.parseColor(p.teal))
         })
         infoBanner.addView(TextView(activity).apply {
             text = "Upload any Mi Fitness sleep report screenshot at any time to test:\n" +
                 "1. OCR detection of Report Date, Sleep Onset & Wake-Up times.\n" +
                 "2. Verification of duration, sleep stages & device source.\n" +
                 "3. Deterministic point calculation (0 to 5 points) without deadline restrictions.\n" +
-                "🔒 Nothing is saved to your score or database."
-            textSize = 10f
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setPadding(0, dp(4), 0, 0)
+                "Nothing is saved to your score or database."
+            textSize = EverydayTropicalTheme.Typography.SECONDARY_SP
+            typeface = EverydayTropicalTheme.sansRegular(activity)
+            setTextColor(Color.parseColor(p.textPrimary))
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(0, dp(6), 0, 0)
         })
         root.addView(infoBanner)
 
         // Progress container
-        val progressContainer = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val progressContainer = TropicalDesignComponents.loadingState(activity, "Analyzing screenshot via OCR…").apply {
             visibility = View.GONE
-            setPadding(0, dp(8), 0, dp(8))
         }
-        val progressBar = ProgressBar(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(10) }
-        }
-        val progressText = TextView(activity).apply {
-            text = "Analyzing screenshot via OCR..."
-            textSize = 11f
-            setTextColor(Color.parseColor("#7EE787"))
-        }
-        progressContainer.addView(progressBar)
-        progressContainer.addView(progressText)
         root.addView(progressContainer)
 
         // Results Card
-        val resultsCard = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
+        val resultsCard = TropicalDesignComponents.standardCard(activity, paddingDp = 16f, cornerDp = 14f, bottomMarginDp = 14f).apply {
             visibility = View.GONE
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#161B22"))
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor("#30363D"))
-            }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
-            }
         }
 
-        // Status badge
         val badgeTv = TextView(activity).apply {
-            textSize = 12f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            textSize = EverydayTropicalTheme.Typography.BODY_SP
+            typeface = EverydayTropicalTheme.sansBold(activity)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
+                bottomMargin = dp(12)
             }
         }
         resultsCard.addView(badgeTv)
 
         val resultsDetailsTv = TextView(activity).apply {
-            textSize = 10.5f
-            typeface = android.graphics.Typeface.MONOSPACE
-            setTextColor(Color.WHITE)
+            textSize = EverydayTropicalTheme.Typography.METADATA_SP
+            typeface = EverydayTropicalTheme.monoRegular(activity)
+            setTextColor(Color.parseColor(p.textPrimary))
+            setLineSpacing(dp(3).toFloat(), 1f)
         }
         resultsCard.addView(resultsDetailsTv)
         root.addView(resultsCard)
@@ -695,183 +602,158 @@ object MiFitnessSleepController {
             .create()
 
         // Select Screenshot Button
-        val selectBtn = Button(activity).apply {
-            text = "📁 SELECT MI FITNESS SCREENSHOT TO TEST"
-            setTextColor(Color.WHITE)
-            textSize = 11.5f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#238636"))
-                cornerRadius = dp(8).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
-            }
-            setOnClickListener {
-                activity.pickSleepScreenshot { uris ->
-                    if (uris.isEmpty()) return@pickSleepScreenshot
-                    if (uris.size > 1) {
-                        Toast.makeText(activity, "Please submit only one sleep-report screenshot.", Toast.LENGTH_LONG).show()
-                        return@pickSleepScreenshot
-                    }
-                    progressContainer.visibility = View.VISIBLE
-                    resultsCard.visibility = View.GONE
-                    progressText.text = "Reading & analyzing screenshot..."
+        val selectBtn = TropicalDesignComponents.primaryButton(activity, "Select Mi Fitness Screenshot to Test") {
+            activity.pickSleepScreenshot { uris ->
+                if (uris.isEmpty()) return@pickSleepScreenshot
+                if (uris.size > 1) {
+                    Toast.makeText(activity, "Please submit only one sleep-report screenshot.", Toast.LENGTH_LONG).show()
+                    return@pickSleepScreenshot
+                }
+                progressContainer.visibility = View.VISIBLE
+                resultsCard.visibility = View.GONE
 
-                    val testTimestamp = System.currentTimeMillis()
-                    bgExecutor.execute {
-                        try {
-                            val uri = uris.first()
-                            val analysis = EvidenceAnalysisEngine.analyzeUri(
-                                activity.applicationContext,
-                                uri,
-                                attachmentId = "sleep_demo_${System.currentTimeMillis()}",
-                                taskId = "sleep_demo_$date",
-                                batchId = "sleep_demo_batch"
-                            )
-                            val ocr = analysis.optJSONObject("ocr")
-                            val text = ocr?.optString("text") ?: ""
-                            val blocks = ocr?.optJSONArray("blocks") ?: JSONArray()
-                            val primarySha256 = analysis.optJSONObject("original")?.optString("sha256") ?: ""
+                val testTimestamp = System.currentTimeMillis()
+                bgExecutor.execute {
+                    try {
+                        val uri = uris.first()
+                        val analysis = EvidenceAnalysisEngine.analyzeUri(
+                            activity.applicationContext,
+                            uri,
+                            attachmentId = "sleep_demo_${System.currentTimeMillis()}",
+                            taskId = "sleep_demo_$date",
+                            batchId = "sleep_demo_batch"
+                        )
+                        val ocr = analysis.optJSONObject("ocr")
+                        val text = ocr?.optString("text") ?: ""
+                        val blocks = ocr?.optJSONArray("blocks") ?: JSONArray()
+                        val primarySha256 = analysis.optJSONObject("original")?.optString("sha256") ?: ""
 
-                            val validationResult = MiFitnessRegionValidator.validate(
-                                ocrText = text,
-                                blocksJson = blocks,
-                                defaultYear = date.split("-").firstOrNull()?.toIntOrNull() ?: 2026,
-                                sourceImageId = "sleep_demo_$date",
-                                sourceIntegrityHash = primarySha256
-                            )
-                            val parsed = validationResult.toParsedSleepData()
+                        val validationResult = MiFitnessRegionValidator.validate(
+                            ocrText = text,
+                            blocksJson = blocks,
+                            defaultYear = date.split("-").firstOrNull()?.toIntOrNull() ?: 2026,
+                            sourceImageId = "sleep_demo_$date",
+                            sourceIntegrityHash = primarySha256
+                        )
+                        val parsed = validationResult.toParsedSleepData()
 
-                            // For demo mode, evaluate with ignoreDeadline = true
-                            val claimedDate = parsed.reportDate ?: date
-                            val evaluation = MiFitnessSleepBonusRules.evaluateSleepBonus(
-                                extractedDate = parsed.reportDate,
-                                onset = parsed.sleepOnset,
-                                wake = parsed.wakeUp,
-                                claimedDate = claimedDate,
-                                submissionTimestampMs = testTimestamp,
-                                timezone = db.scheduleTimezone(),
-                                isDuplicate = false,
-                                alreadyAwarded = false,
-                                ignoreDeadline = true,
-                                reconstructedWakeDate = validationResult.reconstructedWakeUpDateTime?.substringBefore("T"),
-                                isConsistent = !parsed.isAmbiguous && (validationResult.displayedDurationMinutes == null ||
-                                        validationResult.calculatedDurationMinutes == null ||
-                                        validationResult.displayedDurationMinutes <= validationResult.calculatedDurationMinutes)
-                            )
+                        val claimedDate = parsed.reportDate ?: date
+                        val evaluation = MiFitnessSleepBonusRules.evaluateSleepBonus(
+                            extractedDate = parsed.reportDate,
+                            onset = parsed.sleepOnset,
+                            wake = parsed.wakeUp,
+                            claimedDate = claimedDate,
+                            submissionTimestampMs = testTimestamp,
+                            timezone = db.scheduleTimezone(),
+                            isDuplicate = false,
+                            alreadyAwarded = false,
+                            ignoreDeadline = true,
+                            reconstructedWakeDate = validationResult.reconstructedWakeUpDateTime?.substringBefore("T"),
+                            isConsistent = !parsed.isAmbiguous && (validationResult.displayedDurationMinutes == null ||
+                                    validationResult.calculatedDurationMinutes == null ||
+                                    validationResult.displayedDurationMinutes <= validationResult.calculatedDurationMinutes)
+                        )
 
-                            val isDeadlineActuallyPassed = MiFitnessSleepBonusRules.isDeadlinePassed(
-                                testTimestamp, claimedDate, db.scheduleTimezone()
-                            )
+                        val isDeadlineActuallyPassed = MiFitnessSleepBonusRules.isDeadlinePassed(
+                            testTimestamp, claimedDate, db.scheduleTimezone()
+                        )
 
-                            mainHandler.post {
-                                progressContainer.visibility = View.GONE
-                                resultsCard.visibility = View.VISIBLE
+                        mainHandler.post {
+                            progressContainer.visibility = View.GONE
+                            resultsCard.visibility = View.VISIBLE
 
-                                val pts = evaluation.points
-                                val isEligible = evaluation.eligible && pts > 0
-                                if (isEligible) {
-                                    badgeTv.text = "✅ ALGORITHM AWARDS +$pts POINTS"
-                                    badgeTv.setTextColor(Color.WHITE)
-                                    badgeTv.background = GradientDrawable().apply {
-                                        setColor(Color.parseColor("#238636"))
-                                        cornerRadius = dp(6).toFloat()
-                                    }
-                                } else {
-                                    badgeTv.text = "❌ ALGORITHM AWARDS 0 POINTS (${evaluation.status})"
-                                    badgeTv.setTextColor(Color.WHITE)
-                                    badgeTv.background = GradientDrawable().apply {
-                                        setColor(Color.parseColor("#DA3633"))
-                                        cornerRadius = dp(6).toFloat()
-                                    }
-                                }
-
-                                val onsetDisp = parsed.sleepOnset?.let {
-                                    val timing = if (it.isPreviousDay) "Previous day (before midnight)" else "After midnight"
-                                    "${it.formatted12h} ($timing)"
-                                } ?: "⚠️ NOT DETECTED"
-
-                                val wakeDisp = parsed.wakeUp?.let {
-                                    val onTime = if (it.totalMinutesSinceMidnight <= MiFitnessSleepBonusRules.WAKE_CUTOFF_TOTAL_MINUTES) "On time (<= 09:30 AM)" else "LATE (> 09:30 AM cutoff)"
-                                    "${it.formatted12h} ($onTime)"
-                                } ?: "⚠️ NOT DETECTED"
-
-                                val sb = StringBuilder()
-                                sb.append("EXTRACTED REPORT DATA:\n")
-                                sb.append("• Report Date: ${validationResult.reportDate ?: "⚠️ Not detected"}\n")
-                                sb.append("• Sleep Onset: $onsetDisp\n")
-                                sb.append("• Wake-Up Time: $wakeDisp\n")
-                                if (validationResult.displayedDurationMinutes != null) {
-                                    val dispText = validationResult.displayedDurationText ?: "${validationResult.displayedDurationMinutes / 60}h ${validationResult.displayedDurationMinutes % 60}m"
-                                    sb.append("• Displayed Duration: $dispText (${validationResult.displayedDurationMinutes} mins)\n")
-                                }
-                                if (validationResult.calculatedDurationMinutes != null) {
-                                    sb.append("• Calculated Duration: ${validationResult.calculatedDurationMinutes} mins\n")
-                                }
-                                if (validationResult.sleepScore != null) {
-                                    sb.append("• Sleep Score: ${validationResult.sleepScore}\n")
-                                }
-                                if (validationResult.sourceLabel != null) {
-                                    sb.append("• Device Source: ${validationResult.sourceLabel}\n")
-                                }
-
-                                sb.append("\nSCORING BREAKDOWN:\n")
-                                sb.append("• Base Award: 5 points maximum\n")
-                                if (parsed.sleepOnset != null) {
-                                    if (parsed.sleepOnset.isPreviousDay) {
-                                        sb.append("• Sleep Onset Rule: Before midnight -> 0 penalty (Full 5 pts eligible)\n")
-                                    } else {
-                                        val lateBands = evaluation.lateHourBands
-                                        sb.append("• Sleep Onset Rule: After midnight at ${parsed.sleepOnset.formatted12h} -> $lateBands hour band(s) late (-$lateBands pts)\n")
-                                    }
-                                }
-                                if (parsed.wakeUp != null) {
-                                    val wakeMin = parsed.wakeUp.totalMinutesSinceMidnight
-                                    if (wakeMin <= MiFitnessSleepBonusRules.WAKE_CUTOFF_TOTAL_MINUTES) {
-                                        sb.append("• Wake-Up Rule: ${parsed.wakeUp.formatted12h} is <= 9:30 AM -> Pass\n")
-                                    } else {
-                                        sb.append("• Wake-Up Rule: ${parsed.wakeUp.formatted12h} is AFTER 9:30 AM cutoff -> 0 points\n")
-                                    }
-                                }
-                                sb.append("• Calculated Algorithm Award: +$pts points\n")
-                                sb.append("• Status Reason: ${evaluation.reason}\n")
-
-                                sb.append("\nDEADLINE TIMING CHECK:\n")
-                                if (isDeadlineActuallyPassed) {
-                                    sb.append("⚠️ Currently PAST 12:00 PM: In regular production mode, upload must be completed before 12:00 PM noon on the report date.\n")
-                                    sb.append("💡 If submitted before 12:00 PM, you will receive: +$pts points!\n")
-                                } else {
-                                    sb.append("✅ Currently BEFORE 12:00 PM: Submitting this in the main Sleep card now will award +$pts points!\n")
-                                }
-
-                                resultsDetailsTv.text = sb.toString()
+                            val pts = evaluation.points
+                            val isEligible = evaluation.eligible && pts > 0
+                            if (isEligible) {
+                                badgeTv.text = "✓ Algorithm Awards +$pts Points"
+                                badgeTv.setTextColor(Color.parseColor(p.onAccent))
+                                badgeTv.background = TropicalDesignComponents.cardDrawable(activity, fillHex = p.green, strokeHex = p.green, cornerDp = 10f, strokeWidthDp = 0f)
+                            } else {
+                                badgeTv.text = "✕ Algorithm Awards 0 Points (${evaluation.status})"
+                                badgeTv.setTextColor(Color.parseColor(p.onAccent))
+                                badgeTv.background = TropicalDesignComponents.cardDrawable(activity, fillHex = p.error, strokeHex = p.error, cornerDp = 10f, strokeWidthDp = 0f)
                             }
-                        } catch (e: Exception) {
-                            mainHandler.post {
-                                progressContainer.visibility = View.GONE
-                                Toast.makeText(activity, "Error analyzing screenshot: ${e.message}", Toast.LENGTH_LONG).show()
+
+                            val onsetDisp = parsed.sleepOnset?.let {
+                                val timing = if (it.isPreviousDay) "Previous day (before midnight)" else "After midnight"
+                                "${it.formatted12h} ($timing)"
+                            } ?: "NOT DETECTED"
+
+                            val wakeDisp = parsed.wakeUp?.let {
+                                val onTime = if (it.totalMinutesSinceMidnight <= MiFitnessSleepBonusRules.WAKE_CUTOFF_TOTAL_MINUTES) "On time (<= 09:30 AM)" else "LATE (> 09:30 AM cutoff)"
+                                "${it.formatted12h} ($onTime)"
+                            } ?: "NOT DETECTED"
+
+                            val sb = StringBuilder()
+                            sb.append("EXTRACTED REPORT DATA:\n")
+                            sb.append("• Report Date: ${validationResult.reportDate ?: "Not detected"}\n")
+                            sb.append("• Sleep Onset: $onsetDisp\n")
+                            sb.append("• Wake-Up Time: $wakeDisp\n")
+                            if (validationResult.displayedDurationMinutes != null) {
+                                val dispText = validationResult.displayedDurationText ?: "${validationResult.displayedDurationMinutes / 60}h ${validationResult.displayedDurationMinutes % 60}m"
+                                sb.append("• Displayed Duration: $dispText (${validationResult.displayedDurationMinutes} mins)\n")
                             }
+                            if (validationResult.calculatedDurationMinutes != null) {
+                                sb.append("• Calculated Duration: ${validationResult.calculatedDurationMinutes} mins\n")
+                            }
+                            if (validationResult.sleepScore != null) {
+                                sb.append("• Sleep Score: ${validationResult.sleepScore}\n")
+                            }
+                            if (validationResult.sourceLabel != null) {
+                                sb.append("• Device Source: ${validationResult.sourceLabel}\n")
+                            }
+
+                            sb.append("\nSCORING BREAKDOWN:\n")
+                            sb.append("• Base Award: 5 points maximum\n")
+                            if (parsed.sleepOnset != null) {
+                                if (parsed.sleepOnset.isPreviousDay) {
+                                    sb.append("• Sleep Onset Rule: Before midnight -> 0 penalty (Full 5 pts eligible)\n")
+                                } else {
+                                    val lateBands = evaluation.lateHourBands
+                                    sb.append("• Sleep Onset Rule: After midnight at ${parsed.sleepOnset.formatted12h} -> $lateBands hour band(s) late (-$lateBands pts)\n")
+                                }
+                            }
+                            if (parsed.wakeUp != null) {
+                                val wakeMin = parsed.wakeUp.totalMinutesSinceMidnight
+                                if (wakeMin <= MiFitnessSleepBonusRules.WAKE_CUTOFF_TOTAL_MINUTES) {
+                                    sb.append("• Wake-Up Rule: ${parsed.wakeUp.formatted12h} is <= 9:30 AM -> Pass\n")
+                                } else {
+                                    sb.append("• Wake-Up Rule: ${parsed.wakeUp.formatted12h} is AFTER 9:30 AM cutoff -> 0 points\n")
+                                }
+                            }
+                            sb.append("• Calculated Algorithm Award: +$pts points\n")
+                            sb.append("• Status Reason: ${evaluation.reason}\n")
+
+                            sb.append("\nDEADLINE TIMING CHECK:\n")
+                            if (isDeadlineActuallyPassed) {
+                                sb.append("• Currently PAST 12:00 PM: In production mode, upload must complete before 12:00 PM noon.\n")
+                                sb.append("• If submitted before 12:00 PM, you will receive: +$pts points.\n")
+                            } else {
+                                sb.append("• Currently BEFORE 12:00 PM: Submitting in the Sleep card awards +$pts points.\n")
+                            }
+
+                            resultsDetailsTv.text = sb.toString()
+                        }
+                    } catch (e: Exception) {
+                        mainHandler.post {
+                            progressContainer.visibility = View.GONE
+                            Toast.makeText(activity, "Error analyzing screenshot: ${e.message}", Toast.LENGTH_LONG).show()
                         }
                     }
                 }
             }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            }
         }
         root.addView(selectBtn)
 
-        val closeBtn = Button(activity).apply {
-            text = "CLOSE DEMO"
-            setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 11f
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.parseColor("#161B22"))
-            }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            setOnClickListener { dialog.dismiss() }
-        }
-        root.addView(closeBtn)
+        root.addView(TropicalDesignComponents.secondaryButton(activity, "Close Demo", accentGold = false) {
+            dialog.dismiss()
+        })
 
+        EverydayTropicalTheme.applyThemeTypographyAndContrast(activity, root)
         dialog.show()
     }
 }

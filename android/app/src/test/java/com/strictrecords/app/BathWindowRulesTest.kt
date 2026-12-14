@@ -345,10 +345,12 @@ class BathWindowRulesTest {
         assertEquals(timeMs(date, "20:00"), gym.windowEndMs)
         assertEquals("07:30 PM–08:00 PM", gym.windowDisplay)
 
-        // Wake-up window rules remain open 420..570 (7:00 AM - 9:30 AM)
-        assertTrue(WindowStateRules.wakeUpWindowOpen(420))
-        assertTrue(WindowStateRules.wakeUpWindowOpen(569))
-        assertFalse(WindowStateRules.wakeUpWindowOpen(570))
+        // Wake-up window rules open 420..540 on holiday (7:00 AM - 9:00 AM) and 420..660 on college day (7:00 AM - 11:00 AM)
+        assertTrue(WindowStateRules.wakeUpWindowOpen(420, isCollegeDay = false))
+        assertTrue(WindowStateRules.wakeUpWindowOpen(539, isCollegeDay = false))
+        assertFalse(WindowStateRules.wakeUpWindowOpen(540, isCollegeDay = false))
+        assertTrue(WindowStateRules.wakeUpWindowOpen(659, isCollegeDay = true))
+        assertFalse(WindowStateRules.wakeUpWindowOpen(660, isCollegeDay = true))
 
         // Hourly slots are anchored to wake-up minute with 20-minute windows
         val hourlySlots = HourlyWindowRules.slots(date, "07:00", "Asia/Kolkata", endHour = 10)

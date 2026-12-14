@@ -110,10 +110,12 @@ def build_strict_routines_exe(ico_path: str):
     os.makedirs(local_app_records, exist_ok=True)
     local_exe = os.path.join(local_app_dir, "StrictRoutines.exe")
     local_rec_exe = os.path.join(local_app_records, "StrictRoutines.exe")
+    local_rec_records_exe = os.path.join(local_app_records, "StrictRecords.exe")
     root_exe = os.path.join(ROOT_DIR, "StrictRoutines.exe")
     dist_desk_exe = os.path.join(DIST_DIR, "StrictRoutines.exe")
+    launcher_rec_exe = os.path.join(ROOT_DIR, "launcher", "StrictRecords.exe")
 
-    for dest in [local_exe, local_rec_exe, root_exe, dist_desk_exe]:
+    for dest in [local_exe, local_rec_exe, local_rec_records_exe, root_exe, dist_desk_exe, launcher_rec_exe]:
         try:
             shutil.copy2(staged_exe, dest)
             print(f"  [DEPLOY] Copied to: {dest}")

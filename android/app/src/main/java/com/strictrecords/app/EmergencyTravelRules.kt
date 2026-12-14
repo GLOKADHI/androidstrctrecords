@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import org.json.JSONArray
@@ -194,7 +196,8 @@ object EmergencyTravelRules {
         purpose: String,
         travelType: String,
         nowMs: Long,
-        timezone: String = DEFAULT_TIMEZONE
+        timezone: String = DEFAULT_TIMEZONE,
+        returnDate: String = travelDate
     ): ValidationResult {
         if (purpose.trim().length < 3) {
             return ValidationResult(false, "Travel purpose is required (minimum 3 characters).")
@@ -202,7 +205,7 @@ object EmergencyTravelRules {
 
         val depMs = parseDateTimeToEpoch(travelDate, departureTime, timezone)
             ?: return ValidationResult(false, "Invalid departure date or time format (use YYYY-MM-DD and HH:mm).")
-        val retMs = parseDateTimeToEpoch(travelDate, returnTime, timezone)
+        val retMs = parseDateTimeToEpoch(returnDate, returnTime, timezone)
             ?: return ValidationResult(false, "Invalid return date or time format (use YYYY-MM-DD and HH:mm).")
 
         // Emergency departure allows requests shortly before departure or up to 5 min past planned departure
@@ -309,16 +312,19 @@ object EmergencyTravelRules {
         reason: String,
         nowMs: Long,
         timezone: String = DEFAULT_TIMEZONE,
-        existingRequests: List<EmergencyTravelRequest> = emptyList()
+        existingRequests: List<EmergencyTravelRequest> = emptyList(),
+        newReturnDate: String = existing.travelDate,
+        newDepartureDate: String = existing.travelDate
     ): Pair<EmergencyTravelRequest?, String> {
         val validation = validateRequestInput(
-            travelDate = existing.travelDate,
+            travelDate = newDepartureDate,
             departureTime = newDepartureTime,
             returnTime = newReturnTime,
             purpose = existing.purpose,
             travelType = existing.travelType,
             nowMs = nowMs,
-            timezone = timezone
+            timezone = timezone,
+            returnDate = newReturnDate
         )
         if (!validation.valid) {
             return Pair(null, validation.message)
@@ -348,7 +354,7 @@ object EmergencyTravelRules {
             existing.status
         }
 
-        val auditDetails = "Slot modified: ${existing.departureTime}-${existing.returnTime} -> $newDepartureTime-$newReturnTime. Reason: $reason"
+        val auditDetails = "Slot modified: ${existing.travelDate} ${existing.departureTime}-${existing.returnTime} -> $newDepartureDate $newDepartureTime-$newReturnDate $newReturnTime. Reason: $reason"
         val newAudit = existing.auditHistory + AuditEntry(
             revision = existing.auditHistory.size + 1,
             action = if (isMaterial) "MATERIAL_SLOT_MODIFICATION" else "MINOR_SLOT_ADJUSTMENT",
@@ -358,6 +364,7 @@ object EmergencyTravelRules {
         )
 
         val updated = existing.copy(
+            travelDate = newDepartureDate,
             departureTime = newDepartureTime,
             departureMs = validation.departureMs,
             returnTime = newReturnTime,

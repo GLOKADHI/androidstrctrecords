@@ -1212,3 +1212,22 @@ class StrictBotAIReviewer:
                 "reviewed_at": datetime.now(IST).isoformat(),
             }
         }
+
+    @classmethod
+    def authorize_manual_admin_override(
+        cls,
+        db: Any,
+        *,
+        auth_handler: Any = None,
+        admin_context: Optional[Dict[str, Any]] = None,
+        action_name: str = "AI_PROOF_OVERRIDE",
+    ) -> Dict[str, Any]:
+        """Requires verified Firebase Admin credentials before overriding AI proof recommendations."""
+        from core.admin_auth_guard import enforce_admin_context_or_raise
+
+        return enforce_admin_context_or_raise(
+            handler=auth_handler,
+            admin_context=admin_context,
+            db=db,
+            action_name=action_name,
+        )

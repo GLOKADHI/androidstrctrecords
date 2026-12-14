@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.Activity
@@ -36,15 +38,15 @@ object GymRoutineUi {
         Controller(activity, db, onOpenSettings = onOpenSettings, onOpenDeviceCenter = onOpenDeviceCenter).dashboard
 
 
-    private const val BG = "#0C1420"
-    private const val SURFACE = "#142231"
-    private const val EDGE = "#244154"
-    private const val CYAN = "#50D7EF"
-    private const val GREEN = "#45E8AE"
-    private const val TEXT = "#EDF5FB"
-    private const val MUTED = "#A8BBCB"
-    private const val WARNING = "#F4C46A"
-    private const val RED = "#FF8C91"
+    private val BG: String get() = EverydayTropicalTheme.palette().surfaceSolid
+    private val SURFACE: String get() = EverydayTropicalTheme.palette().surface
+    private val EDGE: String get() = EverydayTropicalTheme.palette().border
+    private val CYAN: String get() = EverydayTropicalTheme.palette().accentGold
+    private val GREEN: String get() = EverydayTropicalTheme.palette().green
+    private val TEXT: String get() = EverydayTropicalTheme.palette().textPrimary
+    private val MUTED: String get() = EverydayTropicalTheme.palette().textSecondary
+    private val WARNING: String get() = EverydayTropicalTheme.palette().amber
+    private val RED: String get() = EverydayTropicalTheme.palette().error
 
     private class BoundedScroll(context: Context) : ScrollView(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -77,7 +79,7 @@ object GymRoutineUi {
         private val today get() = GymRoutineDates.today(db.authoritativeNowMs())
         private fun query() = GymRoutineClient.Query(GymRoutineDates.month(today))
         private fun dp(value: Int) = (activity.resources.displayMetrics.density * value).toInt()
-        private fun color(value: String) = Color.parseColor(value)
+        private fun color(value: String) = Color.parseColor(EverydayTropicalTheme.remapColorHex(value))
         private fun receivedTime(value: Long): String = SimpleDateFormat("d MMM yyyy, h:mm a", Locale.ENGLISH).apply {
             timeZone = TimeZone.getTimeZone(GymRoutineDates.TIMEZONE)
         }.format(Date(value)) + " IST"
@@ -91,15 +93,22 @@ object GymRoutineUi {
         }
         private fun label(value: String, size: Float = 14f, tint: String = TEXT, bold: Boolean = false): TextView = TextView(activity).apply {
             text = value; textSize = size; setTextColor(color(tint)); setLineSpacing(dp(2).toFloat(), 1f)
-            if (bold) setTypeface(typeface, Typeface.BOLD)
+            typeface = if (bold) EverydayTropicalTheme.sansBold(activity) else EverydayTropicalTheme.sansRegular(activity)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
         }
-        private fun heading(parent: LinearLayout, text: String) { parent.addView(label(text, 16f, TEXT, true)) }
-        private fun caption(parent: LinearLayout, text: String, tint: String = MUTED) { parent.addView(label(text, 13f, tint)) }
+        private fun heading(parent: LinearLayout, text: String) {
+            parent.addView(label(text, 17.5f, TEXT, true).apply {
+                typeface = EverydayTropicalTheme.serifBold(activity)
+                tag = "editorial_serif"
+            })
+        }
+        private fun caption(parent: LinearLayout, text: String, tint: String = MUTED) { parent.addView(label(text, 12.5f, tint)) }
         private fun button(title: String, accent: String = CYAN, enabled: Boolean = true, action: () -> Unit): Button = Button(activity).apply {
-            text = title; textSize = 14f; isAllCaps = false; setTextColor(color(accent))
-            background = bg(BG, accent, 12); minHeight = dp(48); minimumHeight = dp(48)
-            setPadding(dp(12), dp(8), dp(12), dp(8)); isEnabled = enabled; alpha = if (enabled) 1f else 0.5f
+            text = title; textSize = 13.5f; isAllCaps = false; setTextColor(color(accent))
+            typeface = EverydayTropicalTheme.sansBold(activity)
+            tag = "tropical_preserve_color"
+            background = bg(BG, accent, 99); minHeight = dp(48); minimumHeight = dp(48)
+            setPadding(dp(14), dp(8), dp(14), dp(8)); isEnabled = enabled; alpha = if (enabled) 1f else 0.5f
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
             setOnClickListener { action() }
         }
@@ -335,6 +344,12 @@ object GymRoutineUi {
             }
             headerRow.addView(statusPill)
             dashboard.addView(headerRow)
+            dashboard.addView(button("✦ Ask Gemini about Gym Mode", "#8FA8FF", true) {
+                GeminiHelpChatSheet.open(
+                    context = activity,
+                    screen = GeminiHelpChatModels.ScreenContext.GYM_MODE
+                )
+            })
 
             // Cycle & schedule state
             val cycleInfo = card(dashboard)

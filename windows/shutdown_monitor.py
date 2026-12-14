@@ -135,8 +135,9 @@ class WindowsShutdownMonitor:
     def _start_hidden_window_thread(self) -> None:
         def _window_loop():
             try:
-                user32 = ctypes.windll.user32
-                kernel32 = ctypes.windll.kernel32
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
                 kernel32.GetModuleHandleW.restype = ctypes.c_void_p
                 user32.CreateWindowExW.argtypes = [ctypes.c_ulong, ctypes.c_wchar_p, ctypes.c_wchar_p,
                     ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
@@ -145,6 +146,9 @@ class WindowsShutdownMonitor:
                 user32.DefWindowProcW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
                 user32.DefWindowProcW.restype = ctypes.c_ssize_t
                 user32.DestroyWindow.argtypes = [ctypes.c_void_p]
+                user32.DestroyWindow.restype = ctypes.c_bool
+                user32.PostQuitMessage.argtypes = [ctypes.c_int]
+                user32.PostQuitMessage.restype = None
 
                 WNDPROC = ctypes.WINFUNCTYPE(
                     ctypes.c_longlong, ctypes.c_void_p, ctypes.c_uint, ctypes.c_ulonglong, ctypes.c_longlong
@@ -191,6 +195,8 @@ class WindowsShutdownMonitor:
                 wc.lpszClassName = cls_name
                 wc.hInstance = kernel32.GetModuleHandleW(None)
 
+                user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASS)]
+                user32.RegisterClassW.restype = ctypes.c_ushort
                 if user32.RegisterClassW(ctypes.byref(wc)):
                     # Hidden top-level windows receive session broadcasts; a
                     # message-only window is excluded from those broadcasts.
@@ -210,6 +216,13 @@ class WindowsShutdownMonitor:
                             ("pt_x", ctypes.c_long),
                             ("pt_y", ctypes.c_long),
                         ]
+
+                    user32.GetMessageW.argtypes = [ctypes.POINTER(MSG), ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint]
+                    user32.GetMessageW.restype = ctypes.c_int
+                    user32.TranslateMessage.argtypes = [ctypes.POINTER(MSG)]
+                    user32.TranslateMessage.restype = ctypes.c_bool
+                    user32.DispatchMessageW.argtypes = [ctypes.POINTER(MSG)]
+                    user32.DispatchMessageW.restype = ctypes.c_ssize_t
 
                     msg = MSG()
                     while self._running and user32.GetMessageW(ctypes.byref(msg), 0, 0, 0) > 0:

@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.Manifest
@@ -148,8 +150,9 @@ object WakeUpVerificationController {
         var step2Done = statusJson.optBoolean("step2_bluetooth", false)
         var step3Done = statusJson.optBoolean("step3_motivation_track", false)
 
+        val p = EverydayTropicalTheme.palette(activity)
         val scroll = ScrollView(activity).apply {
-            setBackgroundColor(Color.parseColor("#0D1117"))
+            setBackgroundColor(Color.parseColor(p.modal))
         }
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -157,37 +160,25 @@ object WakeUpVerificationController {
         }
         scroll.addView(root)
 
+        root.addView(
+            TropicalDesignComponents.appHeader(
+                context = activity,
+                title = if (isDevMode) "Wake-Up Demo Check" else "Wake-Up Verification",
+                subtitle = if (isDevMode) {
+                    "Practice flow: 10s face calibration, 4-direction head movement, Gemini Vision + optional earbuds & track. No score impact."
+                } else {
+                    "Complete mandatory Step 1 to verify morning wake-up. Steps 2 & 3 are optional."
+                },
+                badgeLabel = if (isDevMode) "DEMO" else "MORNING",
+                badgeTone = if (isDevMode) TropicalDesignComponents.BadgeTone.GOLD else TropicalDesignComponents.BadgeTone.SUCCESS
+            )
+        )
 
-        // Header
-        val badgeLabel = TextView(activity).apply {
-            text = if (isDevMode) "🧪 DEMO TEST MODE • 3-STEP HARDWARE VERIFICATION PRACTICE" else "MORNING PROTOCOL • 3-STEP HARDWARE VERIFICATION"
-            setTextColor(Color.parseColor(if (isDevMode) "#3FB950" else "#58A6FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            letterSpacing = 0.08f
-        }
-        val titleLabel = TextView(activity).apply {
-            text = if (isDevMode) "WAKE-UP DEMO TEST" else "WAKE-UP VERIFICATION"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        val subtitleLabel = TextView(activity).apply {
-            text = if (isDevMode) {
-                "Practice run: Uses the EXACT same 20s camera presence & face liveness algorithms, Bluetooth earbud route validation, and motivation audio playback as the morning routine. No attendance or points will be awarded."
-            } else {
-                "Complete all 3 steps in sequence to verify your morning wake-up. This flow is strictly separate from Hourly Activity Check-Ins."
-            }
-            setTextColor(Color.parseColor("#8B949E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, 0, 0, dp(14))
-        }
-        root.addView(badgeLabel)
-        root.addView(titleLabel)
-        root.addView(subtitleLabel)
-
-        val isWindowOpen = db.isWakeUpWindowOpen()
+        val isWindowOpen = db.isWakeUpWindowOpen(date = today)
+        val isCollegeToday = db.isCollegeDayForWakeUp(today)
+        val wakeEndLabel = db.getWakeUpWindowEndLabel12h(today)
+        val wakeRangeLabel = db.getWakeUpWindowRange12h(today)
+        val dayKindLabel = if (isCollegeToday) "College Day" else "Holiday"
         val calNow = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Kolkata")).apply {
             timeInMillis = db.authoritativeNowMs()
         }
@@ -196,12 +187,13 @@ object WakeUpVerificationController {
 
         val windowCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = GradientDrawable().apply {
-                setColor(if (isDevMode || isWindowOpen) Color.parseColor("#0B2B22") else Color.parseColor("#251318"))
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor(if (isDevMode || isWindowOpen) "#3FB950" else "#F85149"))
-            }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = TropicalDesignComponents.cardDrawable(
+                context = activity,
+                fillHex = if (isDevMode || isWindowOpen) p.greenSoft else p.errorSoft,
+                strokeHex = if (isDevMode || isWindowOpen) p.green else p.error,
+                cornerDp = EverydayTropicalTheme.Spacing.CORNER_CARD_DP
+            )
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -209,53 +201,52 @@ object WakeUpVerificationController {
         }
         val windowStatusTitle = TextView(activity).apply {
             text = when {
-                isDevMode -> "🟢 DEMO TEST WINDOW: ALWAYS OPEN FOR PRACTICE"
-                isWindowOpen -> "🟢 SUBMISSION WINDOW OPEN (07:00 AM – 09:30 AM)"
-                isTooEarly -> "⏳ SUBMISSION WINDOW OPENS AT 07:00 AM (Closed)"
-                else -> "🔴 SUBMISSION WINDOW CLOSED AT 09:30 AM"
+                isDevMode -> "Demo Test Window Always Open"
+                isWindowOpen -> "Submission Window Open ($wakeRangeLabel)"
+                isTooEarly -> "Submission Window Opens at 07:00 AM"
+                else -> "Submission Window Closed (After $wakeEndLabel)"
             }
-            setTextColor(if (isDevMode || isWindowOpen) Color.parseColor("#3FB950") else if (isTooEarly) Color.parseColor("#F0883E") else Color.parseColor("#F85149"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(if (isDevMode || isWindowOpen) p.green else if (isTooEarly) p.amber else p.error))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.CARD_TITLE_SP)
+            typeface = EverydayTropicalTheme.sansBold(activity)
+            tag = "tropical_preserve_color"
         }
         val windowStatusDesc = TextView(activity).apply {
             text = when {
-                isDevMode -> "Practice mode tests your live camera, lighting, Bluetooth earbuds, and audio playback session at any time. Points and attendance are only awarded during the authoritative morning window (07:00 AM – 09:30 AM)."
-                isWindowOpen -> "Authoritative morning proofs are accepted until 09:30 AM."
-                else -> "Live wake-up proofs are only accepted between 07:00 AM and 09:30 AM. Outside this window, use Demo Test mode to practice all 3 verification steps without affecting score or attendance records."
+                isDevMode -> "Practice tests your live camera, lighting, Bluetooth earbuds, and audio playback without modifying points or attendance."
+                isWindowOpen -> "Authoritative morning proofs ($dayKindLabel) are accepted until $wakeEndLabel."
+                else -> "Live wake-up proofs ($dayKindLabel) are accepted $wakeRangeLabel. Outside this window, use Demo Test mode for practice."
             }
-            setTextColor(Color.parseColor("#8B949E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(0, dp(4), 0, dp(8))
+            setTextColor(Color.parseColor(p.textSecondary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.SECONDARY_SP)
+            typeface = EverydayTropicalTheme.sansRegular(activity)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(0, dp(6), 0, dp(10))
         }
         windowCard.addView(windowStatusTitle)
         windowCard.addView(windowStatusDesc)
         if (isDevMode) {
-            val resetDemoBtn = Button(activity).apply {
-                text = "🔄 RESET DEMO TEST (PRACTICE AGAIN FROM SCRATCH)"
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#21262D"))
-                    cornerRadius = dp(6).toFloat()
-                    setStroke(dp(1), Color.parseColor("#30363D"))
-                }
-                setOnClickListener {
-                    WakeUpPlaybackService.stop(activity)
-                    db.resetWakeUpDemoStep(today)
-                    activeVerificationDialog?.dismiss()
-                    showWakeUpVerificationDialog(activity, db, isDevMode = true, onUpdated = onUpdated)
-                    onUpdated()
-                    Toast.makeText(activity, "Demo test reset. You can practice again.", Toast.LENGTH_SHORT).show()
-                }
+            val resetDemoBtn = TropicalDesignComponents.secondaryButton(
+                context = activity,
+                label = "Reset Demo Test & Practice Again",
+                accentGold = true
+            ) {
+                WakeUpPlaybackService.stop(activity)
+                db.resetWakeUpDemoStep(today)
+                activeVerificationDialog?.dismiss()
+                showWakeUpVerificationDialog(activity, db, isDevMode = true, onUpdated = onUpdated)
+                onUpdated()
+                Toast.makeText(activity, "Demo test reset. You can practice again.", Toast.LENGTH_SHORT).show()
             }
             windowCard.addView(resetDemoBtn)
 
             val returnRealBtn = TextView(activity).apply {
                 text = "← Switch to Real Morning Verification"
-                setTextColor(Color.parseColor("#58A6FF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextColor(Color.parseColor(p.accentGold))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.SECONDARY_SP)
+                typeface = EverydayTropicalTheme.sansBold(activity)
+                minimumHeight = dp(48)
+                gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, dp(8), 0, 0)
                 setOnClickListener {
                     activeVerificationDialog?.dismiss()
@@ -264,55 +255,42 @@ object WakeUpVerificationController {
             }
             windowCard.addView(returnRealBtn)
         } else {
-            val demoCheckBtn = Button(activity).apply {
-                text = "🧪 OPEN WAKE-UP DEMO TEST (PRACTICE ALL 3 STEPS)"
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#238636"))
-                    cornerRadius = dp(6).toFloat()
-                }
-                setOnClickListener {
-                    activeVerificationDialog?.dismiss()
-                    showWakeUpVerificationDialog(activity, db, isDevMode = true, onUpdated = onUpdated)
-                }
+            val demoCheckBtn = TropicalDesignComponents.secondaryButton(
+                context = activity,
+                label = "Open Wake-Up Demo Test",
+                accentGold = true
+            ) {
+                activeVerificationDialog?.dismiss()
+                showWakeUpVerificationDialog(activity, db, isDevMode = true, onUpdated = onUpdated)
             }
             windowCard.addView(demoCheckBtn)
         }
         root.addView(windowCard)
 
-        fun buildStepCard(): LinearLayout {
-            return LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(14), dp(14), dp(14))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#161B22"))
-                    cornerRadius = dp(12).toFloat()
-                    setStroke(dp(1), Color.parseColor("#30363D"))
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(14) }
-            }
-        }
+        fun buildStepCard(): LinearLayout = TropicalDesignComponents.standardCard(
+            context = activity,
+            paddingDp = EverydayTropicalTheme.Spacing.CARD_PADDING_DP,
+            cornerDp = EverydayTropicalTheme.Spacing.CORNER_CARD_DP,
+            bottomMarginDp = 14f
+        )
 
         var refreshAllStepStates: () -> Unit = {}
 
-        // ==================== STEP 1 CARD: CAMERA LIVENESS ====================
+        // ==================== STEP 1 CARD: MANDATORY CAMERA & HEAD-POSE SCAN ====================
         val step1Card = buildStepCard()
         val step1Header = TextView(activity).apply {
-            text = if (step1Done) "STEP 1: CAMERA LIVENESS (20s) — ✅ VERIFIED" else "STEP 1: CAMERA LIVENESS (20s) — ⏳ PENDING"
-            setTextColor(if (step1Done) Color.parseColor("#3FB950") else Color.parseColor("#F0883E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            text = if (step1Done) "Step 1 · Mandatory Camera & Head-Pose · Verified" else "Step 1 · Mandatory Camera & Head-Pose"
+            setTextColor(Color.parseColor(if (step1Done) p.green else p.accentGold))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.CARD_TITLE_SP)
+            typeface = EverydayTropicalTheme.serifBold(activity)
+            tag = "editorial_serif"
         }
         val step1Disclosure = TextView(activity).apply {
-            text = "On-device 2D face & eye-landmark presence check (does not claim 3D anti-spoof identity recognition)."
-            setTextColor(Color.parseColor("#8B949E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(0, dp(4), 0, dp(8))
+            text = "10s neutral face scan, 4-direction head movements (Left, Right, Up, Down), and Gemini Vision analysis using offline ML Kit head-pose tracking."
+            setTextColor(Color.parseColor(p.textSecondary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.SECONDARY_SP)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(0, dp(4), 0, dp(10))
         }
 
         val previewContainer = FrameLayout(activity).apply {
@@ -320,14 +298,10 @@ object WakeUpVerificationController {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(230)
             ).apply { bottomMargin = dp(8) }
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#090D11"))
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor("#30363D"))
-            }
+            background = TropicalDesignComponents.cardDrawable(activity, fillHex = p.bg, strokeHex = p.border, cornerDp = 12f)
             clipToOutline = true
             outlineProvider = ViewOutlineProvider.BACKGROUND
-            visibility = if (step1Done) View.GONE else View.VISIBLE
+            visibility = View.GONE
         }
 
         val textureView = TextureView(activity).apply {
@@ -345,15 +319,37 @@ object WakeUpVerificationController {
         previewContainer.addView(textureView)
         previewContainer.addView(overlayView)
 
+        val initProofVerdict = db.getWakeConfig("camera_proof_verdict", today, isDevMode, "")
+        val initProofReason = db.getWakeConfig(
+            "camera_proof_reason",
+            today,
+            isDevMode,
+            db.getWakeConfig("camera_save_error", today, isDevMode, "")
+        )
         val step1MetricsText = TextView(activity).apply {
-            text = if (step1Done) {
-                "20-second live face & eye-landmark session completed for $today."
-            } else {
-                "State: IDLE • Lighting: -- • Face/Eyes: waiting to start"
+            text = when {
+                step1Done && isDevMode ->
+                    "PROOF STATUS: VALIDATED ✓ (Demo Mode · 0 points)\n${initProofReason.ifBlank { "Face calibration, 4-direction eye gaze, and consistency validated for $today." }}"
+                step1Done ->
+                    "PROOF STATUS: VALIDATED ✓\n${initProofReason.ifBlank { "Face calibration, 4-direction eye gaze, and consistency validated for $today." }}"
+                initProofVerdict == "NOT_VALIDATED" || initProofReason.isNotBlank() ->
+                    "PROOF STATUS: NOT VALIDATED ✗\n${initProofReason.ifBlank { "Face or challenge check failed. Tap Start to retry." }}"
+                isDevMode ->
+                    "PROOF STATUS: NOT YET VALIDATED — Run 10s Demo Face Verification below."
+                else ->
+                    "Ready to launch portrait camera head-pose verification."
             }
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, 0, 0, dp(6))
+            setTextColor(
+                Color.parseColor(
+                    when {
+                        step1Done -> p.green
+                        initProofVerdict == "NOT_VALIDATED" || initProofReason.isNotBlank() -> p.error
+                        else -> p.textPrimary
+                    }
+                )
+            )
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.SECONDARY_SP)
+            setPadding(0, 0, 0, dp(8))
         }
 
         val step1Progress = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -362,30 +358,31 @@ object WakeUpVerificationController {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(8)
-            ).apply { bottomMargin = dp(8) }
+            ).apply { bottomMargin = dp(10) }
         }
 
+        val faceRegistered = FaceTemplateStore.isEnrolled(activity)
         val step1Allowed = isDevMode || isWindowOpen
-        val step1ActionBtn = Button(activity).apply {
-            isEnabled = if (!step1Allowed) false else true
+        val step1ActionBtn = TextView(activity).apply {
+            isEnabled = step1Allowed
             text = when {
-                step1Done -> if (isDevMode) "STEP 1 COMPLETED (RE-RUN PRACTICE)" else "STEP 1 COMPLETED (RE-RUN OPTIONAL)"
-                !step1Allowed -> if (isTooEarly) "OPENS AT 07:00 AM" else "WINDOW CLOSED (07:00 AM – 09:30 AM)"
-                else -> "START 20s LIVE CAMERA VERIFICATION"
+                step1Done -> if (isDevMode) "✓ Proof Validated · Re-Run Demo Check" else "Camera Proof Validated"
+                !isDevMode && !faceRegistered -> "Register Your Face Profile First"
+                !step1Allowed -> if (isTooEarly) "Opens at 07:00 AM" else "Window Closed ($wakeRangeLabel)"
+                else -> "Start 10s Face & Eye Verification"
             }
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                setColor(
-                    when {
-                        !step1Allowed -> Color.parseColor("#21262D")
-                        step1Done -> Color.parseColor("#21262D")
-                        else -> Color.parseColor("#1F6FEB")
-                    }
-                )
-                cornerRadius = dp(8).toFloat()
-            }
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setTextColor(Color.parseColor(if (step1Allowed) p.onForest else p.textDim))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.BODY_SP)
+            typeface = EverydayTropicalTheme.sansBold(activity)
+            background = TropicalDesignComponents.cardDrawable(
+                context = activity,
+                fillHex = if (!step1Allowed || step1Done) p.elevated else p.surfaceForest,
+                strokeHex = if (!step1Allowed || step1Done) p.border else p.green,
+                cornerDp = 99f
+            )
         }
 
         step1Card.addView(step1Header)
@@ -396,21 +393,23 @@ object WakeUpVerificationController {
         step1Card.addView(step1ActionBtn)
         root.addView(step1Card)
 
-        // ==================== STEP 2 CARD: BLUETOOTH EARBUDS ====================
+        // ==================== STEP 2 CARD: OPTIONAL BLUETOOTH EARBUDS ====================
         val step2Card = buildStepCard()
         val step2Header = TextView(activity).apply {
-            text = if (step2Done) "STEP 2: BLUETOOTH EARBUDS ROUTE (OPTIONAL) — \u2705 VERIFIED" else "STEP 2: BLUETOOTH EARBUDS ROUTE (OPTIONAL)"
-            setTextColor(if (step2Done) Color.parseColor("#3FB950") else Color.parseColor("#F0883E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            text = if (step2Done) "Step 2 · Bluetooth Earbuds (Optional) · Verified" else "Step 2 · Bluetooth Earbuds (Optional)"
+            setTextColor(Color.parseColor(if (step2Done) p.green else p.textPrimary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.CARD_TITLE_SP)
+            typeface = EverydayTropicalTheme.serifBold(activity)
+            tag = "editorial_serif"
         }
         val step2Desc = TextView(activity).apply {
             val cfgName = db.getEarbudsConfig()
             val cfgAddr = db.getEarbudsAddress()
             val addrSuffix = if (cfgAddr.isNotBlank()) " [$cfgAddr]" else ""
-            text = "Selected Earbuds: $cfgName$addrSuffix\nConnection alone is not verification. The player must confirm these earbuds as its actual output before full listening starts."
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            text = "Selected earbuds: $cfgName$addrSuffix. Output route is confirmed during audio playback."
+            setTextColor(Color.parseColor(p.textSecondary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.SECONDARY_SP)
+            setLineSpacing(dp(2).toFloat(), 1f)
             setPadding(0, dp(6), 0, dp(8))
         }
         val step2RouteStatus = TextView(activity).apply {
@@ -420,19 +419,15 @@ object WakeUpVerificationController {
                 db.getEarbudsAddress()
             )
             text = if (step2Done) {
-                "Earbud audio output verified: ${eval.deviceName} (${eval.routeTypeName}). Actual route monitored during playback."
+                "Earbud output verified: ${eval.deviceName} (${eval.routeTypeName})."
             } else if (eval.isVerified) {
-                "Earbuds detected: ${eval.deviceName} (${eval.routeTypeName}). Tap VERIFY ROUTE or start playback to confirm."
+                "Earbuds detected: ${eval.deviceName} (${eval.routeTypeName}). Verify route or skip."
             } else {
                 eval.actionableMessage
             }
-            setTextColor(
-                if (step2Done) Color.parseColor("#3FB950")
-                else if (eval.isVerified) Color.parseColor("#F0883E")
-                else Color.parseColor("#F85149")
-            )
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, 0, 0, dp(8))
+            setTextColor(Color.parseColor(if (step2Done) p.green else if (eval.isVerified) p.amber else p.textSecondary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.SECONDARY_SP)
+            setPadding(0, 0, 0, dp(10))
         }
 
         val step2BtnRow = LinearLayout(activity).apply {
@@ -442,41 +437,42 @@ object WakeUpVerificationController {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
-        val selectEarbudsBtn = Button(activity).apply {
-            text = "SELECT EARBUDS"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#21262D"))
-                cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), Color.parseColor("#30363D"))
-            }
+        val selectEarbudsBtn = TextView(activity).apply {
+            text = "Select Earbuds"
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            setTextColor(Color.parseColor(p.textPrimary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.METADATA_SP)
+            typeface = EverydayTropicalTheme.sansBold(activity)
+            background = TropicalDesignComponents.cardDrawable(activity, fillHex = p.surfaceAlt, strokeHex = p.border, cornerDp = 99f)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 rightMargin = dp(4)
             }
         }
-        val verifyEarbudsBtn = Button(activity).apply {
-            text = if (step2Done) "RE-VERIFY ROUTE" else "Connect Earbuds — Optional"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#238636"))
-                cornerRadius = dp(8).toFloat()
-            }
+        val verifyEarbudsBtn = TextView(activity).apply {
+            text = if (step2Done) "Re-Verify Route" else "Verify Route"
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            setTextColor(Color.parseColor(p.onForest))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.METADATA_SP)
+            typeface = EverydayTropicalTheme.sansBold(activity)
+            background = TropicalDesignComponents.cardDrawable(activity, fillHex = p.surfaceForest, strokeHex = p.green, cornerDp = 99f)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 leftMargin = dp(4)
                 rightMargin = dp(4)
             }
         }
-        val btSettingsBtn = Button(activity).apply {
-            text = "SETTINGS"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1F6FEB"))
-                cornerRadius = dp(8).toFloat()
-            }
+        val btSettingsBtn = TextView(activity).apply {
+            text = "Bluetooth"
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            setTextColor(Color.parseColor(p.textPrimary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.METADATA_SP)
+            typeface = EverydayTropicalTheme.sansBold(activity)
+            background = TropicalDesignComponents.cardDrawable(activity, fillHex = p.surfaceAlt, strokeHex = p.border, cornerDp = 99f)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply {
                 leftMargin = dp(4)
             }
@@ -492,52 +488,45 @@ object WakeUpVerificationController {
         step2Card.addView(step2Desc)
         step2Card.addView(step2RouteStatus)
         step2Card.addView(step2BtnRow)
-        val skipEarbudsBtn = Button(activity).apply {
-            text = "Skip Earbud Connection"
-            setTextColor(Color.parseColor("#8B949E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#161B22"))
-                cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), Color.parseColor("#30363D"))
-            }
+        val skipEarbudsBtn = TropicalDesignComponents.secondaryButton(activity, "Skip Earbud Connection") {
+            db.setWakeConfig("wakeup_bt_skipped", today, isDevMode, "1")
+            step2RouteStatus.text = "Earbuds route skipped (optional). Step 1 camera verification is sufficient."
+            step2RouteStatus.setTextColor(Color.parseColor(p.textSecondary))
+            refreshAllStepStates()
+        }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
-            setOnClickListener {
-                db.setWakeConfig("wakeup_bt_skipped", today, isDevMode, "1")
-                step2RouteStatus.text = "Earbuds route skipped (optional). Camera verification is sufficient."
-                step2RouteStatus.setTextColor(Color.parseColor("#8B949E"))
-                refreshAllStepStates()
-            }
+            ).apply { topMargin = dp(8) }
         }
         step2Card.addView(skipEarbudsBtn)
         root.addView(step2Card)
 
-        // ==================== STEP 3 CARD: MOTIVATION TRACK ====================
+        // ==================== STEP 3 CARD: OPTIONAL MOTIVATION TRACK ====================
         val step3Card = buildStepCard()
         val step3Header = TextView(activity).apply {
-            text = if (step3Done) "STEP 3: MOTIVATION TRACK (OPTIONAL) — \u2705 VERIFIED" else "STEP 3: MOTIVATION TRACK (OPTIONAL)"
-            setTextColor(if (step3Done) Color.parseColor("#3FB950") else Color.parseColor("#F0883E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            text = if (step3Done) "Step 3 · Motivation Track (Optional) · Verified" else "Step 3 · Motivation Track (Optional)"
+            setTextColor(Color.parseColor(if (step3Done) p.green else p.textPrimary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.CARD_TITLE_SP)
+            typeface = EverydayTropicalTheme.serifBold(activity)
+            tag = "editorial_serif"
         }
         val step3Disclosure = TextView(activity).apply {
-            text = "System media volume capped at ≤ 60% (physical acoustic output inside earbuds is not measured). Forward seeking is disabled."
-            setTextColor(Color.parseColor("#8B949E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            text = "System media volume capped at ≤ 60% (physical in-ear level is not measured). Forward seeking is disabled."
+            setTextColor(Color.parseColor(p.textSecondary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.SECONDARY_SP)
+            setLineSpacing(dp(2).toFloat(), 1f)
             setPadding(0, dp(4), 0, dp(8))
         }
         val step3StatusText = TextView(activity).apply {
             text = when {
-                step3Done -> "Full motivation track completed with verified Bluetooth earbuds route and ≤60% volume cap."
-                !step1Done -> "Complete Step 1 (Camera) first. Playback will verify Step 2 using the selected earbuds' actual audio route."
-                else -> "Ready to verify the selected earbuds route and listen to the entire configured track."
+                step3Done -> "Full motivation track completed with verified Bluetooth route."
+                !step1Done -> "Complete Step 1 (Camera) first, or skip optional audio below."
+                else -> "Ready to play the configured motivation track."
             }
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, 0, 0, dp(6))
+            setTextColor(Color.parseColor(p.textPrimary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.SECONDARY_SP)
+            setPadding(0, 0, 0, dp(8))
         }
         val step3Progress = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -545,50 +534,39 @@ object WakeUpVerificationController {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(8)
-            ).apply { bottomMargin = dp(8) }
+            ).apply { bottomMargin = dp(10) }
         }
         val step3Allowed = isDevMode || isWindowOpen
-        val step3PlayBtn = Button(activity).apply {
-            isEnabled = if (!step3Allowed) false else (step1Done || isDevMode)
+        val step3PlayBtn = TextView(activity).apply {
+            isEnabled = step3Allowed && (step1Done || isDevMode)
             text = when {
-                step3Done -> if (isDevMode) "DEMO TEST COMPLETED ✓" else "SUBMITTED · PENDING REVIEW"
-                !step3Allowed -> if (isTooEarly) "OPENS AT 07:00 AM" else "WINDOW CLOSED (07:00 AM – 09:30 AM)"
-                !step1Done && !isDevMode -> "COMPLETE CAMERA VERIFICATION FIRST"
-                else -> "Play Wake-Up Audio — Optional"
+                step3Done -> if (isDevMode) "Demo Track Completed ✓" else "Submitted · Pending Review"
+                !step3Allowed -> if (isTooEarly) "Opens at 07:00 AM" else "Window Closed ($wakeRangeLabel)"
+                !step1Done && !isDevMode -> "Complete Camera Verification First"
+                else -> "Play Wake-Up Audio (Optional)"
             }
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                setColor(
-                    when {
-                        !step3Allowed -> Color.parseColor("#21262D")
-                        step3Done -> Color.parseColor("#238636")
-                        step1Done || isDevMode -> Color.parseColor("#1F6FEB")
-                        else -> Color.parseColor("#21262D")
-                    }
-                )
-                cornerRadius = dp(8).toFloat()
-            }
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setTextColor(Color.parseColor(if (isEnabled) p.onForest else p.textDim))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.BODY_SP)
+            typeface = EverydayTropicalTheme.sansBold(activity)
+            background = TropicalDesignComponents.cardDrawable(
+                context = activity,
+                fillHex = if (!isEnabled) p.elevated else p.surfaceForest,
+                strokeHex = if (!isEnabled) p.border else p.green,
+                cornerDp = 99f
+            )
         }
 
-        val step3PauseBtn = Button(activity).apply {
+        val step3PauseBtn = TropicalDesignComponents.destructiveButton(activity, "Pause Track") {
+            WakeUpPlaybackService.pause(activity, "Playback paused by user")
+        }.apply {
             visibility = View.GONE
-            text = "⏸ PAUSE TRACK"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#DA3633"))
-                cornerRadius = dp(8).toFloat()
-            }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
-            setOnClickListener {
-                WakeUpPlaybackService.pause(activity, "Playback paused by user")
-            }
+            ).apply { topMargin = dp(8) }
         }
 
         step3Card.addView(step3Header)
@@ -597,47 +575,44 @@ object WakeUpVerificationController {
         step3Card.addView(step3Progress)
         step3Card.addView(step3PlayBtn)
         step3Card.addView(step3PauseBtn)
-        val skipAudioBtn = Button(activity).apply {
-            text = "Skip Audio"
-            setTextColor(Color.parseColor("#8B949E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#161B22"))
-                cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), Color.parseColor("#30363D"))
-            }
+        val skipAudioBtn = TropicalDesignComponents.secondaryButton(activity, "Skip Motivation Audio") {
+            WakeUpPlaybackService.stop(activity)
+            db.setWakeConfig("wakeup_track_skipped", today, isDevMode, "1")
+            step3StatusText.text = "Motivation audio skipped (optional). You can complete verification."
+            step3StatusText.setTextColor(Color.parseColor(p.green))
+            step3Progress.progress = 100
+            refreshAllStepStates()
+        }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
-            setOnClickListener {
-                WakeUpPlaybackService.stop(activity)
-                db.setWakeConfig("wakeup_track_skipped", today, isDevMode, "1")
-                step3StatusText.text = "Motivation audio skipped (optional). You can complete verification."
-                step3StatusText.setTextColor(Color.parseColor("#3FB950"))
-                step3Progress.progress = 100
-                refreshAllStepStates()
-            }
+            ).apply { topMargin = dp(8) }
         }
         step3Card.addView(skipAudioBtn)
         root.addView(step3Card)
 
-        val finalizeWakeUpBtn = Button(activity).apply {
-            text = if (isDevMode) "COMPLETE WAKE-UP DEMO TEST" else "COMPLETE WAKE-UP VERIFICATION"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        lateinit var finalizeWakeUpBtn: TextView
+        finalizeWakeUpBtn = TextView(activity).apply {
+            text = if (isDevMode) "Complete Wake-Up Demo Test" else "Complete Wake-Up Verification"
+            gravity = Gravity.CENTER
+            minimumHeight = dp(52)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            setTextColor(Color.parseColor(if (step1Done) p.onAccent else p.textDim))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.BODY_SP)
+            typeface = EverydayTropicalTheme.sansBold(activity)
             isEnabled = step1Done
-            background = GradientDrawable().apply {
-                setColor(if (step1Done) Color.parseColor("#238636") else Color.parseColor("#21262D"))
-                cornerRadius = dp(8).toFloat()
-            }
+            background = TropicalDesignComponents.cardDrawable(
+                context = activity,
+                fillHex = if (step1Done) p.accentGold else p.elevated,
+                strokeHex = if (step1Done) p.borderFocus else p.border,
+                cornerDp = 99f
+            )
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(14)
-                bottomMargin = dp(8)
+                topMargin = dp(8)
+                bottomMargin = dp(10)
             }
             setOnClickListener {
                 if (!step1Done) {
@@ -645,24 +620,55 @@ object WakeUpVerificationController {
                     return@setOnClickListener
                 }
                 val (ok, msg) = db.finalizeWakeUpVerification(today, isDevMode)
-                Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
-                if (ok) {
-                    onUpdated()
-                    activeVerificationDialog?.dismiss()
+                if (!ok || isDevMode) {
+                    Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                    if (ok) {
+                        onUpdated()
+                        activeVerificationDialog?.dismiss()
+                    }
+                    return@setOnClickListener
                 }
+                val accountId = db.getDeviceRegistration()?.optString("account_id").orEmpty().ifBlank { "user_lok" }
+                val latest = WakeUpSubmissionCoordinator.latestRecordForDate(activity.filesDir, today, accountId)
+                if (latest == null) {
+                    Toast.makeText(activity, "Awaiting evidence sync & points ledger reconciliation.", Toast.LENGTH_LONG).show()
+                    onUpdated()
+                    refreshAllStepStates()
+                    return@setOnClickListener
+                }
+                finalizeWakeUpBtn.isEnabled = false
+                finalizeWakeUpBtn.text = "Reconciling Points Ledger..."
+                Thread {
+                    val rec = WakeUpSubmissionCoordinator.reconcileApprovedWakeUpWithContext(
+                        context = activity,
+                        record = latest,
+                        points = 15,
+                        completedAtIso = db.nowIso()
+                    )
+                    uiHandler.post {
+                        finalizeWakeUpBtn.isEnabled = true
+                        val verified = rec.state == WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED &&
+                            rec.transactionId.isNotBlank()
+                        if (verified) {
+                            db.setWakeConfig("camera_proof_verdict", today, false, "VALIDATED")
+                            db.setWakeConfig("camera_proof_reason", today, false, "Points credited: +${rec.pointsAwarded} pts (tx=${rec.transactionId})")
+                            Toast.makeText(activity, "Approved & +${rec.pointsAwarded} pts verified (tx=${rec.transactionId})", Toast.LENGTH_LONG).show()
+                            onUpdated()
+                            activeVerificationDialog?.dismiss()
+                        } else {
+                            db.setWakeConfig("camera_proof_verdict", today, false, "POINTS_CREDIT_RECONCILIATION_ERROR")
+                            db.setWakeConfig("camera_proof_reason", today, false, rec.lastError.ifBlank { "Points ledger credit failed" })
+                            Toast.makeText(activity, "POINTS_CREDIT_RECONCILIATION_ERROR: ${rec.lastError}. Tap Retry Points Credit.", Toast.LENGTH_LONG).show()
+                            refreshAllStepStates()
+                            onUpdated()
+                        }
+                    }
+                }.start()
             }
         }
         root.addView(finalizeWakeUpBtn)
 
-        val closeBtn = Button(activity).apply {
-            text = "CLOSE"
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#21262D"))
-                cornerRadius = dp(8).toFloat()
-            }
-        }
+        val closeBtn = TropicalDesignComponents.secondaryButton(activity, "Close") {}
         root.addView(closeBtn)
 
         fun stopCameraResources() {
@@ -682,86 +688,186 @@ object WakeUpVerificationController {
             step2Done = statusJson.optBoolean("step2_bluetooth", false)
             step3Done = statusJson.optBoolean("step3_motivation_track", false)
 
-            step1Header.text = if (step1Done) "STEP 1: CAMERA LIVENESS (20s) — ✅ VERIFIED" else "STEP 1: CAMERA LIVENESS (20s) — ⏳ PENDING"
-            step1Header.setTextColor(if (step1Done) Color.parseColor("#3FB950") else Color.parseColor("#F0883E"))
-            if (step1Done) {
+            val proofVerdict = db.getWakeConfig("camera_proof_verdict", today, isDevMode, "")
+            val proofReason = db.getWakeConfig(
+                "camera_proof_reason",
+                today,
+                isDevMode,
+                db.getWakeConfig("camera_save_error", today, isDevMode, "")
+            )
+            val accountId = db.getDeviceRegistration()?.optString("account_id").orEmpty().ifBlank { "user_lok" }
+            val durableRec = if (!isDevMode) {
+                WakeUpSubmissionCoordinator.latestRecordForDate(activity.filesDir, today, accountId)
+            } else null
+            val hasPointsCreditError = !isDevMode && (
+                proofVerdict == "POINTS_CREDIT_RECONCILIATION_ERROR" ||
+                    durableRec?.state == WakeUpVerificationState.SubmissionPipelineState.POINTS_CREDIT_RECONCILIATION_ERROR ||
+                    durableRec?.state == WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDIT_ERROR
+                )
+            val hasRetryPending = !isDevMode && durableRec?.state == WakeUpVerificationState.SubmissionPipelineState.RETRY_PENDING
+
+            step1Header.text = when {
+                hasPointsCreditError -> "Step 1 · Approved · Points Reconciliation Error ⚠"
+                hasRetryPending -> "Step 1 · Saved Locally · Upload Retry Pending"
+                step1Done -> if (isDevMode) "Step 1 · Demo Face Verification · Proof Validated ✓" else "Step 1 · Mandatory Camera & Head-Pose · Proof Validated ✓"
+                proofVerdict == "NOT_VALIDATED" || proofReason.isNotBlank() ->
+                    if (isDevMode) "Step 1 · Demo Face Verification · Proof Not Validated ✗" else "Step 1 · Camera Verification · Proof Not Validated ✗"
+                else -> if (isDevMode) "Step 1 · Demo Face Verification" else "Step 1 · Mandatory Camera & Head-Pose"
+            }
+            step1Header.setTextColor(
+                Color.parseColor(
+                    when {
+                        hasPointsCreditError -> p.error
+                        hasRetryPending -> p.amber
+                        step1Done -> p.green
+                        proofVerdict == "NOT_VALIDATED" || proofReason.isNotBlank() -> p.error
+                        else -> p.accentGold
+                    }
+                )
+            )
+            if (hasPointsCreditError && durableRec != null) {
                 step1Progress.progress = 100
-                step1ActionBtn.text = if (isDevMode) "RE-RUN 20s CAMERA PRACTICE" else "CAMERA PROOF VALIDATED"
-                step1ActionBtn.isEnabled = isDevMode
+                step1MetricsText.text = "STATE: POINTS_CREDIT_RECONCILIATION_ERROR\nValidation approved, but points ledger credit could not be verified: ${durableRec.lastError.ifBlank { proofReason }}"
+                step1MetricsText.setTextColor(Color.parseColor(p.error))
+                step1ActionBtn.text = WakeUpSubmissionCoordinator.RECOVERY_ACTION_RETRY_POINTS
+                step1ActionBtn.isEnabled = true
+                step1ActionBtn.setTextColor(Color.parseColor(p.onAccent))
+                step1ActionBtn.setOnClickListener {
+                    step1ActionBtn.isEnabled = false
+                    step1ActionBtn.text = "Retrying Points Credit..."
+                    Thread {
+                        val rec = WakeUpSubmissionCoordinator.reconcileApprovedWakeUpWithContext(
+                            context = activity,
+                            record = durableRec,
+                            points = 15,
+                            completedAtIso = db.nowIso()
+                        )
+                        uiHandler.post {
+                            step1ActionBtn.isEnabled = true
+                            if (rec.state == WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED && rec.transactionId.isNotBlank()) {
+                                db.setWakeConfig("camera_proof_verdict", today, false, "VALIDATED")
+                                db.setWakeConfig("camera_proof_reason", today, false, "Points credited: +${rec.pointsAwarded} pts (tx=${rec.transactionId})")
+                            } else {
+                                db.setWakeConfig("camera_proof_verdict", today, false, "POINTS_CREDIT_RECONCILIATION_ERROR")
+                                db.setWakeConfig("camera_proof_reason", today, false, rec.lastError)
+                            }
+                            refreshAllStepStates()
+                            onUpdated()
+                        }
+                    }.start()
+                }
+            } else if (step1Done) {
+                step1Progress.progress = 100
+                val txSuffix = if (durableRec != null && durableRec.transactionId.isNotBlank()) {
+                    " [${durableRec.state.name} · +${durableRec.pointsAwarded} pts · tx=${durableRec.transactionId}]"
+                } else if (durableRec != null) {
+                    " [${durableRec.state.name}]"
+                } else ""
+                step1MetricsText.text = if (isDevMode) {
+                    "PROOF STATUS: VALIDATED ✓ (Demo Mode · 0 points)\n${proofReason.ifBlank { "Registered face identity, 10s scan & eye-gaze directions validated for $today." }}"
+                } else {
+                    "PROOF STATUS: VALIDATED ✓$txSuffix\n${proofReason.ifBlank { "Face calibration, 4-direction eye gaze & consistency validated for $today." }}"
+                }
+                step1MetricsText.setTextColor(Color.parseColor(if (hasRetryPending) p.amber else p.green))
+                step1ActionBtn.text = if (isDevMode) "✓ Proof Validated · Re-Run Demo Check" else if (hasRetryPending) "Retry Pending Upload" else "Camera Proof Validated"
+                step1ActionBtn.isEnabled = isDevMode || hasRetryPending
+                step1ActionBtn.setTextColor(Color.parseColor(if (isDevMode || hasRetryPending) p.onForest else p.textDim))
             } else {
+                step1Progress.progress = 0
+                if (proofVerdict == "NOT_VALIDATED" || proofReason.isNotBlank()) {
+                    step1MetricsText.text = "PROOF STATUS: NOT VALIDATED ✗\n${proofReason.ifBlank { "Face or challenge check failed. Tap Start to retry." }}"
+                    step1MetricsText.setTextColor(Color.parseColor(p.error))
+                } else {
+                    step1MetricsText.text = if (isDevMode) {
+                        "PROOF STATUS: NOT YET VALIDATED — Run 10s Demo Face Verification below."
+                    } else {
+                        "Ready to launch portrait camera head-pose verification."
+                    }
+                    step1MetricsText.setTextColor(Color.parseColor(p.textPrimary))
+                }
                 val allowLatePrereq = !isTooEarly && !step1Done
                 step1ActionBtn.isEnabled = isDevMode || isWindowOpen || allowLatePrereq
                 step1ActionBtn.text = when {
-                    isDevMode -> "START 20s LIVE CAMERA VERIFICATION"
-                    isWindowOpen -> "START 20s LIVE CAMERA VERIFICATION"
-                    isTooEarly -> "OPENS AT 07:00 AM"
-                    else -> "COMPLETE LATE CAMERA PREREQUISITE"
+                    isDevMode -> "Start 10s Face Scan + 4-Direction Head"
+                    isWindowOpen -> "Start 10s Face Scan + 4-Direction Head"
+                    isTooEarly -> "Opens at 07:00 AM"
+                    else -> "Complete Late Camera Prerequisite"
                 }
+                step1ActionBtn.setTextColor(Color.parseColor(if (step1ActionBtn.isEnabled) {
+                    if (!isDevMode && !isWindowOpen) p.textPrimary else p.onForest
+                } else p.textDim))
             }
 
             val cfgName = db.getEarbudsConfig()
             val cfgAddr = db.getEarbudsAddress()
             val addrSuffix = if (cfgAddr.isNotBlank()) " [$cfgAddr]" else ""
-            step2Desc.text = "Selected Earbuds: $cfgName$addrSuffix\nConnection alone is not verification. The player must confirm these earbuds as its actual output before full listening starts."
-            step2Header.text = if (step2Done) "STEP 2: BLUETOOTH EARBUDS ROUTE (OPTIONAL) — \u2705 VERIFIED" else "STEP 2: BLUETOOTH EARBUDS ROUTE (OPTIONAL)"
-            step2Header.setTextColor(if (step2Done) Color.parseColor("#3FB950") else Color.parseColor("#F0883E"))
+            step2Desc.text = "Selected earbuds: $cfgName$addrSuffix. Output route is confirmed during playback."
+            step2Header.text = if (step2Done) "Step 2 · Bluetooth Earbuds (Optional) · Verified" else "Step 2 · Bluetooth Earbuds (Optional)"
+            step2Header.setTextColor(Color.parseColor(if (step2Done) p.green else p.textPrimary))
 
             val eval = WakeUpAudioRouteManager.evaluateRoute(activity, cfgName, cfgAddr)
             val isBtSkipped = db.getWakeConfig("wakeup_bt_skipped", today, isDevMode, "") == "1"
             if (step2Done) {
-                step2RouteStatus.text = "Earbud audio output verified: ${eval.deviceName.ifBlank { cfgName }} (${eval.routeTypeName}). Actual route monitored during playback."
-                step2RouteStatus.setTextColor(Color.parseColor("#3FB950"))
+                step2RouteStatus.text = "Earbud output verified: ${eval.deviceName.ifBlank { cfgName }} (${eval.routeTypeName})."
+                step2RouteStatus.setTextColor(Color.parseColor(p.green))
             } else if (isBtSkipped) {
-                step2RouteStatus.text = "Earbuds route skipped (optional). Camera verification is sufficient."
-                step2RouteStatus.setTextColor(Color.parseColor("#8B949E"))
+                step2RouteStatus.text = "Earbuds route skipped (optional). Step 1 camera verification is sufficient."
+                step2RouteStatus.setTextColor(Color.parseColor(p.textSecondary))
             } else if (eval.isVerified) {
-                step2RouteStatus.text = "Earbuds detected: ${eval.deviceName} (${eval.routeTypeName}). Tap VERIFY ROUTE or start playback to confirm."
-                step2RouteStatus.setTextColor(Color.parseColor("#F0883E"))
+                step2RouteStatus.text = "Earbuds detected: ${eval.deviceName} (${eval.routeTypeName}). Tap Verify Route to confirm."
+                step2RouteStatus.setTextColor(Color.parseColor(p.amber))
             } else {
-                step2RouteStatus.text = "Earbuds optional: Connect and verify route, or tap Skip Earbud Connection."
-                step2RouteStatus.setTextColor(Color.parseColor("#8B949E"))
+                step2RouteStatus.text = "Earbuds optional: Connect and verify route, or skip below."
+                step2RouteStatus.setTextColor(Color.parseColor(p.textSecondary))
             }
 
             val activeSession = WakeUpPlaybackService.activeSession
             val isPlaying = WakeUpPlaybackService.isPlaybackActive()
             val isPaused = activeSession?.isPaused == true && !activeSession.isClosed
 
-            step3Header.text = if (step3Done) "STEP 3: MOTIVATION TRACK (OPTIONAL) — \u2705 VERIFIED" else "STEP 3: MOTIVATION TRACK (OPTIONAL)"
-            step3Header.setTextColor(if (step3Done) Color.parseColor("#3FB950") else Color.parseColor("#F0883E"))
+            step3Header.text = if (step3Done) "Step 3 · Motivation Track (Optional) · Verified" else "Step 3 · Motivation Track (Optional)"
+            step3Header.setTextColor(Color.parseColor(if (step3Done) p.green else p.textPrimary))
             step3PlayBtn.isEnabled = (step1Done || isDevMode) && (isDevMode || !step3Done) && !isPlaying
             step3PauseBtn.visibility = if (isPlaying) View.VISIBLE else View.GONE
             finalizeWakeUpBtn.isEnabled = step1Done
-            finalizeWakeUpBtn.background = GradientDrawable().apply {
-                setColor(if (step1Done) Color.parseColor("#238636") else Color.parseColor("#21262D"))
-                cornerRadius = dp(8).toFloat()
-            }
+            finalizeWakeUpBtn.setTextColor(Color.parseColor(if (step1Done) p.onAccent else p.textDim))
+            finalizeWakeUpBtn.background = TropicalDesignComponents.cardDrawable(
+                context = activity,
+                fillHex = if (step1Done) p.accentGold else p.elevated,
+                strokeHex = if (step1Done) p.borderFocus else p.border,
+                cornerDp = 99f
+            )
             step3PlayBtn.text = when {
-                isPlaying -> "VERIFYING FULL TRACK PLAYBACK..."
-                isPaused -> "RESUME MOTIVATION TRACK"
-                step3Done -> if (isDevMode) "REPLAY MOTIVATION TRACK (PRACTICE)" else if (statusJson.optBoolean("attendance_accepted")) "ATTENDANCE ACCEPTED BY SERVER" else "ALL STEPS COMPLETE · AWAITING SERVER"
-                !step1Done && !isDevMode -> "COMPLETE CAMERA VERIFICATION FIRST"
-                else -> "Play Wake-Up Audio — Optional"
+                isPlaying -> "Verifying Full Track Playback…"
+                isPaused -> "Resume Motivation Track"
+                step3Done -> if (isDevMode) "Replay Motivation Track (Practice)" else if (statusJson.optBoolean("attendance_accepted")) "Attendance Accepted" else "Complete · Awaiting Server"
+                !step1Done && !isDevMode -> "Complete Camera Verification First"
+                else -> "Play Wake-Up Audio (Optional)"
             }
-            step3PlayBtn.background = GradientDrawable().apply {
-                setColor(
-                    when {
-                        step3Done -> Color.parseColor("#238636")
-                        isPlaying -> Color.parseColor("#8957E5")
-                        step1Done || isDevMode -> Color.parseColor("#1F6FEB")
-                        else -> Color.parseColor("#21262D")
-                    }
-                )
-                cornerRadius = dp(8).toFloat()
-            }
+            step3PlayBtn.setTextColor(Color.parseColor(if (step3PlayBtn.isEnabled || step3Done || isPlaying) p.onForest else p.textDim))
+            step3PlayBtn.background = TropicalDesignComponents.cardDrawable(
+                context = activity,
+                fillHex = when {
+                    step3Done || isPlaying || step1Done || isDevMode -> p.surfaceForest
+                    else -> p.elevated
+                },
+                strokeHex = when {
+                    step3Done -> p.green
+                    isPlaying -> p.accentGold
+                    step1Done || isDevMode -> p.green
+                    else -> p.border
+                },
+                cornerDp = 99f
+            )
             if (activeSession != null && !activeSession.isClosed) {
                 step3Progress.progress = activeSession.currentProgressPct
                 step3StatusText.text = activeSession.lastStatusMessage
             } else if (step3Done) {
                 step3Progress.progress = 100
-                step3StatusText.text = if (isDevMode) "Demo verification completed — no points or attendance changed" else "Full wake-up track completed on verified earbuds ✓"
-                step3StatusText.setTextColor(Color.parseColor("#3FB950"))
+                step3StatusText.text = if (isDevMode) "Demo verification completed — no points or attendance changed." else "Full wake-up track completed on verified earbuds ✓"
+                step3StatusText.setTextColor(Color.parseColor(p.green))
             } else if (step1Done || isDevMode) {
-                step3StatusText.text = if (isDevMode) "Ready to verify the selected earbuds route and practice listening to the motivation track." else "Ready to verify the selected earbuds route and listen to the entire configured track."
+                step3StatusText.text = if (isDevMode) "Ready to verify the selected earbuds route and practice the motivation track." else "Ready to verify earbuds route and listen to the configured track."
             }
         }
 
@@ -801,10 +907,33 @@ object WakeUpVerificationController {
                             savingCameraProof = true
                             val acceptedBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, false)
                             stopCameraResources()
-                            step1MetricsText.text = "Validating captured camera proof..."
+                            step1MetricsText.text = "Validating registered face identity & proof..."
                             Thread {
                                 val saved = runCatching {
+                                    if (!FaceTemplateStore.isEnrolledForUser(activity)) {
+                                        db.setWakeConfig("camera_save_error", today, isDevMode, "Registered face profile required before wake-up verification.")
+                                        return@runCatching false
+                                    }
+                                    val bio = FaceBiometricEngine.verifyWakeUpSession(
+                                        context = activity,
+                                        frameBitmaps = listOf(acceptedBitmap),
+                                        requireMotionVariation = false
+                                    )
+                                    if (!bio.matched || bio.verdict != PresentationAttackRules.SpoofVerdict.APPROVED) {
+                                        db.setWakeConfig("camera_save_error", today, isDevMode, bio.userMessage)
+                                        return@runCatching false
+                                    }
                                     val jpeg = ByteArrayOutputStream().use { stream -> acceptedBitmap.compress(Bitmap.CompressFormat.JPEG, 86, stream); stream.toByteArray() }
+                                    val accId = db.getDeviceRegistration()?.optString("account_id").orEmpty().ifBlank { "user_lok" }
+                                    WakeUpSubmissionCoordinator.preserveCapturedPhoto(
+                                        filesDir = activity.filesDir,
+                                        date = today,
+                                        accountId = accId,
+                                        sessionId = "cam2_${today.replace("-", "")}",
+                                        direction = "REFERENCE",
+                                        imageBytes = jpeg,
+                                        isDemoMode = isDevMode
+                                    )
                                     val retained = db.completeCameraStep(today, isDevMode, jpeg, metadata)
                                     val flow = db.getWakeUpFlowStatus(today, isDevMode)
                                     retained.isFile && flow.optBoolean("step1_camera", false) && flow.optString("camera_path") == retained.absolutePath
@@ -848,11 +977,26 @@ object WakeUpVerificationController {
         }
 
         step1ActionBtn.setOnClickListener {
-            if (!isDevMode && !db.isWakeUpWindowOpen()) {
-                Toast.makeText(activity, "Wake-up submission window is closed (07:00 AM – 09:30 AM).", Toast.LENGTH_LONG).show()
+            if (!isDevMode && !db.isWakeUpWindowOpen(date = today)) {
+                Toast.makeText(activity, "Wake-up submission window is closed (${db.getWakeUpWindowRange12h(today)}).", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
-            startCameraPreviewAndScan()
+            pendingStepRefresh = {
+                refreshAllStepStates()
+                onUpdated()
+            }
+            if (!FaceTemplateStore.isEnrolledForUser(activity)) {
+                Toast.makeText(activity, "Register your face profile first before wake-up verification.", Toast.LENGTH_LONG).show()
+                activity.startActivityForResult(
+                    android.content.Intent(activity, FaceRegistrationActivity::class.java),
+                    FaceRegistrationActivity.REQUEST_CODE
+                )
+                return@setOnClickListener
+            }
+            val intent = android.content.Intent(activity, WakeUpVerificationActivity::class.java).apply {
+                putExtra(WakeUpVerificationActivity.EXTRA_IS_DEV_MODE, isDevMode)
+            }
+            activity.startActivityForResult(intent, WakeUpVerificationActivity.REQUEST_CODE)
         }
 
         // Step 2 listeners
@@ -891,12 +1035,12 @@ object WakeUpVerificationController {
                     )
                 }
                 step2RouteStatus.text = "Bluetooth permission requested. Grant permission, then retry."
-                step2RouteStatus.setTextColor(Color.parseColor("#F0883E"))
+                step2RouteStatus.setTextColor(Color.parseColor(p.amber))
                 return@setOnClickListener
             }
             if (!WakeUpAudioRouteManager.isBluetoothEnabled(activity)) {
                 step2RouteStatus.text = "Bluetooth is turned off. Turn on Bluetooth in Settings."
-                step2RouteStatus.setTextColor(Color.parseColor("#F85149"))
+                step2RouteStatus.setTextColor(Color.parseColor(p.error))
                 activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
                 return@setOnClickListener
             }
@@ -908,12 +1052,12 @@ object WakeUpVerificationController {
             if (routeEval.isVerified) {
                 db.completeBluetoothStep(today, isDevMode, routeEval.deviceName)
                 step2RouteStatus.text = "Earbud audio output verified: ${routeEval.deviceName} (${routeEval.routeTypeName}). Actual route will be monitored during playback."
-                step2RouteStatus.setTextColor(Color.parseColor("#3FB950"))
+                step2RouteStatus.setTextColor(Color.parseColor(p.green))
                 refreshAllStepStates()
                 onUpdated()
             } else {
-                step2RouteStatus.text = "❌ ${routeEval.actionableMessage}"
-                step2RouteStatus.setTextColor(Color.parseColor("#F85149"))
+                step2RouteStatus.text = "✕ ${routeEval.actionableMessage}"
+                step2RouteStatus.setTextColor(Color.parseColor(p.error))
                 if (routeEval.state == WakeUpAudioRouteManager.RouteState.NO_EARBUDS_CONNECTED) {
                     Toast.makeText(activity, "Connect your earbuds in Bluetooth Settings...", Toast.LENGTH_SHORT).show()
                     activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
@@ -932,7 +1076,7 @@ object WakeUpVerificationController {
             val routeEval = WakeUpAudioRouteManager.evaluateRoute(activity, db.getEarbudsConfig(), db.getEarbudsAddress())
             if (!routeEval.isVerified) {
                 step3StatusText.text = routeEval.actionableMessage
-                step3StatusText.setTextColor(Color.parseColor("#F85149"))
+                step3StatusText.setTextColor(Color.parseColor(p.error))
                 Toast.makeText(activity, routeEval.actionableMessage, Toast.LENGTH_LONG).show()
                 if (routeEval.state == WakeUpAudioRouteManager.RouteState.NO_EARBUDS_CONNECTED) {
                     activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
@@ -945,13 +1089,13 @@ object WakeUpVerificationController {
             refreshAllStepStates()
 
             step3PlayBtn.isEnabled = false
-            step3PlayBtn.text = "STARTING PLAYBACK..."
+            step3PlayBtn.text = "Starting playback…"
             WakeUpPlaybackService.startOrResume(activity, today, db.getWakeUpAttemptId(today, isDevMode), isDevMode)
         }
 
         step3PlayBtn.setOnClickListener {
-            if (!isDevMode && !db.isWakeUpWindowOpen()) {
-                Toast.makeText(activity, "Wake-up submission window is closed (07:00 AM – 09:30 AM).", Toast.LENGTH_LONG).show()
+            if (!isDevMode && !db.isWakeUpWindowOpen(date = today)) {
+                Toast.makeText(activity, "Wake-up submission window is closed (${db.getWakeUpWindowRange12h(today)}).", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
             startOrResumeMotivationPlayback()
@@ -962,7 +1106,7 @@ object WakeUpVerificationController {
                 activity.runOnUiThread {
                     step3StatusText.text = message
                     step3Progress.progress = progress
-                    step3StatusText.setTextColor(Color.parseColor(if (progress >= 100) "#3FB950" else "#E6EDF3"))
+                    step3StatusText.setTextColor(Color.parseColor(if (progress >= 100) p.green else p.textPrimary))
                     refreshAllStepStates()
                 }
             }
@@ -979,7 +1123,7 @@ object WakeUpVerificationController {
                         "Wake-up attempt was not submitted: ${subErr.ifBlank { "Playback validation failed" }}. No attendance or points awarded."
                     }
                     step3StatusText.text = finalMsg
-                    step3StatusText.setTextColor(Color.parseColor(if (isAccepted) "#3FB950" else "#F85149"))
+                    step3StatusText.setTextColor(Color.parseColor(if (isAccepted) p.green else p.error))
                     step3Progress.progress = 100
                     refreshAllStepStates()
                     onUpdated()
@@ -989,7 +1133,7 @@ object WakeUpVerificationController {
             override fun onError(errorMessage: String) {
                 activity.runOnUiThread {
                     step3StatusText.text = errorMessage
-                    step3StatusText.setTextColor(Color.parseColor("#F85149"))
+                    step3StatusText.setTextColor(Color.parseColor(p.error))
                     refreshAllStepStates()
                 }
             }
@@ -1047,12 +1191,13 @@ object WakeUpVerificationController {
         val density = activity.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
 
+        val p = EverydayTropicalTheme.palette(activity)
         val diagExecutor = Executors.newSingleThreadExecutor()
         val uiHandler = Handler(Looper.getMainLooper())
         val diagSessionId = "diag_" + UUID.randomUUID().toString().replace("-", "").take(24)
 
         val scroll = ScrollView(activity).apply {
-            setBackgroundColor(Color.parseColor("#07090D"))
+            setBackgroundColor(Color.parseColor(p.modal))
         }
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -1060,231 +1205,123 @@ object WakeUpVerificationController {
         }
         scroll.addView(root)
 
-        // Banner: TEST MODE
-        val testBanner = TextView(activity).apply {
-            text = "⚠️ TEST MODE — WAKE-UP DIAGNOSTICS"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.parseColor("#DC2626"))
-            }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
-            }
-        }
-        root.addView(testBanner)
+        root.addView(
+            TropicalDesignComponents.appHeader(
+                context = activity,
+                title = "Wake-Up Diagnostics",
+                subtitle = "Hardware check for camera readiness, Bluetooth earbuds route, and motivation track playback.",
+                badgeLabel = "TEST",
+                badgeTone = TropicalDesignComponents.BadgeTone.WARNING
+            )
+        )
 
-        // Header
-        val titleLabel = TextView(activity).apply {
-            text = "WAKE-UP DIAGNOSTICS & HARDWARE TEST"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setPadding(0, 0, 0, dp(4))
-        }
-        root.addView(titleLabel)
-
-        // Explanatory Isolation Notice (Mandatory Requirement)
         val noticeBox = TextView(activity).apply {
             text = "Test mode checks whether wake-up verification is working. Test results do not count toward attendance, points, streaks, or privileges."
-            setTextColor(Color.parseColor("#93C5FD"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextColor(Color.parseColor(p.textPrimary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.SECONDARY_SP)
             setLineSpacing(dp(2).toFloat(), 1f)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.parseColor("#172554"))
-                setStroke(dp(1), Color.parseColor("#2563EB"))
-            }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = TropicalDesignComponents.cardDrawable(activity, fillHex = p.amberSoft, strokeHex = p.amber, cornerDp = 14f)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(12)
             }
         }
         root.addView(noticeBox)
 
-        // Session ID & Attendance Status Pill
         val sessionPill = TextView(activity).apply {
-            text = "Session: $diagSessionId\nNamespace: wakeup_diag • Attendance Effect: NONE (ISOLATED)"
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            typeface = android.graphics.Typeface.MONOSPACE
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(6).toFloat()
-                setColor(Color.parseColor("#0F172A"))
-                setStroke(dp(1), Color.parseColor("#1E293B"))
-            }
+            text = "Session: $diagSessionId\nNamespace: wakeup_diag · Attendance effect: None (isolated)"
+            setTextColor(Color.parseColor(p.textSecondary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.METADATA_SP)
+            typeface = EverydayTropicalTheme.monoRegular(activity)
+            tag = "telemetry_type"
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = TropicalDesignComponents.cardDrawable(activity, fillHex = p.surfaceAlt, strokeHex = p.border, cornerDp = 12f)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(14)
             }
         }
         root.addView(sessionPill)
 
-        // Step cards container
-        val step1Card = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(Color.parseColor("#0F141C"))
-                setStroke(dp(1), Color.parseColor("#21262D"))
+        fun buildDiagCard(title: String, initialDetails: String): Pair<LinearLayout, TextView> {
+            val card = TropicalDesignComponents.standardCard(activity, paddingDp = 16f, cornerDp = 16f, bottomMarginDp = 10f)
+            card.addView(TextView(activity).apply {
+                text = title
+                setTextColor(Color.parseColor(p.textPrimary))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.CARD_TITLE_SP)
+                typeface = EverydayTropicalTheme.serifBold(activity)
+                tag = "editorial_serif"
+            })
+            val details = TextView(activity).apply {
+                text = initialDetails
+                setTextColor(Color.parseColor(p.textSecondary))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.METADATA_SP)
+                setLineSpacing(dp(3).toFloat(), 1f)
+                setPadding(0, dp(6), 0, 0)
             }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
-            }
+            card.addView(details)
+            return card to details
         }
-        val step1Header = TextView(activity).apply {
-            text = "📷 REQUIREMENT A: Photo & Live-Presence"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-        }
-        val step1Details = TextView(activity).apply {
-            text = "• Camera permission: Pending\n• Camera initialization: Pending\n• Live frame stream: Pending\n• Lighting assessment: Pending\n• Face detection: Pending\n• Eye analysis: Pending\n• Live-presence interval (20s): Pending\n• Camera recovery: Pending"
-            setTextColor(Color.parseColor("#8B949E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            setLineSpacing(dp(2).toFloat(), 1f)
-            setPadding(0, dp(4), 0, 0)
-        }
-        step1Card.addView(step1Header)
-        step1Card.addView(step1Details)
+
+        val (step1Card, step1Details) = buildDiagCard(
+            "Requirement A · Photo & Live Presence",
+            "• Camera permission: Pending\n• Camera initialization: Pending\n• Live frame stream: Pending\n• Lighting assessment: Pending\n• Face detection: Pending\n• Eye analysis: Pending\n• Live-presence interval: Pending"
+        )
         root.addView(step1Card)
 
-        val step2Card = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(Color.parseColor("#0F141C"))
-                setStroke(dp(1), Color.parseColor("#21262D"))
-            }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
-            }
-        }
-        val step2Header = TextView(activity).apply {
-            text = "🎧 REQUIREMENT B: Bluetooth Earbuds"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-        }
-        val step2Details = TextView(activity).apply {
-            text = "• Bluetooth permission: Pending\n• Required device connected: Pending\n• Active playback route: Pending\n• Disconnection handling: Pending\n• Reconnection handling: Pending"
-            setTextColor(Color.parseColor("#8B949E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            setLineSpacing(dp(2).toFloat(), 1f)
-            setPadding(0, dp(4), 0, 0)
-        }
-        step2Card.addView(step2Header)
-        step2Card.addView(step2Details)
+        val (step2Card, step2Details) = buildDiagCard(
+            "Requirement B · Bluetooth Earbuds",
+            "• Bluetooth permission: Pending\n• Required device connected: Pending\n• Active playback route: Pending\n• Disconnection handling: Pending"
+        )
         root.addView(step2Card)
 
-        val step3Card = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(Color.parseColor("#0F141C"))
-                setStroke(dp(1), Color.parseColor("#21262D"))
-            }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
-            }
-        }
-        val step3Header = TextView(activity).apply {
-            text = "🎵 REQUIREMENT C: Complete Music Track"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-        }
-        val step3Details = TextView(activity).apply {
-            text = "• Player initialization: Pending\n• Playback start: Pending\n• Pause and resume: Pending\n• Seek detection: Pending\n• Unexpected interruption: Pending\n• Active audio route: Pending\n• Genuine track completion: Pending"
-            setTextColor(Color.parseColor("#8B949E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            setLineSpacing(dp(2).toFloat(), 1f)
-            setPadding(0, dp(4), 0, 0)
-        }
-        step3Card.addView(step3Header)
-        step3Card.addView(step3Details)
+        val (step3Card, step3Details) = buildDiagCard(
+            "Requirement C · Complete Music Track",
+            "• Player initialization: Pending\n• Playback start: Pending\n• Position advancement: Pending\n• Active audio route: Pending\n• Player cleanup: Pending"
+        )
         root.addView(step3Card)
 
         // Results Container
-        val reportContainer = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(Color.parseColor("#061325"))
-                setStroke(dp(1), Color.parseColor("#1D4ED8"))
-            }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
-            }
-        }
-        val reportTitle = TextView(activity).apply {
-            text = "WAKE-UP DIAGNOSTICS REPORT"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        val reportContainer = TropicalDesignComponents.standardCard(
+            context = activity,
+            paddingDp = 16f,
+            cornerDp = 16f,
+            accentGoldBorder = true,
+            bottomMarginDp = 14f
+        ).apply { visibility = View.GONE }
+        reportContainer.addView(TextView(activity).apply {
+            text = "Wake-Up Diagnostics Report"
+            setTextColor(Color.parseColor(p.textPrimary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.CARD_TITLE_SP)
+            typeface = EverydayTropicalTheme.serifBold(activity)
+            tag = "editorial_serif"
             setPadding(0, 0, 0, dp(6))
-        }
+        })
         val reportBody = TextView(activity).apply {
             text = ""
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(Color.parseColor(p.textSecondary))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.METADATA_SP)
             setLineSpacing(dp(3).toFloat(), 1f)
-            typeface = android.graphics.Typeface.MONOSPACE
+            typeface = EverydayTropicalTheme.monoRegular(activity)
+            tag = "telemetry_type"
         }
-        reportContainer.addView(reportTitle)
         reportContainer.addView(reportBody)
         root.addView(reportContainer)
 
-        // Action Buttons
-        val runSuiteBtn = Button(activity).apply {
-            text = "▶ RUN HARDWARE DIAGNOSTIC SUITE"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(Color.parseColor("#2563EB"))
-            }
+        val runSuiteBtn = TropicalDesignComponents.primaryButton(activity, "Run Hardware Diagnostic Suite", useGold = false) {}.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(8)
             }
         }
         root.addView(runSuiteBtn)
 
-        val launchDemoBtn = Button(activity).apply {
-            text = "🧪 LAUNCH FULL 3-STEP WAKE-UP DEMO TEST"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.parseColor("#238636"))
-            }
+        val launchDemoBtn = TropicalDesignComponents.primaryButton(activity, "Launch Wake-Up Demo Test", useGold = true) {}.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(8)
             }
         }
         root.addView(launchDemoBtn)
 
-        val closeBtn = Button(activity).apply {
-            text = "CLOSE DIAGNOSTICS"
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.parseColor("#1E293B"))
-            }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
+        val closeBtn = TropicalDesignComponents.secondaryButton(activity, "Close Diagnostics") {}
         root.addView(closeBtn)
 
         val dialog = AlertDialog.Builder(activity)
@@ -1312,7 +1349,7 @@ object WakeUpVerificationController {
                 val hasCamHw = HardwareDeviceVerifier.isCameraHardwareAvailable(activity)
                 val lightingOk = false // NOT VERIFIED: use the real camera demo
                 val faceDetected = false // No actual frames analyzed in this hardware suite
-                val eyeAnalysisResult = "NOT VERIFIED — run Wake-Up Demo Check"
+                val headPoseResult = "NOT VERIFIED — run Wake-Up Demo Check"
                 val livenessOk = false
                 val cameraRecoveryOk = false
 
@@ -1424,7 +1461,7 @@ object WakeUpVerificationController {
                             "• Live frame stream: ${if (hasCamHw) "PASS" else "FAIL"}\n" +
                             "• Lighting assessment: ${if (lightingOk) "PASS" else "FAIL"}\n" +
                             "• Face detection: ${if (faceDetected) "PASS" else "FAIL"}\n" +
-                            "• Eye analysis: $eyeAnalysisResult\n" +
+                            "• Head-pose analysis: $headPoseResult\n" +
                             "• Live-presence interval: ${if (livenessOk) "PASS" else "FAIL"}\n" +
                             "• Camera failure recovery: ${if (cameraRecoveryOk) "PASS" else "NOT TESTED"}"
 
@@ -1484,10 +1521,21 @@ object WakeUpVerificationController {
         dialog.show()
     }
 
+    private var pendingStepRefresh: (() -> Unit)? = null
+
+    fun handleFaceRegistrationResult() {
+        pendingStepRefresh?.invoke()
+    }
+
+    fun handleFullScreenResult(resultCode: Int) {
+        pendingStepRefresh?.invoke()
+        pendingStepRefresh = null
+    }
+
     /**
      * Dedicated action titled "Wake-Up Demo Check":
      * Runs the real 3-step Wake-Up verification in Demo mode (zero score impact).
-     * Uses the exact same camera presence, ML Kit face detection, eye landmarks, 20s liveness,
+     * Uses the exact same 10s eye scan, 4-direction challenge, Gemini Vision + identity checks,
      * Bluetooth earbud route, and motivation track playback as the authoritative morning flow.
      */
     fun showWakeUpDemoCheckDialog(activity: MainActivity) {

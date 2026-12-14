@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.content.BroadcastReceiver
@@ -32,8 +34,8 @@ class StrictSessionCommandReceiver : BroadcastReceiver() {
                     active.executeSessionCommand("PREPARE_STRICT_SESSION_CHECK", payload)
                 }, "StrictSession-BroadcastAck").start()
             } else {
-                // Start enforcement service if not running
-                StrictEnforcementService.start(context)
+                // Start enforcement service if not running, preserving preparation_id for cold-start readiness ACK
+                StrictEnforcementService.start(context, prepId)
             }
         }
     }

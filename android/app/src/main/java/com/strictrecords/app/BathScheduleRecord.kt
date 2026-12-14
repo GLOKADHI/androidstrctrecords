@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import org.json.JSONObject
@@ -101,7 +103,7 @@ data class BathScheduleRecord(
             "VERIFIED","APPROVED","COMPLETED")
 
         fun canExcuseHourly(status: String, submittedAt: String?, points: Int): Boolean =
-            status !in protectedStatuses && submittedAt.isNullOrBlank()
+            status !in protectedStatuses && submittedAt.isNullOrBlank() && points == 0
 
         /** Translate the planning-range wire format once, before a new/open occurrence is saved. */
         fun normalizeIncoming(activity: JSONObject, timezone: String): JSONObject {

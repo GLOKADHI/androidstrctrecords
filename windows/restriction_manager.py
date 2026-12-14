@@ -304,6 +304,11 @@ class YouTubeRestrictionManager:
             "chrome": "Google Chrome",
             "edge": "Microsoft Edge",
             "brave": "Brave",
+            "opera": "Opera",
+            "comet": "Comet",
+            "vivaldi": "Vivaldi",
+            "arc": "Arc",
+            "ccleaner": "CCleaner Browser",
         }
         return {
             browser_names[key]: False
@@ -318,8 +323,13 @@ class YouTubeRestrictionManager:
         now = time.monotonic()
         self._browser_extension_any_last_seen = now
         clean_browser = (browser_key or "").strip().lower()
-        if clean_browser in {"chrome", "edge", "brave", "comet", "vivaldi", "opera", "arc"}:
+        if clean_browser in {"chrome", "edge", "brave", "comet", "vivaldi", "opera", "arc", "ccleaner"}:
             self._browser_extension_last_seen[clean_browser] = now
+            try:
+                from core.youtube_anti_tampering_engine import YouTubeAntiTamperingEngine
+                YouTubeAntiTamperingEngine.get_instance(self.db).note_extension_heartbeat(clean_browser, monotonic_ts=now)
+            except Exception:
+                pass
         if was_connected != self.browser_extension_is_connected() or was_active_keys != self.active_browser_extension_keys():
             try:
                 self.reconcile_browser_policies()
@@ -336,6 +346,8 @@ class YouTubeRestrictionManager:
             "vivaldi.exe": "vivaldi",
             "opera.exe": "opera",
             "arc.exe": "arc",
+            "ccleaner.exe": "ccleaner",
+            "ccleanerbrowser.exe": "ccleaner",
         }.get((proc_name or "").strip().lower(), "")
 
     def start_watcher(self, poll_interval: float = 1.0) -> None:
@@ -362,12 +374,18 @@ class YouTubeRestrictionManager:
         if not self.db or not hasattr(self.db, "get_sidebar_restrictions_status"):
             return {"success": False, "error": "Restriction database is unavailable."}
         status = self.db.get_sidebar_restrictions_status().get("status", {})
+        active_keys = self.active_browser_extension_keys()
+        ext_overrides = self._browser_extension_policy_overrides(active_keys)
         results: Dict[str, Any] = {}
         for service in ("youtube", "instagram"):
             entry = status.get(service, {})
             should_restrict = self._reward_aware_policy(service, entry)
             self._last_policy_reconcile_attempt[service] = time.monotonic()
-            result = self.browser_policy_controller.apply_service_policy(service, should_restrict)
+            result = self.browser_policy_controller.apply_service_policy(
+                service,
+                should_restrict,
+                browser_restrictions=(ext_overrides if (should_restrict and ext_overrides) else None),
+            )
             results[service] = result
             try:
                 self.db.record_restriction_enforcement_result(service, result)
@@ -617,9 +635,12 @@ class YouTubeRestrictionManager:
             }
 
         self.clear_caches()
+        active_keys = self.active_browser_extension_keys()
+        ext_overrides = self._browser_extension_policy_overrides(active_keys) if (clean_svc in ("youtube", "instagram") and not bool(effective_access_allowed)) else {}
         result = self.browser_policy_controller.apply_service_policy(
             clean_svc,
             restriction_enabled=not bool(effective_access_allowed),
+            browser_restrictions=(ext_overrides or None),
         )
         if result.get("enforcementStatus") == "APPLIED":
             self.clear_caches()
@@ -652,7 +673,7 @@ class YouTubeRestrictionManager:
         now = time.time()
         if self._allowed_websites_cache and (now - self._allowed_websites_cache_time < 3.0):
             return self._allowed_websites_cache
-        sites = ["sunnxt.com", "sunnxt", "sun nxt", "github.com", "wikipedia.org", "stackoverflow.com", "docs.python.org", "w3schools.com"]
+        sites = ["sunnxt.com", "sunnxt", "sun nxt", "x.com", "twitter.com", "t.co", "twitter", "github.com", "wikipedia.org", "stackoverflow.com", "docs.python.org", "w3schools.com"]
         if self.db and hasattr(self.db, "get_allowed_websites"):
             try:
                 db_sites = self.db.get_allowed_websites()
@@ -719,9 +740,15 @@ class YouTubeRestrictionManager:
         """Attaches background worker threads to the interactive Windows desktop for reliable inspection."""
         if HAS_WIN32 and os.name == "nt":
             try:
-                hdesk = ctypes.windll.user32.OpenInputDesktop(0, False, 0x01FF)
+                from ctypes import wintypes
+                u32 = ctypes.WinDLL("user32", use_last_error=True)
+                u32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+                u32.OpenInputDesktop.restype = wintypes.HANDLE
+                u32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
+                u32.SetThreadDesktop.restype = wintypes.BOOL
+                hdesk = u32.OpenInputDesktop(0, False, 0x01FF)
                 if hdesk:
-                    ctypes.windll.user32.SetThreadDesktop(hdesk)
+                    u32.SetThreadDesktop(hdesk)
             except Exception:
                 pass
 
@@ -1066,9 +1093,9 @@ class YouTubeRestrictionManager:
 
         # 2. IN-BROWSER TAB RESTRICTIONS (Inside Monitored Browsers)
         if proc_lower in MONITORED_BROWSERS:
-            # Sun NXT Exception - Explicitly permitted under user policy
+            # Sun NXT & X (Twitter) Exceptions - Explicitly permitted under user policy
             tl = (title or "").lower()
-            if "sunnxt" in tl or "sun nxt" in tl:
+            if "sunnxt" in tl or "sun nxt" in tl or "x.com" in tl or "twitter.com" in tl or "twitter" in tl:
                 return None
 
             # 0. STRICTROUTINES EXTENSION UNINSTALL & TAMPER PROTECTION
@@ -1322,6 +1349,15 @@ class YouTubeRestrictionManager:
                 "currentScore": 100,
                 "requiredScore": 0,
             }
+        if clean_service in ("twitter", "x.com", "twitter.com", "x") or "twitter.com" in ul or "x.com" in ul or "twitter" in tl or "x.com" in tl:
+            return {
+                "restricted": False,
+                "allowed": True,
+                "appName": "X (Twitter)",
+                "reason": "X (Twitter) is explicitly whitelisted from restriction.",
+                "currentScore": 100,
+                "requiredScore": 0,
+            }
         from core.windows_app_catalog import WINDOWS_WEBSITES
         if clean_service in WINDOWS_WEBSITES:
             from urllib.parse import urlsplit
@@ -1419,6 +1455,28 @@ class YouTubeRestrictionManager:
                         score_eligible = True
             except Exception as ent_err:
                 logger.warning("Error checking EntertainmentRewardEngine: %s", ent_err)
+
+        if clean_service == "youtube" and self.db:
+            try:
+                from core.youtube_anti_tampering_engine import YouTubeAntiTamperingEngine
+                yt_engine = YouTubeAntiTamperingEngine.get_instance(self.db)
+                yt_eval = yt_engine.evaluate_youtube_access(current_score, required)
+                if yt_eval.get("penalty_active"):
+                    # Anti-tampering penalty is active! Preempts ALL rewards, overrides, and points.
+                    return self._build_canonical_decision(
+                        clean_service, app_name, required, False,
+                        yt_eval["reason"], "BLOCK", current_score=current_score,
+                    )
+                if yt_eval.get("active_entitlement") and yt_eval.get("allowed"):
+                    reward_session = {
+                        "remaining_seconds": yt_eval["remaining_seconds"],
+                        "expiry_ms": int((time.time() + yt_eval["remaining_seconds"]) * 1000),
+                    }
+                    score_eligible = True
+                elif yt_eval.get("can_claim_scheduled") and yt_eval.get("allowed"):
+                    score_eligible = True
+            except Exception as yt_err:
+                logger.warning("Error evaluating YouTubeAntiTamperingEngine: %s", yt_err)
 
         if not reward_session and clean_service == "youtube" and self.db:
             try:
@@ -1527,6 +1585,76 @@ class YouTubeRestrictionManager:
                     return res
             except Exception as gym_err:
                 logger.warning("Error evaluating GYM Mode session: %s", gym_err)
+
+        # 2.5 Check Marketplace Coin Package (FIRST_USE activation; cannot bypass Exam Protection or Family Mode)
+        if not score_eligible and clean_service in ("youtube", "instagram") and self.db and not self.db.get_active_strict_session():
+            try:
+                from core.coins_marketplace_engine import CoinsMarketplaceEngine
+                mkt_engine = CoinsMarketplaceEngine(self.db)
+                mkt_eval = mkt_engine.evaluate_app_access(
+                    app_name=clean_service,
+                    account_id="user_lok",
+                    device_id="windows_lok_pc",
+                    activate_on_use=activate_rewards,
+                    is_foreground=activate_rewards,
+                )
+                if mkt_eval.get("blocked_by"):
+                    return self._build_canonical_decision(
+                        clean_service, app_name, required, False,
+                        mkt_eval.get("reason", "Blocked by active protection mode."), "BLOCK",
+                        current_score=current_score,
+                    )
+                if mkt_eval.get("allowed"):
+                    rem_sec = int(mkt_eval.get("remaining_seconds", 0))
+                    res = self._build_canonical_decision(
+                        clean_service, app_name, required, True,
+                        mkt_eval.get("reason", "Marketplace pass active"), "ALLOW",
+                        current_score=current_score, temporary_exception="MARKETPLACE_PACKAGE",
+                    )
+                    res.update(
+                        reward_active=True,
+                        marketplace_package_active=True,
+                        marketplace_purchase_id=mkt_eval.get("purchase_id", ""),
+                        marketplace_product_name=mkt_eval.get("product_name", ""),
+                        remaining_seconds=rem_sec,
+                        reward_remaining_ms=rem_sec * 1000,
+                        reward_expiry_ms=int((time.time() + rem_sec) * 1000),
+                    )
+                    return res
+            except Exception as mkt_err:
+                logger.warning("Error evaluating Marketplace pass: %s", mkt_err)
+
+        # 2.6 Check Gemma/Admin-approved temporary permission unlock (never overrides Strict Session, manual lock, or YouTube tampering)
+        if not score_eligible and clean_service in ("youtube", "instagram", "spotify", "samsung_music", "yt_music", "apple_music") and self.db and not self.db.get_active_strict_session():
+            try:
+                from core.gemini_assistant_engine import check_temporary_permission
+                pol_tmp = self.get_service_policy(clean_service)
+                manually_blocked = bool(pol_tmp.get("manuallyRestricted"))
+                tampering_locked = False
+                if clean_service == "youtube":
+                    from core.youtube_anti_tampering_engine import YouTubeAntiTamperingEngine
+                    tampering_locked = bool(YouTubeAntiTamperingEngine.get_instance(self.db).get_active_penalties().get("effective_lock_active"))
+                if not manually_blocked and not tampering_locked:
+                    temp_perm = check_temporary_permission(self.db, "user_lok", clean_service)
+                    if temp_perm and int(temp_perm.get("expires_at_ms") or 0) > int(time.time() * 1000):
+                        exp_ms = int(temp_perm["expires_at_ms"])
+                        rem_ms = max(0, exp_ms - int(time.time() * 1000))
+                        rem_sec = max(1, rem_ms // 1000)
+                        res = self._build_canonical_decision(
+                            clean_service, app_name, required, True,
+                            str(temp_perm.get("decision_reason") or "Temporary unlock active"),
+                            "ALLOW", current_score=current_score, temporary_exception="GEMMA_TEMP_UNLOCK",
+                        )
+                        res.update(
+                            reward_active=True,
+                            temp_unlock_active=True,
+                            remaining_seconds=rem_sec,
+                            reward_remaining_ms=rem_ms,
+                            reward_expiry_ms=exp_ms,
+                        )
+                        return res
+            except Exception as tmp_err:
+                logger.warning("Error evaluating Gemma temporary unlock: %s", tmp_err)
 
         # 3. Check Educational Unlock Mode (YouTube only)
         if reward_session and (self.get_service_policy(clean_service).get('manuallyRestricted') or self.get_service_policy(clean_service).get('independentRestrictionEnabled') or self.db.get_active_strict_session()):
@@ -1841,6 +1969,16 @@ class YouTubeRestrictionManager:
         """
         # Policy application invalidates caches and can change watcher state. Perform it
         # before taking the state-machine lock to avoid re-entering the non-reentrant lock.
+        from core.exam_protection import current_protection
+        exam = current_protection(self.db) if self.db else None
+        if exam:
+            self._popup_controller.close()
+            return {"status": "AUTHORIZED_EXAM_SUSPENSION", "exam_ids": exam["exam_ids"], "resume_ms": exam["resume_ms"]}
+        from core.family_mode_policy import current_family_mode
+        family = current_family_mode(self.db) if self.db else None
+        if family:
+            self._popup_controller.close()
+            return {"status": "FAMILY_TIME_ACTIVE", "session_id": family["session_id"], "end_ms": family["end_ms"]}
         self.reconcile_browser_policies_if_needed()
         try:
             from windows.browser_extension_monitor import get_browser_extension_monitor
@@ -1868,7 +2006,21 @@ class YouTubeRestrictionManager:
             self.remaining_points = pts["remaining_points"]
             locks = self.get_app_locks()
 
-            # Check expiration of educational study unlock
+            # Check expiration of educational study unlock & Gemma temporary unlocks
+            if self.db:
+                try:
+                    from core.gemma_privilege_ops import expire_temporary_permissions
+                    expired_cnt = expire_temporary_permissions(self.db)
+                    if expired_cnt > 0:
+                        self.log_event(
+                            event_type="GEMMA_TEMP_UNLOCK_EXPIRED",
+                            reason=f"Automatically revoked {expired_cnt} expired Gemma temporary unlock(s)",
+                            current_points=self.current_score,
+                            required_points=self.required_score,
+                        )
+                        self.reconcile_browser_policies_if_needed()
+                except Exception:
+                    pass
             if self.educational_unlock_active and self.educational_unlock_expires_at:
                 try:
                     exp = datetime.strptime(self.educational_unlock_expires_at, "%Y-%m-%d %H:%M:%S")
@@ -2573,4 +2725,36 @@ class YouTubeRestrictionManager:
             "last_educational_block_reason": self.last_educational_block_reason,
             "history_count": len(self.events_history),
         }
+
+    def grant_temporary_unlock(self, target_app: str, duration_minutes: int) -> Dict[str, Any]:
+        """Applies a scoped temporary unlock (< 20 min) to Windows media and browser policy evaluators."""
+        clean_target = (target_app or "").strip().lower()
+        mins = max(1, min(19, int(duration_minutes or 15)))
+        if not clean_target:
+            return {"granted": False, "error": "target_app is required"}
+        try:
+            from core.media_restriction_policy import CentralizedMediaPolicyEngine
+            eng = CentralizedMediaPolicyEngine()
+            ent = eng.ledger.grant_entitlement(
+                entitlement_id=f"gemma_temp_{clean_target}_{int(time.time())}",
+                source="GEMMA_TEMP_UNLOCK",
+                authorized_target=clean_target,
+                duration_seconds=mins * 60,
+                device_id="desktop",
+            )
+            if hasattr(self, "reconcile_browser_policies_if_needed"):
+                self._last_policy_reconcile_attempt[clean_target] = 0
+                self.reconcile_browser_policies_if_needed()
+            return {"granted": True, "target": clean_target, "duration_minutes": mins, "entitlement": ent}
+        except Exception as exc:
+            logger.warning("Failed to apply grant_temporary_unlock for %s: %s", clean_target, exc)
+            return {"granted": False, "target": clean_target, "error": str(exc)}
+
+    def set_gym_mode_music_state(self, active: bool, music_targets: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Applies backend-authorized Gym Mode music unlock state onto Windows policy reconciliation."""
+        targets = [str(t).strip().lower() for t in (music_targets or ["spotify", "samsung_music"]) if str(t).strip()]
+        if active:
+            for tgt in targets:
+                self.grant_temporary_unlock(tgt, 19)
+        return {"active": bool(active), "music_targets": targets}
 

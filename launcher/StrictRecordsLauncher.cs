@@ -103,6 +103,38 @@ namespace StrictRecords
             public UIntPtr PeakJobMemoryLimit;
         }
 
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct STARTUPINFO
+        {
+            public int cb;
+            public string lpReserved;
+            public string lpDesktop;
+            public string lpTitle;
+            public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+            public short wShowWindow, cbReserved2;
+            public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess, hThread;
+            public int dwProcessId, dwThreadId;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CreateProcess(
+            string lpApplicationName,
+            string lpCommandLine,
+            IntPtr lpProcessAttributes,
+            IntPtr lpThreadAttributes,
+            bool bInheritHandles,
+            uint dwCreationFlags,
+            IntPtr lpEnvironment,
+            string lpCurrentDirectory,
+            ref STARTUPINFO lpStartupInfo,
+            out PROCESS_INFORMATION lpProcessInformation);
+
         private static IntPtr _jobHandle = IntPtr.Zero;
 
         private static void AttachChildToJobObject(Process child)
@@ -912,17 +944,21 @@ private static void NotifyUserDuplicateBlocked()
                 }
                 catch { }
 
-                ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = string.IsNullOrEmpty(pythonw) ? "pythonw.exe" : pythonw;
+                string pythonExe = string.IsNullOrEmpty(pythonw) ? "pythonw.exe" : pythonw;
                 string extraArgs = args.Length > 0 ? " " + string.Join(" ", args) : "";
+                string fullCmdLine = "\"" + pythonExe + "\" \"" + scriptPath + "\"" + extraArgs;
+
+                Log("Starting child: " + fullCmdLine + " (WorkingDir: " + appDir + ")");
+
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = pythonExe;
                 psi.Arguments = "\"" + scriptPath + "\"" + extraArgs;
                 psi.WorkingDirectory = appDir;
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
-                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                psi.WindowStyle = isBackground ? ProcessWindowStyle.Hidden : ProcessWindowStyle.Normal;
                 psi.RedirectStandardError = true;
 
-                Log("Starting child: " + psi.FileName + " " + psi.Arguments + " (WorkingDir: " + psi.WorkingDirectory + ")");
                 Process childProcess = Process.Start(psi);
                 if (childProcess != null)
                 {
@@ -962,9 +998,18 @@ private static void NotifyUserDuplicateBlocked()
 
                         while ((DateTime.UtcNow - startWait).TotalSeconds < (promptGiven ? 75 : timeoutSeconds))
                         {
-                            if (childProcess.HasExited)
+                            bool earlyExit = false;
+                            int earlyEc = 0;
+                            try
                             {
-                                Log("childProcess exited early during splash wait! ExitCode=" + childProcess.ExitCode);
+                                earlyExit = childProcess.HasExited;
+                                if (earlyExit) earlyEc = childProcess.ExitCode;
+                            }
+                            catch { }
+
+                            if (earlyExit)
+                            {
+                                Log("childProcess exited early during splash wait! ExitCode=" + earlyEc);
                                 break;
                             }
                             if (closeEvent != null && closeEvent.WaitOne(0))
@@ -987,7 +1032,7 @@ private static void NotifyUserDuplicateBlocked()
                             }
 
                             // Fallback: after 18 seconds, check if child dashboard window is actually visible
-                            if ((DateTime.UtcNow - startWait).TotalSeconds > 18)
+                            if ((DateTime.UtcNow - startWait).TotalSeconds > 2)
                             {
                                 IntPtr childHwnd = FindChildDashboardWindow(childProcess.Id);
                                 if (childHwnd != IntPtr.Zero)
@@ -1041,17 +1086,32 @@ private static void NotifyUserDuplicateBlocked()
                     }
                     CloseSplashStatusMmf();
 
-                    if (!string.IsNullOrEmpty(lastError) || (childProcess.HasExited && childProcess.ExitCode != 0))
+                    bool childHasExited = false;
+                    int finalExitCode = 0;
+                    try
+                    {
+                        childHasExited = childProcess.HasExited;
+                        if (childHasExited) finalExitCode = childProcess.ExitCode;
+                    }
+                    catch { }
+
+                    if (!string.IsNullOrEmpty(lastError) || (childHasExited && finalExitCode != 0))
                     {
                         string msg = !string.IsNullOrEmpty(lastError)
                             ? "StrictRoutines could not start:\n\n" + lastError + "\n\nPlease check your configuration and ensure another instance is not running."
-                            : "StrictRoutines failed to start (Process Exit Code: " + childProcess.ExitCode + ").\n\nPlease check launcher.log in %LOCALAPPDATA%\\StrictRecords for details.";
+                            : "StrictRoutines failed to start (Process Exit Code: " + finalExitCode + ").\n\nPlease check launcher.log in %LOCALAPPDATA%\\StrictRecords for details.";
                         MessageBox.Show(msg, "StrictRoutines Startup Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }
 
                     // Keep StrictRecords.exe alive and holding LauncherMutexName until child terminates
-                    childProcess.WaitForExit();
-                    Log("childProcess.WaitForExit finished. ExitCode=" + childProcess.ExitCode);
+                    try
+                    {
+                        childProcess.WaitForExit();
+                        int ec = 0;
+                        try { ec = childProcess.ExitCode; } catch { }
+                        Log("childProcess.WaitForExit finished. ExitCode=" + ec);
+                    }
+                    catch { }
                 }
 
                 if (launcherMutex != null)

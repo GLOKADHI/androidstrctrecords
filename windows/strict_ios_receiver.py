@@ -9,10 +9,13 @@ from __future__ import annotations
 import asyncio
 import collections
 import inspect
+import logging
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+logger = logging.getLogger('IOSVideoReceiver')
 
 
 class IOSReceiverUnavailable(RuntimeError):
@@ -81,6 +84,9 @@ class _Peer:
     pending_candidates: list = field(default_factory=list)
     remote_description_installed: bool = False
     is_screen: bool = False
+    handlers_installed: bool = False
+    resolution: list = field(default_factory=list)
+    transport_stats: dict = field(default_factory=dict)
 
     # Distinct counters across 4 layers
     frames_received_count: int = 0
@@ -197,6 +203,8 @@ class IOSVideoReceiver:
         return task
 
     def _state(self, peer, state, diagnostics=None):
+        if peer.is_screen:
+            return True  # Screen transport never overwrites the front-camera authority.
         try:
             self.store.client_state(peer.credential, state, diagnostics or {})
         except (PermissionError, ValueError):
@@ -242,7 +250,7 @@ class IOSVideoReceiver:
                     decoded_fps=peer.calculate_fps(dec_ts),
                     decoded_frames_count=peer.screen_sequence if is_screen else peer.sequence,
                     processing_fps=peer.calculate_fps(proc_ts),
-                    processed_frames_count=peer.screen_processed_count if is_screen else getattr(peer, "frames_processed_count", 0),
+                    processed_frames_count=peer.screen_frames_processed_count if is_screen else getattr(peer, "frames_processed_count", 0),
                     last_rx_epoch=rx_ts[-1] if rx_ts else None,
                     last_decoded_epoch=dec_ts[-1] if dec_ts else None,
                     last_processed_epoch=proc_ts[-1] if proc_ts else None,
@@ -289,85 +297,87 @@ class IOSVideoReceiver:
                 peer.sequence = max(int(identity.get("frame_sequence", 0)), self._frame_sequences.get(identity["camera_id"], 0))
             peer_dict[identity["camera_id"]] = peer
 
-        @pc.on("track")
-        def on_track(track):
-            if track.kind != "video" or len(peer.tracks) >= 2:
-                track.stop()
-                if not peer.tracks:
-                    self._state(peer, "IOS_CAMERA_INTERRUPTED", {"error_name": "UnexpectedMediaTrack"})
-                    self._task(peer, self._close_peer(peer, report=False))
-                return
+        if not peer.handlers_installed:
+            peer.handlers_installed = True
+            @pc.on("track")
+            def on_track(track):
+                if track.kind != "video" or len(peer.tracks) >= 2:
+                    track.stop()
+                    if not peer.tracks:
+                        self._state(peer, "IOS_CAMERA_INTERRUPTED", {"error_name": "UnexpectedMediaTrack"})
+                        self._task(peer, self._close_peer(peer, report=False))
+                    return
 
-            is_screen = False
-            track_id = getattr(track, 'id', None)
-            src = peer.track_sources.get(track_id) if track_id else None
-            if peer.is_screen or src in ("IOS_SCREEN_SHARE", "IOS_FULL_SCREEN_SHARE"):
-                is_screen = True
-            elif hasattr(track, "label") and any(k in str(track.label).lower() for k in ("screen", "display")):
-                is_screen = True
-            elif peer.tracks:  # If camera track already registered, 2nd track is screen share
-                is_screen = True
+                is_screen = False
+                track_id = getattr(track, 'id', None)
+                src = peer.track_sources.get(track_id) if track_id else None
+                if peer.is_screen or src in ("IOS_SCREEN_SHARE", "IOS_FULL_SCREEN_SHARE"):
+                    is_screen = True
+                elif hasattr(track, "label") and any(k in str(track.label).lower() for k in ("screen", "display")):
+                    is_screen = True
+                elif peer.tracks:  # If camera track already registered, 2nd track is screen share
+                    is_screen = True
 
-            peer.tracks.append(track)
-            try:
-                from windows.strict_ipad_camera_monitor import IPadCameraStreamMonitor
-                IPadCameraStreamMonitor.get_instance().record_detailed_stage(
-                    "19_incoming_video_track_windows",
-                    session_id=peer.identity.get("session_id", ""),
-                    connection_id=peer.connection_id,
-                    source_id="IOS_FULL_SCREEN_SHARE" if is_screen else "IOS_FRONT_CAMERA",
-                    success=True
-                )
-            except Exception:
-                pass
-
-            if is_screen:
-                peer.screen_track = track
+                peer.tracks.append(track)
                 try:
-                    from windows.strict_ipad_screen_monitor import IPadScreenShareMonitor
-                    IPadScreenShareMonitor.get_instance().start_track(
-                        getattr(track, 'id', 'screen_track'),
-                        preparation_id=peer.identity.get("preparation_id"),
+                    from windows.strict_ipad_camera_monitor import IPadCameraStreamMonitor
+                    IPadCameraStreamMonitor.get_instance().record_detailed_stage(
+                        "19_incoming_video_track_windows",
+                        session_id=peer.identity.get("session_id", ""),
+                        connection_id=peer.connection_id,
+                        source_id="IOS_FULL_SCREEN_SHARE" if is_screen else "IOS_FRONT_CAMERA",
+                        success=True
                     )
                 except Exception:
                     pass
-                self._task(peer, self._consume_screen(peer, track))
-            else:
-                self._task(peer, self._consume(peer, track))
 
-        @pc.on("connectionstatechange")
-        async def on_connection_state():
-            try:
-                from windows.strict_ipad_camera_monitor import IPadCameraStreamMonitor
-                state_str = str(pc.connectionState).upper()
-                ice_str = str(getattr(pc, "iceConnectionState", "UNKNOWN")).upper()
-                IPadCameraStreamMonitor.get_instance().record_connection_status(
-                    device_connected=state_str in {"CONNECTED", "CONNECTING"},
-                    https_verified=True,
-                    webrtc_state=state_str,
-                    ice_state=ice_str,
-                    track_received=bool(peer.tracks),
-                )
-            except Exception:
-                pass
-            if not peer.closed and pc.connectionState in {"failed", "disconnected", "closed"}:
-                self._state(peer, "IOS_RECONNECTING", {"peer_connection": pc.connectionState})
+                if is_screen:
+                    peer.screen_track = track
+                    try:
+                        from windows.strict_ipad_screen_monitor import IPadScreenShareMonitor
+                        IPadScreenShareMonitor.get_instance().start_track(
+                            getattr(track, 'id', 'screen_track'),
+                            preparation_id=peer.identity.get("preparation_id"),
+                        )
+                    except Exception:
+                        pass
+                    self._task(peer, self._consume_screen(peer, track))
+                else:
+                    self._task(peer, self._consume(peer, track))
 
-        @pc.on("iceconnectionstatechange")
-        async def on_ice_state():
-            try:
-                from windows.strict_ipad_camera_monitor import IPadCameraStreamMonitor
-                ice_str = str(getattr(pc, "iceConnectionState", "UNKNOWN")).upper()
-                state_str = str(pc.connectionState).upper()
-                IPadCameraStreamMonitor.get_instance().record_connection_status(
-                    device_connected=state_str in {"CONNECTED", "CONNECTING"},
-                    https_verified=True,
-                    webrtc_state=state_str,
-                    ice_state=ice_str,
-                    track_received=bool(peer.tracks),
-                )
-            except Exception:
-                pass
+            @pc.on("connectionstatechange")
+            async def on_connection_state():
+                try:
+                    from windows.strict_ipad_camera_monitor import IPadCameraStreamMonitor
+                    state_str = str(pc.connectionState).upper()
+                    ice_str = str(getattr(pc, "iceConnectionState", "UNKNOWN")).upper()
+                    IPadCameraStreamMonitor.get_instance().record_connection_status(
+                        device_connected=state_str in {"CONNECTED", "CONNECTING"},
+                        https_verified=True,
+                        webrtc_state=state_str,
+                        ice_state=ice_str,
+                        track_received=bool(peer.tracks),
+                    )
+                except Exception:
+                    pass
+                if not peer.closed and pc.connectionState in {"failed", "disconnected", "closed"}:
+                    self._state(peer, "IOS_RECONNECTING", {"peer_connection": pc.connectionState})
+
+            @pc.on("iceconnectionstatechange")
+            async def on_ice_state():
+                try:
+                    from windows.strict_ipad_camera_monitor import IPadCameraStreamMonitor
+                    ice_str = str(getattr(pc, "iceConnectionState", "UNKNOWN")).upper()
+                    state_str = str(pc.connectionState).upper()
+                    IPadCameraStreamMonitor.get_instance().record_connection_status(
+                        device_connected=state_str in {"CONNECTED", "CONNECTING"},
+                        https_verified=True,
+                        webrtc_state=state_str,
+                        ice_state=ice_str,
+                        track_received=bool(peer.tracks),
+                    )
+                except Exception:
+                    pass
 
         try:
             self._state(peer, "IOS_WEBRTC_NEGOTIATING")
@@ -468,6 +478,8 @@ class IOSVideoReceiver:
         peer = peer_dict.get(identity["camera_id"]) or self._peers.get(identity["camera_id"]) or self._screen_peers.get(identity["camera_id"])
         if not peer or peer.closed or peer.credential != camera_credential:
             return
+        if connection_id and peer.connection_id and connection_id != peer.connection_id:
+            return  # Late ICE from a superseded camera negotiation.
         if candidate is None or candidate == {"candidate": ""} or candidate == "":
             try:
                 await peer.pc.addIceCandidate(None)
@@ -570,8 +582,13 @@ class IOSVideoReceiver:
                     raise ValueError("Invalid decoded video dimensions.")
                 now = self._clock()
                 now_epoch = time.time()
+                peer.resolution = [width, height]
                 peer.frames_received_count += 1
                 peer.rx_timestamps.append(now_epoch)
+                # track.recv() already returned a decoded VideoFrame. Analysis
+                # throttling must not masquerade as a decoder dropping frames.
+                peer.frames_decoded_count += 1
+                peer.decoded_timestamps.append(now_epoch)
 
                 if peer.frames_received_count == 1 or peer.frames_received_count % 30 == 0:
                     self._task(peer, self.emit_stage_ack(peer, "RTP_RECEIVING", "IOS_FRONT_CAMERA", peer.sequence))
@@ -584,8 +601,6 @@ class IOSVideoReceiver:
                 pixels = frame.reformat(width=max(1, int(width * scale)), height=max(1, int(height * scale))).to_ndarray(format="bgr24")
                 peer.last_delivered_at = peer.last_frame_at = now
                 peer.sequence += 1
-                peer.frames_decoded_count += 1
-                peer.decoded_timestamps.append(now_epoch)
 
                 if peer.frames_decoded_count == 1 or peer.frames_decoded_count % 30 == 0:
                     self._task(peer, self.emit_stage_ack(peer, "FRAME_DECODED", "IOS_FRONT_CAMERA", peer.sequence))
@@ -656,12 +671,12 @@ class IOSVideoReceiver:
         try:
             from windows.strict_ipad_screen_monitor import IPadScreenShareMonitor
             screen_mon = IPadScreenShareMonitor.get_instance()
-            from windows.strict_dual_camera_proctor import StrictDualCameraProctor
-            dual_proctor = StrictDualCameraProctor.get_instance()
 
             while not peer.closed:
                 try:
-                    pending = asyncio.create_task(track.recv())
+                    self.store.receiver_identity(peer.identity["camera_id"])
+                    if pending is None:
+                        pending = asyncio.create_task(track.recv())
                     done, _ = await asyncio.wait({pending}, timeout=self.stall_seconds)
                     if not done:
                         if not stalled:
@@ -681,6 +696,10 @@ class IOSVideoReceiver:
 
                 now = self._clock()
                 now_epoch = time.time()
+                peer.screen_frames_received_count += 1
+                peer.screen_rx_timestamps.append(now_epoch)
+                peer.screen_frames_decoded_count += 1
+                peer.screen_decoded_timestamps.append(now_epoch)
                 screen_mon.record_received_frame(now_epoch)
 
                 # Bound processing rate to ~15 FPS max
@@ -691,16 +710,20 @@ class IOSVideoReceiver:
                 pixels = frame.reformat(width=max(1, int(width * scale)), height=max(1, int(height * scale))).to_ndarray(format="bgr24")
                 peer.screen_last_delivered_at = peer.screen_last_frame_at = now
                 peer.screen_sequence += 1
+                peer.resolution = [width, height]
                 stalled = False
 
                 # Route to dedicated screen monitor and proctor (strictly IOS_FULL_SCREEN_SHARE)
-                screen_mon.process_frame(pixels, timestamp_epoch=now_epoch, source_id="IOS_FULL_SCREEN_SHARE")
-                dual_proctor.submit_ios_screen_frame(pixels, timestamp=now_epoch)
+                await asyncio.to_thread(screen_mon.process_frame, pixels, timestamp_epoch=now_epoch, source_id="IOS_FULL_SCREEN_SHARE")
+                # The monitor is the screen processor. Routing through the dual
+                # camera adapter again would count and process this frame twice.
+                peer.screen_frames_processed_count += 1
+                peer.screen_processed_timestamps.append(time.time())
 
         except asyncio.CancelledError:
             raise
         except Exception as err:
-            pass
+            logger.warning('iOS screen receiver failed: %s', type(err).__name__, exc_info=True)
         finally:
             if pending:
                 pending.cancel()
@@ -708,7 +731,7 @@ class IOSVideoReceiver:
             track.stop()
             try:
                 from windows.strict_ipad_screen_monitor import IPadScreenShareMonitor
-                IPadScreenShareMonitor.get_instance().stop_track()
+                IPadScreenShareMonitor.get_instance().stop_track(reason='MEDIA_TRACK_ENDED', user_initiated=False)
             except Exception:
                 pass
             if track in peer.tracks:
@@ -746,11 +769,12 @@ class IOSVideoReceiver:
                     "bytesReceived": 0,
                     "packetsLost": 0,
                     "jitter": 0.0,
-                    "framesReceived": peer.sequence,
-                    "framesDecoded": peer.sequence,
-                    "framesDropped": 0,
-                    "iceConnectionState": str(getattr(peer.pc, "iceConnectionState", "CONNECTED")).upper(),
+                    "framesReceived": peer.screen_frames_received_count if peer.is_screen else peer.frames_received_count,
+                    "framesDecoded": peer.screen_frames_decoded_count if peer.is_screen else peer.frames_decoded_count,
+                    "framesDropped": peer.screen_frames_dropped_count if peer.is_screen else peer.frames_dropped_count,
+                    "iceConnectionState": str(getattr(peer.pc, "iceConnectionState", "UNKNOWN")).upper(),
                 }
+                peer.transport_stats = stats_payload
                 values = report.values() if hasattr(report, "values") else []
                 candidates = {}
                 for item in values:
@@ -800,8 +824,35 @@ class IOSVideoReceiver:
                             )
                         except Exception:
                             pass
-                from windows.strict_ipad_camera_monitor import IPadCameraStreamMonitor
-                IPadCameraStreamMonitor.get_instance().record_windows_receiver_stats(stats_payload)
+                from windows.strict_ios_media_health import IOSMediaHealthManager
+                screen = peer.is_screen
+                rx = peer.screen_rx_timestamps if screen else peer.rx_timestamps
+                dec = peer.screen_decoded_timestamps if screen else peer.decoded_timestamps
+                proc = peer.screen_processed_timestamps if screen else peer.processed_timestamps
+                processed_count = peer.screen_frames_processed_count if screen else peer.frames_processed_count
+                if not screen and getattr(peer, 'inference_managed', False):
+                    from windows.strict_ipad_camera_monitor import IPadCameraStreamMonitor
+                    progress = IPadCameraStreamMonitor.get_instance().processing_snapshot()
+                    proc = progress['timestamps']
+                    processed_count = progress['count']
+                health = IOSMediaHealthManager.get_instance()
+                source = 'IOS_FULL_SCREEN_SHARE' if screen else 'IOS_FRONT_CAMERA'
+                health.record_receiver_stats(source,
+                    rx_fps=peer.calculate_fps(rx), decoded_fps=peer.calculate_fps(dec),
+                    processing_fps=peer.calculate_fps(proc),
+                    rx_frames_count=peer.screen_frames_received_count if screen else peer.frames_received_count,
+                    decoded_frames_count=peer.screen_frames_decoded_count if screen else peer.frames_decoded_count,
+                    processed_frames_count=processed_count,
+                    last_rx_epoch=rx[-1] if rx else None,
+                    last_decoded_epoch=dec[-1] if dec else None,
+                    last_processed_epoch=proc[-1] if proc else None,
+                    webrtc_connected=getattr(peer.pc, 'connectionState', '') == 'connected')
+                health.record_transport(source, dict(stats_payload, resolution=peer.resolution,
+                    connection_id=peer.connection_id, connection_generation=peer.connection_generation,
+                    receiver_state=getattr(peer.pc, 'connectionState', 'unknown')))
+                if not screen:
+                    from windows.strict_ipad_camera_monitor import IPadCameraStreamMonitor
+                    IPadCameraStreamMonitor.get_instance().record_windows_receiver_stats(stats_payload)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -812,9 +863,12 @@ class IOSVideoReceiver:
             pixels = await peer.frame_queue.get()
             try:
                 if inspect.iscoroutinefunction(self.on_frame):
-                    await self.on_frame(dict(peer.identity), pixels)
+                    result = await self.on_frame(dict(peer.identity), pixels)
                 else:
-                    await asyncio.to_thread(self.on_frame, dict(peer.identity), pixels)
+                    result = await asyncio.to_thread(self.on_frame, dict(peer.identity), pixels)
+                if isinstance(result, dict) and result.get('inference_queued'):
+                    peer.inference_managed = True
+                    continue
                 peer.frames_processed_count += 1
                 peer.processed_timestamps.append(time.time())
                 if peer.frames_processed_count == 1 or peer.frames_processed_count % 30 == 0:
@@ -836,8 +890,6 @@ class IOSVideoReceiver:
         peer.closed = True
         if self._peers.get(peer.identity["camera_id"]) is peer:
             self._peers.pop(peer.identity["camera_id"], None)
-        if self._screen_peers.get(peer.identity["camera_id"]) is peer:
-            self._screen_peers.pop(peer.identity["camera_id"], None)
         if self._screen_peers.get(peer.identity["camera_id"]) is peer:
             self._screen_peers.pop(peer.identity["camera_id"], None)
         for track in peer.tracks:
@@ -872,6 +924,12 @@ class IOSVideoReceiver:
         for peer in list(self._peers.values()) + list(self._screen_peers.values()):
             if peer.identity["session_id"] == session_id:
                 await self._close_peer(peer)
+
+    def pause_inactive_monitoring(self):
+        self._idle_paused = True
+
+    def resume_inactive_monitoring(self):
+        self._idle_paused = False
 
     async def close(self):
         self._closed = True

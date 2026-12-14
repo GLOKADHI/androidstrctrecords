@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 /** Monotonic, bounded retries shared by screen-on and screen-off sync ticks. */

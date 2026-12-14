@@ -231,57 +231,57 @@ class TestCollegeScheduleInvarianceAndWakeupOptional(unittest.TestCase):
     def test_07_completing_wakeup_unblocks_open_tasks_including_late_prerequisite(self):
         self._enable_college_day("req_wakeup_unblock_07")
         items = self.tw.ensure_activities_in_db(
-            self.date_str, reference_now=datetime(2026, 10, 28, 9, 45, tzinfo=IST)
+            self.date_str, reference_now=datetime(2026, 10, 28, 11, 4, tzinfo=IST)
         )
-        first_hourly = next(a for a in items if a["activity_id"] == "ACT-20261028-0900-HOURLY")
+        hourly_1100 = next(a for a in items if a["activity_id"] == "ACT-20261028-1100-HOURLY")
 
-        # Complete wake-up late at 09:42 AM (after 09:30 AM wake-up credit cutoff, without audio/earbuds)
+        # Complete wake-up late at 11:02 AM (after 11:00 AM college wake-up cutoff, without audio/earbuds)
         ev = self.scoring.store_evidence_file(
             self.date_str,
             "WakeUp",
             f"wakeup_{self.date_str}_0",
             "test_phone",
             file_bytes=self.sample_photo,
-            metadata=self._valid_liveness_meta("late_attempt_0942"),
-            timestamp=f"{self.date_str} 09:42:00",
+            metadata=self._valid_liveness_meta("late_attempt_1102"),
+            timestamp=f"{self.date_str} 11:02:00",
         )
         with self.db._connect() as conn:
             conn.execute(
                 "UPDATE wake_up_sessions SET camera_verified = 1, camera_evidence_id = ?, camera_completed_at = ? WHERE date = ? AND is_dev_mode = 0",
-                (ev["evidence_id"], f"{self.date_str} 09:42:00", self.date_str),
+                (ev["evidence_id"], f"{self.date_str} 11:02:00", self.date_str),
             )
             conn.execute(
                 "UPDATE proof_reviews SET status = 'APPROVED', reviewed_at = ? WHERE evidence_id = ?",
-                (f"{self.date_str} 09:42:10", ev["evidence_id"]),
+                (f"{self.date_str} 11:02:10", ev["evidence_id"]),
             )
         fin = self.scoring.finalize_wakeup_session(
-            self.date_str, completed_at=f"{self.date_str} 09:42:10", device_id="test_phone"
+            self.date_str, completed_at=f"{self.date_str} 11:02:10", device_id="test_phone"
         )
         self.assertEqual(fin["status"], "WAKEUP_WINDOW_CLOSED")
         self.assertEqual(fin["points_awarded"], 0)
         self.assertTrue(fin["prerequisite_completed"])
-        self.assertIn("09:42:10", fin["completed_at"])
+        self.assertIn("11:02:10", fin["completed_at"])
 
         gate = DailyRoutineGate(self.db).reconcile(
-            self.date_str, self.account_id, reference_now=datetime(2026, 10, 28, 9, 45, tzinfo=IST)
+            self.date_str, self.account_id, reference_now=datetime(2026, 10, 28, 11, 4, tzinfo=IST)
         )
         self.assertFalse(gate["active"])
         self.assertTrue(gate["prerequisite_completed"])
 
-        # Currently open 09:00–10:00 hourly window now succeeds at 09:45 AM!
+        # Currently open 11:00 (10:50–11:10) hourly window now succeeds at 11:04 AM!
         accepted = self.submission_service.accept(
             {
-                "activity_id": first_hourly["activity_id"],
+                "activity_id": hourly_1100["activity_id"],
                 "submission_id": "sub_hourly1_after_late_wakeup",
                 "category": "STUDY",
-                "description": "Attended 9 AM lecture and completed problem set.",
+                "description": "Attended 11 AM lecture and completed problem set.",
             },
             file_bytes=self.sample_photo,
             filename="hourly1.jpg",
             account_id=self.account_id,
             device_id="test_pc_01",
             platform="WINDOWS",
-            received_at=datetime(2026, 10, 28, 9, 45, tzinfo=IST),
+            received_at=datetime(2026, 10, 28, 11, 4, tzinfo=IST),
             expected_type="HOURLY",
         )
         self.assertTrue(accepted["accepted"])

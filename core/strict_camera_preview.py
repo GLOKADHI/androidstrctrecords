@@ -14,9 +14,11 @@ HTML=r'''
 '''
 JS=r'''
 let ssSetupPreviewBusy=false,ssSetupPreviewLastFrame=null,ssWinPreviewFresh=false;
+let ssBrowserCamStream=null,ssBrowserCamVideo=null,ssBrowserCamCanvas=null;
 function ssSetupPreviewAllowed(){return currentTab==='strict-session'&&!document.hidden&&strictSetupMonitor&&!ssActive()&&(!document.getElementById('ssPrecheckView')?.hidden||!document.getElementById('ssJoinView')?.hidden||!document.getElementById('ssReadyView')?.hidden)&&document.getElementById('ssMediaConsent')?.checked===true;}
 function clearStrictSetupPreview(message='Camera preview is off. Choose a camera and run hardware checks.'){
  ssSetupPreviewLastFrame=null;ssWinPreviewFresh=false;
+ if(ssBrowserCamStream){try{ssBrowserCamStream.getTracks().forEach(t=>t.stop());}catch(_){}ssBrowserCamStream=null;}
  const image=document.getElementById('ssSetupCameraImage');if(image){image.hidden=true;image.removeAttribute?.('src');}
  const placeholder=document.getElementById('ssSetupCameraPlaceholder');if(placeholder){placeholder.hidden=false;placeholder.textContent=message;}
  const live=document.getElementById('ssSetupCameraLive');if(live)live.hidden=true;
@@ -36,7 +38,41 @@ function renderStrictCameraFeedback(data){const active=ssSetupPreviewAllowed();f
 }
 async function updateStrictSetupPreview(){
  if(!ssSetupPreviewAllowed()){clearStrictSetupPreview();return;}if(ssSetupPreviewBusy)return;
- const api=window.pywebview?.api;if(!api?.get_strict_setup_preview){clearStrictSetupPreview('Live setup preview requires the updated Windows EXE.');return;}
+ const api=window.pywebview?.api;
+ if(!api?.get_strict_setup_preview){
+  // Standard web browser fallback via getUserMedia
+  if(!navigator.mediaDevices?.getUserMedia){clearStrictSetupPreview('Browser camera capture is unsupported.');return;}
+  if(!ssBrowserCamStream){
+   ssSetupPreviewBusy=true;
+   try{
+    ssBrowserCamStream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:480}},audio:false});
+    if(!ssBrowserCamVideo){
+     ssBrowserCamVideo=document.createElement('video');
+     ssBrowserCamVideo.autoplay=true;ssBrowserCamVideo.muted=true;ssBrowserCamVideo.playsInline=true;
+    }
+    ssBrowserCamVideo.srcObject=ssBrowserCamStream;
+    await ssBrowserCamVideo.play();
+    if(!ssBrowserCamCanvas)ssBrowserCamCanvas=document.createElement('canvas');
+   }catch(err){clearStrictSetupPreview('Camera access was not granted in browser settings.');return;}
+   finally{ssSetupPreviewBusy=false;}
+  }
+  if(ssBrowserCamVideo&&ssBrowserCamVideo.videoWidth>0){
+   ssWinPreviewFresh=true;
+   ssBrowserCamCanvas.width=Math.min(640,ssBrowserCamVideo.videoWidth);
+   ssBrowserCamCanvas.height=Math.min(480,ssBrowserCamVideo.videoHeight);
+   const ctx=ssBrowserCamCanvas.getContext('2d');
+   ctx.drawImage(ssBrowserCamVideo,0,0,ssBrowserCamCanvas.width,ssBrowserCamCanvas.height);
+   const dataUri=ssBrowserCamCanvas.toDataURL('image/jpeg',0.8);
+   const image=document.getElementById('ssSetupCameraImage');if(image){image.src=dataUri;image.hidden=false;}
+   const pl=document.getElementById('ssSetupCameraPlaceholder');if(pl)pl.hidden=true;
+   const lv=document.getElementById('ssSetupCameraLive');if(lv)lv.hidden=false;
+   const winImg=document.getElementById('ssWinCamTileImg');if(winImg){winImg.src=dataUri;winImg.hidden=false;}
+   const winPl=document.getElementById('ssWinCamTilePlaceholder');if(winPl)winPl.hidden=true;
+   const winLive=document.getElementById('ssWinCamTileLive');if(winLive)winLive.hidden=false;
+   if(typeof ssUpdateDualCameraDashboard==='function'&&typeof ssIOSCameraStatusData!=='undefined')ssUpdateDualCameraDashboard(ssIOSCameraStatusData);
+  }
+  return;
+ }
  ssSetupPreviewBusy=true;const generation=strictMediaGeneration;let expired=false;
  const timeout=setTimeout(()=>{expired=true;if(generation===strictMediaGeneration)clearStrictSetupPreview('Camera preview is delayed. Retry the camera test if it does not resume.');},1500);
  try{const preview=await api.get_strict_setup_preview();if(expired||generation!==strictMediaGeneration||!ssSetupPreviewAllowed()){clearStrictSetupPreview();return;}

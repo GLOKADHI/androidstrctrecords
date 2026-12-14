@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.animation.AnimatorSet
@@ -69,12 +71,18 @@ internal object AccessibilityWarningOverlay {
         private set
 
     private fun eligible(context: Context, pkg: String): Boolean {
+        val snapshot = StrictAccessibilityServiceDetector.inspectSystem(context)
+        if (snapshot.state == AccessibilityServiceOperationalState.ENABLED ||
+            snapshot.state == AccessibilityServiceOperationalState.UNKNOWN) {
+            return false
+        }
         val a11yStatus = AccessibilityGraceManager.getUiStatus(context)
         val warningActive = AccessibilityGraceManager.centeredWarningState(context).active ||
             (a11yStatus.isInterrupted && a11yStatus.remainingGraceMs <= 0L) ||
             a11yStatus.overdueSeconds > 0L
 
         if (!warningActive ||
+            !AccessibilityGraceManager.canDrawOverlay(context) ||
             !HardwareDeviceVerifier.isMonitoringScreenAvailable(context) ||
             FinancialSafePause.isPauseActive(context) ||
             FinancialSafePause.isProtectedFinancialPackage(context, pkg) ||
@@ -91,6 +99,7 @@ internal object AccessibilityWarningOverlay {
     fun isShowing(): Boolean = root != null
 
     fun showOrUpdate(context: Context, pkg: String) {
+        if (ExamProtectionManager.isSuspended(context) || FamilyModeManager.isFamilyModeActive(context)) { hide(); return }
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { showOrUpdate(context, pkg) }
             return
@@ -106,14 +115,15 @@ internal object AccessibilityWarningOverlay {
         hide()
 
         val host: Context = StrictAccessibilityService.activeInstance ?: app
-        val type = when {
-            Settings.canDrawOverlays(app) && Build.VERSION.SDK_INT >= 26 -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            Settings.canDrawOverlays(app) -> {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            }
-            host is android.accessibilityservice.AccessibilityService -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-            else -> return
+        if (!AccessibilityGraceManager.canDrawOverlay(app)) {
+            Log.w(TAG, "SYSTEM_ALERT_WINDOW missing; skipping AccessibilityWarningOverlay")
+            return
+        }
+        val type = if (Build.VERSION.SDK_INT >= 26) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
         }
 
         val wm = host.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -417,6 +427,12 @@ internal object AccessibilityWarningOverlay {
             }
             watchdog = check
             mainHandler.postDelayed(check, 700L)
+        } catch (e: WindowManager.BadTokenException) {
+            Log.w(TAG, "BadTokenException displaying warning overlay: ${e.message}")
+            hide()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException displaying warning overlay: ${e.message}")
+            hide()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to display warning overlay: ${e.message}")
             hide()

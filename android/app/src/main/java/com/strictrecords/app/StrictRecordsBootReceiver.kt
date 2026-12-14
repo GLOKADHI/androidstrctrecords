@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.content.BroadcastReceiver
@@ -70,9 +72,9 @@ class StrictRecordsBootReceiver : BroadcastReceiver() {
         // 4. Reconcile Accessibility interruption state and alarms if interrupted
         try {
             val pendingResult = goAsync()
-            java.util.concurrent.Executors.newSingleThreadExecutor().execute {
+            Thread({
                 try {
-                    AccessibilityGraceManager.checkAccessibilityState(context)
+                    AccessibilityGraceManager.checkAccessibilityState(context, forceRescheduleAlarm = true)
                 } catch (e: Exception) {
                     Log.e("StrictRecordsBootReceiver", "Failed to reconcile accessibility state", e)
                 } finally {
@@ -80,7 +82,7 @@ class StrictRecordsBootReceiver : BroadcastReceiver() {
                         pendingResult.finish()
                     } catch (_: Exception) {}
                 }
-            }
+            }, "StrictRecords-BootA11y").start()
         } catch (e: Exception) {
             Log.e("StrictRecordsBootReceiver", "Failed to dispatch async accessibility check", e)
         }

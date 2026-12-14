@@ -6,7 +6,8 @@ from pathlib import Path
 
 def ensure_configuration(db):
     with db._connect() as conn:
-        conn.execute('CREATE TABLE IF NOT EXISTS system_config(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT)')
+        from core.database import system_config_columns
+        system_config_columns(conn)
 
 
 class ClientAccountConnection:
@@ -32,15 +33,17 @@ class ClientAccountConnection:
 
     def _linked_subject(self, account):
         with self.db._connect() as conn:
-            row = conn.execute('SELECT value FROM system_config WHERE key=?', (self._link_key(account),)).fetchone()
-        return row[0] if row else ''
+            from core.database import read_system_config
+            return read_system_config(conn, self._link_key(account), '') or ''
 
     def status(self, account):
         auth = self.auth.get_detailed_connection_status()
         user = auth.get('user') or {}
         subject=str(user.get('sub') or '')
         with self.db._connect() as conn:
-            existing=conn.execute("SELECT key FROM system_config WHERE key LIKE 'google_identity_binding:%' AND value=?",(subject,)).fetchall() if subject else []
+            from core.database import system_config_columns
+            kcol, vcol = system_config_columns(conn)
+            existing=conn.execute(f"SELECT {kcol} FROM system_config WHERE {kcol} LIKE 'google_identity_binding:%' AND {vcol}=?",(subject,)).fetchall() if subject else []
         if any(row[0]!=self._link_key(account) for row in existing):
             return dict(success=True,account_id=account,configured=bool(auth.get('configured')),
                 authenticated=False,user={},account_linked=False,google_state='Account isolated',
@@ -71,11 +74,12 @@ class ClientAccountConnection:
             if body.get('confirmed') is not True or not self.auth.is_authenticated():
                 raise PermissionError('Sign in, then explicitly confirm the existing account link.')
             with self.db._connect() as conn:
-                previous=conn.execute("SELECT key FROM system_config WHERE key LIKE 'google_identity_binding:%' AND value=?",(self.auth.get_account_sub(),)).fetchall()
+                from core.database import system_config_columns, write_system_config
+                kcol, vcol = system_config_columns(conn)
+                previous=conn.execute(f"SELECT {kcol} FROM system_config WHERE {kcol} LIKE 'google_identity_binding:%' AND {vcol}=?",(self.auth.get_account_sub(),)).fetchall()
                 if any(row[0]!=self._link_key(account) for row in previous):
                     raise PermissionError('This Google identity is already linked to another local account. Reconcile it before switching.')
-                conn.execute('INSERT INTO system_config(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                             (self._link_key(account), self.auth.get_account_sub()))
+                write_system_config(conn, self._link_key(account), self.auth.get_account_sub())
             return self.status(account)
         if action == 'sign-out':
             if self._busy:
@@ -99,6 +103,8 @@ class ClientAccountConnection:
             raise ValueError('Unknown account action')
         if action in {'sync', 'select-folder'}:
             self._require_link(account)
+            if not self.auth.is_authenticated():
+                raise PermissionError('Authenticate with Google/Firebase before syncing user records.')
         with self._lock:
             if self._busy:
                 raise ValueError('A connection operation is already running.')

@@ -1,3 +1,5 @@
+@file:androidx.compose.runtime.NoLiveLiterals
+
 package com.strictrecords.app
 
 import android.app.AlarmManager
@@ -89,6 +91,7 @@ object StrictWidgetUpdates {
                 },1500L)
             }
         }
+        StrictHourlyWidgetProvider.updateAllWidgets(app)
     }
     fun refresh(context: Context, ids: IntArray? = null, domains: Set<String> = setOf("all")) {
         val all = instances(context)

@@ -270,10 +270,12 @@ class HourlyWindowRulesTest {
     // 15. Existing wake-up, sleep bonus, Bath/Gym, Travel, rewards, and scoring remain unchanged.
     @Test
     fun test_15_existing_rules_unchanged() {
-        // Wake-up window cutoff at 09:30 AM (minute 570)
-        assertTrue(WindowStateRules.wakeUpWindowOpen(420)) // 07:00 AM
-        assertTrue(WindowStateRules.wakeUpWindowOpen(569)) // 09:29 AM
-        assertFalse(WindowStateRules.wakeUpWindowOpen(570)) // 09:30 AM
+        // Wake-up window cutoff at 09:00 AM (holiday, min 540) and 11:00 AM (college, min 660)
+        assertTrue(WindowStateRules.wakeUpWindowOpen(420, isCollegeDay = false)) // 07:00 AM
+        assertTrue(WindowStateRules.wakeUpWindowOpen(539, isCollegeDay = false)) // 08:59 AM
+        assertFalse(WindowStateRules.wakeUpWindowOpen(540, isCollegeDay = false)) // 09:00 AM holiday closed
+        assertTrue(WindowStateRules.wakeUpWindowOpen(659, isCollegeDay = true)) // 10:59 AM college open
+        assertFalse(WindowStateRules.wakeUpWindowOpen(660, isCollegeDay = true)) // 11:00 AM college closed
 
         // Preserved terminal states survive deadline
         val preserved = listOf("SUBMITTED", "PENDING_SYNC", "VERIFIED", "REJECTED", "EXCUSED")

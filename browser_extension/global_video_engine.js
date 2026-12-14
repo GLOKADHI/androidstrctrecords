@@ -69,6 +69,52 @@
     return false;
   };
 
+  const isXTwitterHost = () => {
+    try {
+      const h = (window.location.hostname || '').toLowerCase();
+      if (h === 'x.com' || h.endsWith('.x.com') || h === 'twitter.com' || h.endsWith('.twitter.com') || h === 't.co' || h.endsWith('.t.co')) return true;
+      const href = (window.location.href || '').toLowerCase();
+      if (href.includes('x.com/') || href.includes('twitter.com/') || href.includes('t.co/')) return true;
+      if (window.location.ancestorOrigins) {
+        for (let i = 0; i < window.location.ancestorOrigins.length; i++) {
+          const origin = (window.location.ancestorOrigins[i] || '').toLowerCase();
+          if (origin.includes('x.com') || origin.includes('twitter.com') || origin.includes('t.co')) return true;
+        }
+      }
+      if (document.referrer) {
+        const ref = document.referrer.toLowerCase();
+        if (ref.includes('x.com') || ref.includes('twitter.com') || ref.includes('t.co')) return true;
+      }
+      try {
+        if (window.top !== window && window.top.location) {
+          const topH = (window.top.location.hostname || '').toLowerCase();
+          if (topH === 'x.com' || topH.endsWith('.x.com') || topH === 'twitter.com' || topH.endsWith('.twitter.com') || topH === 't.co' || topH.endsWith('.t.co')) return true;
+          const topHref = (window.top.location.href || '').toLowerCase();
+          if (topHref.includes('x.com/') || topHref.includes('twitter.com/')) return true;
+        }
+      } catch (_) {}
+    } catch (_) {}
+    return false;
+  };
+
+  // Explicit X (Twitter) Exception: Never block or restrict video playback or browsing on x.com / twitter.com
+  if (isXTwitterHost()) {
+    try {
+      document.documentElement.classList.remove('strictrecords-playback-restricted', 'strictrecords-video-restricted', 'strictrecords-restricted');
+      if (document.body) {
+        document.body.classList.remove('strictrecords-playback-restricted', 'strictrecords-video-restricted', 'strictrecords-restricted');
+      }
+      document.querySelectorAll('.strictrecords-global-video-overlay, strictrecords-restriction-root').forEach(el => el.remove());
+      document.querySelectorAll('.strictrecords-video-restricted').forEach(el => {
+        el.classList.remove('strictrecords-video-restricted');
+        if (el.tagName === 'VIDEO' || el.tagName === 'AUDIO') {
+          try { el.playbackRate = 1; } catch (_) {}
+        }
+      });
+    } catch (_) {}
+    return;
+  }
+
   // Sun NXT is permitted ONLY during 8:25 PM to 9:35 PM IST (Asia/Kolkata)
   if (isSunNxtHost()) {
     if (isSunNxtScheduledWindowActive()) {
@@ -77,7 +123,7 @@
         if (document.body) {
           document.body.classList.remove('strictrecords-playback-restricted', 'strictrecords-video-restricted', 'strictrecords-restricted');
         }
-        document.querySelectorAll('.strictrecords-global-video-overlay').forEach(el => el.remove());
+        document.querySelectorAll('.strictrecords-global-video-overlay, strictrecords-restriction-root').forEach(el => el.remove());
         document.querySelectorAll('.strictrecords-video-restricted').forEach(el => {
           el.classList.remove('strictrecords-video-restricted');
           if (el.tagName === 'VIDEO' || el.tagName === 'AUDIO') {
@@ -128,8 +174,6 @@
         h === 'facebook.com' || h.endsWith('.facebook.com') ||
         h === 'fb.watch' || h.endsWith('.fb.watch') ||
         h === 'fb.com' || h.endsWith('.fb.com') ||
-        h === 'twitter.com' || h.endsWith('.twitter.com') ||
-        h === 'x.com' || h.endsWith('.x.com') ||
         h === 'tiktok.com' || h.endsWith('.tiktok.com') ||
         h === 'reddit.com' || h.endsWith('.reddit.com') ||
         h === 'v.redd.it' || h.endsWith('.v.redd.it') ||
@@ -168,8 +212,8 @@
 
   let isRestricted = false;
   let activeEduVideo = null;
-  let currentScore = 0;
-  let requiredScore = 80;
+  let currentScore = null;   // null until the desktop reports a confirmed score
+  let requiredScore = null;  // null until the desktop reports the real threshold
   let restrictionReason = STANDARD_RESTRICTION_MESSAGE;
   let checkInFlight = false;
   let lastCheckedTime = 0;
@@ -362,8 +406,6 @@
     'tiktok.com/',
     'reddit.com/',
     'v.redd.it/',
-    'twitter.com/',
-    'x.com/',
     'threads.net/'
   ];
 
@@ -397,6 +439,7 @@
   }
 
   function isAllowedMedia(mediaOrUrl) {
+    if (isXTwitterHost()) return true;
     if (isSunNxtHost()) return isSunNxtScheduledWindowActive();
     if (!activeEduVideo || !activeEduVideo.videoId) return false;
 
@@ -477,8 +520,8 @@
         }
 
         activeEduVideo = res.activeEduVideo || null;
-        currentScore = res.currentScore ?? currentScore;
-        requiredScore = res.requiredScore ?? requiredScore;
+        if (Number.isFinite(res.currentScore)) currentScore = res.currentScore;
+        if (Number.isFinite(res.requiredScore)) requiredScore = res.requiredScore;
         restrictionReason = res.reason || '';
 
         // If this page hosts the approved educational video, do not restrict!
@@ -723,7 +766,24 @@
 
     // 3. Find container and mount overlay
     const container = findOrCreateContainer(video);
-    if (!container.querySelector(`:scope > .${ENGINE_OVERLAY_CLASS}`)) {
+    if (globalThis.StrictRecordsOverlayController && typeof globalThis.StrictRecordsOverlayController.showRestriction === 'function') {
+      globalThis.StrictRecordsOverlayController.showRestriction({
+        container: container,
+        targetMedia: video,
+        isInternal: isInternal,
+        statusBadge: isInternal ? 'File limit' : 'Locked',
+        title: isInternal ? 'Internal Video Exceeds 5 Minutes' : 'Video Playback Blocked',
+        reason: isInternal ? '' : restrictionReason,
+        score: isInternal ? null : currentScore,
+        requiredScore: isInternal ? null : requiredScore,
+        onRequestEducational: isInternal ? null : () => {
+          triggerEducationalRequestFlow(video);
+        },
+        onOpenDashboard: () => {
+          chrome.runtime.sendMessage({ type: 'STRICTBOT_OPEN_DASHBOARD' });
+        }
+      });
+    } else if (!container.querySelector(`:scope > .${ENGINE_OVERLAY_CLASS}`)) {
       const overlay = createRestrictionOverlay(container, video, isInternal);
       container.appendChild(overlay);
     }
@@ -782,7 +842,24 @@
 
     // Mount click-intercepting overlay on parent
     const container = findOrCreateContainer(iframe);
-    if (!container.querySelector(`:scope > .${ENGINE_OVERLAY_CLASS}`)) {
+    if (globalThis.StrictRecordsOverlayController && typeof globalThis.StrictRecordsOverlayController.showRestriction === 'function') {
+      globalThis.StrictRecordsOverlayController.showRestriction({
+        container: container,
+        targetMedia: iframe,
+        isInternal: false,
+        statusBadge: 'Locked',
+        title: 'Video Playback Blocked',
+        reason: restrictionReason,
+        score: currentScore,
+        requiredScore: requiredScore,
+        onRequestEducational: () => {
+          triggerEducationalRequestFlow(iframe);
+        },
+        onOpenDashboard: () => {
+          chrome.runtime.sendMessage({ type: 'STRICTBOT_OPEN_DASHBOARD' });
+        }
+      });
+    } else if (!container.querySelector(`:scope > .${ENGINE_OVERLAY_CLASS}`)) {
       const overlay = createRestrictionOverlay(container, iframe, false);
       container.appendChild(overlay);
     }
@@ -790,6 +867,11 @@
 
   function liftVideoElement(video) {
     if (!video) return;
+    if (globalThis.StrictRecordsOverlayController && typeof globalThis.StrictRecordsOverlayController.removeRestriction === 'function') {
+      try {
+        globalThis.StrictRecordsOverlayController.removeRestriction();
+      } catch (_) {}
+    }
     video.classList.remove(RESTRICTED_MEDIA_CLASS);
     try { video.playbackRate = 1; } catch (_) {}
 
@@ -811,7 +893,7 @@
   // 6. UNIVERSAL DOM SCANNER & TARGETED TRAVERSAL
   // ─────────────────────────────────────────────────────────────────────────────
   function scanNodeAndDescendants(root) {
-    if (!root || isSunNxtHost()) return;
+    if (!root || isSunNxtHost() || isXTwitterHost()) return;
     // On YouTube watch/browse pages, content.js and yt_main_world.js are the primary controllers
     if (isYouTubeHost()) return;
     ensureStyles();
@@ -831,13 +913,18 @@
   }
 
   function enforceAllVideoPlayers() {
-    if (isSunNxtHost() || isYouTubeHost()) return;
+    if (isSunNxtHost() || isYouTubeHost() || isXTwitterHost()) return;
     ensureStyles();
     scanNodeAndDescendants(document.body || document.documentElement);
   }
 
   function liftAllVideoRestrictions() {
     if (isYouTubeHost()) return;
+    if (globalThis.StrictRecordsOverlayController && typeof globalThis.StrictRecordsOverlayController.removeRestriction === 'function') {
+      try {
+        globalThis.StrictRecordsOverlayController.removeRestriction();
+      } catch (_) {}
+    }
     document.querySelectorAll('.' + RESTRICTED_MEDIA_CLASS).forEach(el => {
       el.classList.remove(RESTRICTED_MEDIA_CLASS);
       if (el.tagName === 'VIDEO') {
@@ -897,7 +984,7 @@
   // ─────────────────────────────────────────────────────────────────────────────
   let mutationTimeout = null;
   const observer = new MutationObserver((mutations) => {
-    if (isSunNxtHost()) return;
+    if (isSunNxtHost() || isYouTubeHost()) return;
     const shouldCheck = isRestricted || isSocialVideoHost() || window.location.protocol === 'file:';
     if (!shouldCheck) return;
 
@@ -999,7 +1086,7 @@
   }
 
   function init() {
-    if (isSunNxtHost()) return;
+    if (isSunNxtHost() || isXTwitterHost()) return;
     reportFrameOriginForSensitiveProtection();
     ensureStyles();
     checkVideoAccessState();

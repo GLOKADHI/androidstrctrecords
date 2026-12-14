@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from core.admin_auth_guard import AdminAuthError, enforce_admin_context_or_raise
 from core.hourly_submission_service import HourlySubmissionError, _ALLOWED_CATEGORIES
 from core.models import AdminActionType, ScoreEventType
 from core.time_window_engine import IST, dt_to_iso, iso_to_dt, now_ist
@@ -340,6 +341,8 @@ class HourlyAdminService:
         updates: Dict[str, Any],
         account_id: str = "user_lok",
         is_dev_mode: bool = False,
+        auth_handler: Any = None,
+        admin_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Allows authorized administrator editing of category, text description, admin notes,
@@ -350,6 +353,14 @@ class HourlyAdminService:
         - Does NOT reopen expired user submission window.
         - Preserves original evidence image and hash.
         """
+        if auth_handler is not None or admin_context is not None:
+            principal = enforce_admin_context_or_raise(
+                handler=auth_handler,
+                admin_context=admin_context,
+                db=self.db,
+                action_name="HOURLY_SUBMISSION_EDIT",
+            )
+            admin_user = str(principal.get("email") or principal.get("uid") or admin_user)
         with self.db._connect() as conn:
             act_row = conn.execute(
                 "SELECT * FROM scheduled_activities WHERE activity_id = ? AND account_id = ? AND type = 'HOURLY'",
@@ -590,6 +601,8 @@ class HourlyAdminService:
         confirm_change: bool = False,
         account_id: str = "user_lok",
         is_dev_mode: bool = False,
+        auth_handler: Any = None,
+        admin_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Assigns or corrects points for an individual hourly occurrence through the authoritative ledger.
@@ -602,6 +615,16 @@ class HourlyAdminService:
         - Confirmed change requires explicit confirmation.
         - Only selected hourly occurrence is modified; Bath, Gym, Travel, Wake-Up unaffected.
         """
+        # Enforce authoritative server-side admin verification when handler or context is passed
+        if auth_handler is not None or admin_context is not None:
+            principal = enforce_admin_context_or_raise(
+                handler=auth_handler,
+                admin_context=admin_context,
+                db=self.db,
+                action_name="HOURLY_POINTS_AWARD",
+            )
+            admin_user = str(principal.get("email") or principal.get("uid") or admin_user)
+
         # Validate point value
         try:
             pts = int(points_to_award)

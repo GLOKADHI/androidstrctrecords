@@ -110,13 +110,21 @@ class DailyPracticeTestEngine:
             return start_time_str
 
     @staticmethod
-    def get_morning_deadline_info(target_date: Optional[str] = None, current_dt: Optional[datetime] = None) -> Dict[str, Any]:
+    def get_morning_deadline_info(
+        target_date: Optional[str] = None,
+        current_dt: Optional[datetime] = None,
+        request_received_at: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
         """
         Calculates the 10:00 AM submission deadline and remaining seconds.
         Schedule locks at exactly 10:00 AM IST on target date.
+        If request_received_at is provided, evaluates whether the submission arrived
+        strictly before the 10:00 AM deadline using authoritative server arrival time.
         """
         tz = DailyPracticeTestEngine.get_tz()
         now_dt = current_dt or DailyPracticeTestEngine.now(tz)
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=tz)
         t_date_str = target_date or now_dt.strftime("%Y-%m-%d")
 
         try:
@@ -128,6 +136,13 @@ class DailyPracticeTestEngine:
         rem_sec = max(0, int((deadline_dt - now_dt).total_seconds()))
         is_locked = now_dt >= deadline_dt
 
+        received_dt = request_received_at
+        if received_dt is not None and received_dt.tzinfo is None:
+            received_dt = received_dt.replace(tzinfo=tz)
+
+        arrival_on_time = (received_dt < deadline_dt) if received_dt is not None else (not is_locked)
+        is_late = (received_dt >= deadline_dt) if received_dt is not None else is_locked
+
         return {
             "date": t_date_str,
             "deadline_hour": MORNING_DEADLINE_HOUR,
@@ -135,8 +150,11 @@ class DailyPracticeTestEngine:
             "deadline_display": "10:00 AM",
             "deadline_iso": deadline_dt.isoformat(),
             "now_iso": now_dt.isoformat(),
+            "received_iso": received_dt.isoformat() if received_dt is not None else None,
             "remaining_seconds": rem_sec,
             "is_locked": is_locked,
+            "arrival_on_time": arrival_on_time,
+            "is_late": is_late,
         }
 
     @staticmethod
