@@ -247,6 +247,23 @@ This is the current development direction. It is **context and backlog**, not a 
   - `android/app/src/main/java/com/strictrecords/app/MainActivity.kt`
   - `changes.md`
 
+### Session 2026-12-15 16:18 — Home Laptop — Asia/Kolkata
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `cdee15bc7e85f64505f7bcf37d060eefb16ad6bd`
+- **Changes implemented:**
+  1. **Accessibility Off Counter (`AccessibilityOffCounter.kt`, `AccessibilityPermissionReminderManager.kt`, `MainActivity.kt`)**: Added persistent transition tracking (`ENABLED -> DISABLED` increments `Disabled today` and `Lifetime disabled count` and records `Last disabled`; `DISABLED -> ENABLED` records `Last enabled`; daily counter resets at local midnight; zero negative points or penalties). Rendered the Accessibility Service counter card on the Home screen.
+  2. **Removed separate Admin Lock PIN (`admin/server/revocationPinService.ts`)**: Removed the separate Admin Lock PIN requirement (and hardcoded `"24680"` fallback) for revoking admin access; revocation now relies on normal authenticated admin authorization and explicit confirmation.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/AccessibilityOffCounter.kt` (new)
+  - `android/app/src/main/java/com/strictrecords/app/AccessibilityPermissionReminderManager.kt`
+  - `android/app/src/main/java/com/strictrecords/app/MainActivity.kt`
+  - `admin/server/revocationPinService.ts`
+  - `changes.md`
+
 ---
 
 ## Reusable college work-session entry

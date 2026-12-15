@@ -4505,6 +4505,93 @@ class MainActivity : Activity() {
         currentMascotView = heroHandles.mascotView
         contentContainer.addView(heroHandles.view)
 
+        // 1B. ACCESSIBILITY OFF COUNTER CARD (POSITIVE-ONLY, ZERO PENALTIES)
+        runCatching {
+            val offSnap = AccessibilityOffCounter.getSnapshot(this)
+            val offCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                val pad = dp(14)
+                setPadding(pad, pad, pad, pad)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(Color.parseColor("#0F291C"))
+                    setStroke(dp(1), Color.parseColor("#214B2F"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+            val topRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            topRow.addView(TextView(this).apply {
+                text = "Accessibility Service"
+                textSize = 15f
+                typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+                setTextColor(Color.parseColor("#E4EDE4"))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            topRow.addView(
+                StrictRecordsDesignSystem.srStatusBadge(
+                    this,
+                    if (offSnap.isActive) "Active" else "Off",
+                    if (offSnap.isActive) StrictRecordsDesignSystem.StatusTone.SUCCESS else StrictRecordsDesignSystem.StatusTone.WARNING
+                )
+            )
+            offCard.addView(topRow)
+
+            val countsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(10), 0, dp(10))
+            }
+            fun metricCol(count: Int, label: String): LinearLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                addView(TextView(this@MainActivity).apply {
+                    text = count.toString()
+                    textSize = 24f
+                    typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+                    setTextColor(Color.parseColor("#E4EDE4"))
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = label
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor("#91A99A"))
+                })
+            }
+            countsRow.addView(metricCol(offSnap.disabledToday, "Disabled today"))
+            countsRow.addView(metricCol(offSnap.lifetimeDisabled, "Lifetime disabled count"))
+            offCard.addView(countsRow)
+
+            fun tsRow(label: String, value: String): LinearLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(3), 0, dp(3))
+                addView(TextView(this@MainActivity).apply {
+                    text = label
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#91A99A"))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = value
+                    textSize = 12f
+                    typeface = EverydayTropicalTheme.monoBold(this@MainActivity)
+                    setTextColor(Color.parseColor("#E4EDE4"))
+                })
+            }
+            offCard.addView(tsRow("Last disabled", offSnap.lastDisabledLabel))
+            offCard.addView(tsRow("Last enabled", offSnap.lastEnabledLabel))
+            offCard.addView(TextView(this).apply {
+                text = "No negative points or automatic penalties."
+                textSize = 11f
+                setTextColor(Color.parseColor("#6F8877"))
+                setPadding(0, dp(6), 0, 0)
+            })
+            contentContainer.addView(offCard)
+        }
+
         // ════════════════════════════════════════════════════════
         // 2. STRICT SESSION STATUS — HIGH PRIORITY
         // ════════════════════════════════════════════════════════

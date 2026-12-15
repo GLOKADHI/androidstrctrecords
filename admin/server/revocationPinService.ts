@@ -16,6 +16,19 @@ function verifyPinHash(pin: string, saltHex: string, expectedHex: string): boole
 }
 
 export async function verifyRevocationPin(
+  _db: Firestore,
+  actorUid: string,
+  _submittedPin?: string
+): Promise<{ ok: boolean; error?: string; lockedUntilMs?: number }> {
+  // Separate Admin Lock PIN removed per user policy update:
+  // Admin revocation relies on authenticated admin authorization + explicit confirmation screen.
+  if (!String(actorUid || "").trim()) {
+    return { ok: false, error: "Authenticated administrator identity required." };
+  }
+  return { ok: true };
+}
+
+export async function verifyLegacyRevocationPin(
   db: Firestore,
   actorUid: string,
   submittedPin: string
@@ -35,17 +48,7 @@ export async function verifyRevocationPin(
   let lockedUntilMs = 0;
 
   if (!snap.exists) {
-    // Provision initial server-side salted hash (never stored in plaintext)
-    const initialPin = process.env.ADMIN_INITIAL_REVOCATION_PIN || "24680";
-    salt = randomBytes(16).toString("hex");
-    hash = hashPin(initialPin, salt);
-    await ref.set({
-      salt,
-      hash,
-      failedAttempts: 0,
-      lockedUntilMs: 0,
-      updatedAt: new Date(nowMs).toISOString(),
-    });
+    return { ok: false, error: "Legacy revocation PIN is not configured." };
   } else {
     const data = snap.data() || {};
     salt = String(data.salt || "");
