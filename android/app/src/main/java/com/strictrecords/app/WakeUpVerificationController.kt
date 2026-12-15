@@ -985,18 +985,31 @@ object WakeUpVerificationController {
                 refreshAllStepStates()
                 onUpdated()
             }
-            if (!FaceTemplateStore.isEnrolledForUser(activity)) {
-                Toast.makeText(activity, "Register your face profile first before wake-up verification.", Toast.LENGTH_LONG).show()
-                activity.startActivityForResult(
-                    android.content.Intent(activity, FaceRegistrationActivity::class.java),
-                    FaceRegistrationActivity.REQUEST_CODE
-                )
-                return@setOnClickListener
+            when (FaceTemplateStore.resolveAuthoritativeState(activity)) {
+                FaceTemplateStore.EnrollmentState.ENROLLED,
+                FaceTemplateStore.EnrollmentState.SYNC_PENDING -> {
+                    val intent = android.content.Intent(activity, WakeUpVerificationActivity::class.java).apply {
+                        putExtra(WakeUpVerificationActivity.EXTRA_IS_DEV_MODE, isDevMode)
+                    }
+                    activity.startActivityForResult(intent, WakeUpVerificationActivity.REQUEST_CODE)
+                }
+                FaceTemplateStore.EnrollmentState.ENROLLMENT_ERROR -> {
+                    Toast.makeText(
+                        activity,
+                        "Face verification status unavailable — please retry sync.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                FaceTemplateStore.EnrollmentState.NOT_ENROLLED,
+                FaceTemplateStore.EnrollmentState.ENROLLMENT_PENDING,
+                FaceTemplateStore.EnrollmentState.REVOKED -> {
+                    Toast.makeText(
+                        activity,
+                        "Face profile not enrolled — contact administrator in the Admin Portal.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
-            val intent = android.content.Intent(activity, WakeUpVerificationActivity::class.java).apply {
-                putExtra(WakeUpVerificationActivity.EXTRA_IS_DEV_MODE, isDevMode)
-            }
-            activity.startActivityForResult(intent, WakeUpVerificationActivity.REQUEST_CODE)
         }
 
         // Step 2 listeners

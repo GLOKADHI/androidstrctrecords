@@ -416,11 +416,22 @@ object ScheduleTasksUi {
                 else -> "Scheduled checkpoint"
             }
 
-            val ptsValue = eval?.optInt("points_awarded", activity.points) ?: activity.points
+            val ptsValue = (eval?.optInt("points_awarded", activity.points) ?: activity.points).coerceAtLeast(0)
+            val wakePotentialPts = if (isWake) {
+                WakeUpRewardPolicy.evaluateForVerifiedTimestamp(
+                    verifiedCompletionEpochMs = nowMs,
+                    timeZone = java.util.TimeZone.getTimeZone(db.scheduleTimezone(activity.date))
+                ).pointsAwarded
+            } else {
+                activity.configuredPoints.coerceAtLeast(0)
+            }
             val ptsLabel = when {
                 isExcused -> "Exempt"
                 status == ScheduleTasksState.ActivityStatus.COMPLETED && ptsValue > 0 -> "+$ptsValue pts"
                 status == ScheduleTasksState.ActivityStatus.COMPLETED -> "Verified"
+                isWake && status == ScheduleTasksState.ActivityStatus.MISSED -> "0 pts · Closed"
+                isWake && wakePotentialPts > 0 -> "Potential +$wakePotentialPts pts"
+                isWake -> "0 pts · Closed"
                 activity.configuredPoints > 0 -> "+${activity.configuredPoints} pts"
                 else -> ""
             }

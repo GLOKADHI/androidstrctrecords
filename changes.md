@@ -98,6 +98,34 @@ This is the current development direction. It is **context and backlog**, not a 
 - **Next session handover:**
   - Pull `cloud/main` before starting work on the college PC, read this journal, and append a new session entry for every meaningful change.
 
+### Session 2026-12-15 10:10 — Home Laptop — Asia/Kolkata
+
+- **Status:** `Implemented` / `Tested` / `Needs Device Test`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `4d2bac21dc1e03ef74537f12659dc6275141a820`
+- **Root causes identified & fixed:**
+  1. **Wake-Up schedule mismatch (`07:00–09:00` vs `07:00–11:00`)**: `WindowStateRules.kt` still enforced a `09:00 AM` holiday cutoff (`WAKEUP_END_HOLIDAY_MINUTES = 540`) and exclusive `until` end bound, causing Dec 15 Wake-Up to be marked `MISSED` at `09:00 AM`. Unified `WindowStateRules.kt` to `07:00 AM – 11:00 AM` inclusive (`420..660`) for all days, updated `StrictRecordsLocalEngine.reconcileWakeUpWindowForCollegeDecision` to reconcile existing `09:00`/`MISSED` rows to `11:00:59`/`OPEN` without awarding points, and updated `ScheduleTasksUi.kt` to display dynamic potential rewards (`+15 / +10 / +5 / 0 pts · Closed`) via `WakeUpRewardPolicy.evaluateForVerifiedTimestamp(...)`.
+  2. **Face enrollment lookup failure**: `FaceTemplateStore.isEnrolledForUser(...)` failed when `enrolled_user_id` was blank or differed between local `user_lok` and authenticated Firebase UID/account ID, even though `FaceRegistrationActivity` showed the profile as Enrolled & Protected. Added authoritative `FaceTemplateStore.EnrollmentState` (`NOT_ENROLLED`, `ENROLLMENT_PENDING`, `ENROLLED`, `SYNC_PENDING`, `REVOKED`, `ENROLLMENT_ERROR`), fixed `isEnrolledForUser(...)` to match known account IDs and backfill legacy templates, and updated `WakeUpVerificationController.kt` to separate enrollment from verification (no longer redirecting enrolled students to `FaceRegistrationActivity` or showing `"Register your face profile first"`).
+  3. **Black CameraX preview**: `WakeUpVerificationActivity.kt` forced `PreviewView.ImplementationMode.COMPATIBLE` (`TextureView`) inside a `clipToOutline = true` container with a rigid `setTargetResolution(Size(480, 640))`. Switched to `PreviewView.ImplementationMode.PERFORMANCE` (`SurfaceView`) + `ScaleType.FILL_CENTER` and removed hardcoded `setTargetResolution` on `Preview` and `ImageAnalysis` so CameraX negotiates a hardware-supported surface cleanly.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/WindowStateRules.kt`
+  - `android/app/src/main/java/com/strictrecords/app/StrictRecordsLocalEngine.kt`
+  - `android/app/src/main/java/com/strictrecords/app/ScheduleTasksUi.kt`
+  - `android/app/src/main/java/com/strictrecords/app/FaceTemplateStore.kt`
+  - `android/app/src/main/java/com/strictrecords/app/WakeUpVerificationController.kt`
+  - `android/app/src/main/java/com/strictrecords/app/WakeUpVerificationActivity.kt`
+  - `changes.md`
+- **Backend/API/schema changes:** None in this commit.
+- **Tests actually run:**
+  - Command: `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.WakeUpRewardPolicyTest" --tests "com.strictrecords.app.PositivePointsLedgerPolicyTest" :app:assembleDebug --offline --no-daemon`
+  - Result: `BUILD SUCCESSFUL in 4m 44s` (unit tests passed; debug APK assembled at `C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk`).
+- **Tests not run / device tests still needed:**
+  - Physical-device verification on Galaxy A55 5G: observe actual live CameraX frames in `WakeUpVerificationActivity` (no black screen), verify enrolled student enters Wake-Up verification without registration prompt, and verify Dec 15 timeline shows `Open` / `Potential +10 pts` / `+5 pts` before 11:00 AM.
+- **Known issues or blockers:**
+  - Previous `git fetch cloud` hit a transient `Recv failure: Connection was reset`; push status will be verified immediately after commit.
+
 ---
 
 ## Reusable college work-session entry

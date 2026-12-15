@@ -3140,8 +3140,8 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             cal.time = parsed
             cal.set(Calendar.HOUR_OF_DAY, endMin / 60)
             cal.set(Calendar.MINUTE, endMin % 60)
-            cal.set(Calendar.SECOND, 0)
-            cal.set(Calendar.MILLISECOND, 0)
+            cal.set(Calendar.SECOND, 59)
+            cal.set(Calendar.MILLISECOND, 999)
             val newEndMs = cal.timeInMillis
             val newEndIso = formatMsToIso(newEndMs)
             val warnIso = formatMsToIso(newEndMs - 60_000L)
@@ -3151,7 +3151,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 "UPDATE scheduled_activities SET window_end = ?, closing_warning_time = ?, window_duration_minutes = ? WHERE date = ? AND type = 'WAKE_UP' AND submitted_at IS NULL AND status IN ('SCHEDULED','UPCOMING','NOTIFIED','OPEN')",
                 arrayOf(newEndIso, warnIso, durMins, date)
             )
-            if (nowMs < newEndMs) {
+            if (nowMs <= newEndMs) {
                 writableDatabase.execSQL(
                     "UPDATE scheduled_activities SET window_end = ?, closing_warning_time = ?, window_duration_minutes = ?, status = 'OPEN', attendance_status = 'OPEN' WHERE date = ? AND type = 'WAKE_UP' AND submitted_at IS NULL AND status = 'MISSED'",
                     arrayOf(newEndIso, warnIso, durMins, date)

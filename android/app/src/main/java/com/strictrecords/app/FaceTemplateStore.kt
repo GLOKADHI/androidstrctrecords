@@ -158,6 +158,15 @@ object FaceTemplateStore {
         return db.getConfigValue("account_id", "user_lok").trim().ifBlank { "user_lok" }
     }
 
+    enum class EnrollmentState {
+        NOT_ENROLLED,
+        ENROLLMENT_PENDING,
+        ENROLLED,
+        SYNC_PENDING,
+        REVOKED,
+        ENROLLMENT_ERROR
+    }
+
     fun isEnrolled(context: Context): Boolean {
         val file = templateFile(context)
         val tid = prefs(context).getString("template_id", "").orEmpty()
@@ -166,10 +175,44 @@ object FaceTemplateStore {
 
     fun isEnrolledForUser(context: Context, expectedUserId: String = currentUserId(context)): Boolean {
         if (!isEnrolled(context)) return false
+        val p = prefs(context)
+        if (p.getBoolean("revoked", false)) return false
         val cleanExpected = expectedUserId.trim()
-        val storedUser = prefs(context).getString("enrolled_user_id", "").orEmpty().trim()
-        if (cleanExpected.isBlank() || storedUser.isBlank()) return storedUser == cleanExpected
-        return storedUser == cleanExpected
+        val storedUser = p.getString("enrolled_user_id", "").orEmpty().trim()
+        if (storedUser.isBlank()) {
+            // Backfill legacy template enrolled before enrolled_user_id was persisted.
+            if (cleanExpected.isNotBlank()) {
+                p.edit().putString("enrolled_user_id", cleanExpected).apply()
+            }
+            return true
+        }
+        if (cleanExpected.isBlank() || storedUser.equals(cleanExpected, ignoreCase = true)) return true
+        // Allow seamless match between local default account_id ("user_lok") and authenticated Firebase UID/account.
+        if (storedUser.equals("user_lok", ignoreCase = true) || cleanExpected.equals("user_lok", ignoreCase = true)) {
+            return true
+        }
+        val db = StrictRecordsLocalDb.getInstance(context.applicationContext)
+        val knownIds = setOfNotNull(
+            db.getDeviceRegistration()?.optString("account_id", "")?.trim()?.takeIf { it.isNotBlank() },
+            db.getConfigValue("account_id", "").trim().takeIf { it.isNotBlank() },
+            db.getConfigValue("firebase_uid", "").trim().takeIf { it.isNotBlank() },
+            db.getConfigValue("student_email", "").trim().takeIf { it.isNotBlank() }
+        )
+        return knownIds.any { it.equals(storedUser, ignoreCase = true) }
+    }
+
+    fun resolveAuthoritativeState(context: Context, expectedUserId: String = currentUserId(context)): EnrollmentState {
+        val p = prefs(context)
+        if (p.getBoolean("revoked", false)) return EnrollmentState.REVOKED
+        if (isEnrolledForUser(context, expectedUserId)) {
+            return if (p.getBoolean("backend_confirmed", false)) {
+                EnrollmentState.ENROLLED
+            } else {
+                EnrollmentState.SYNC_PENDING
+            }
+        }
+        if (p.getBoolean("enrollment_pending", false)) return EnrollmentState.ENROLLMENT_PENDING
+        return EnrollmentState.NOT_ENROLLED
     }
 
     fun getPublicStatus(context: Context): EnrollmentStatus {

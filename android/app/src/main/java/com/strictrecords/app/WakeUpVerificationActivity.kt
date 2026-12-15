@@ -567,8 +567,8 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
         }
 
         previewView = PreviewView(this).apply {
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-            scaleType = PreviewView.ScaleType.FIT_CENTER
+            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -919,12 +919,10 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
                 provider.unbindAll()
 
                 val preview = Preview.Builder()
-                    .setTargetResolution(Size(480, 640))
                     .build()
                     .also { it.setSurfaceProvider(previewView.surfaceProvider) }
 
                 val analysis = ImageAnalysis.Builder()
-                    .setTargetResolution(Size(480, 640))
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
