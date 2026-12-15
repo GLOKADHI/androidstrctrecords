@@ -170,6 +170,21 @@ This is the current development direction. It is **context and backlog**, not a 
   - Command: `.\gradlew.bat :app:assembleDebug --offline --no-daemon` → `BUILD SUCCESSFUL in 3m 59s`.
   - Installed onto Galaxy A55 (`RZCY40Q8QKB`) via `adb install -r`.
 
+### Session 2026-12-15 11:46 — Home Laptop — Asia/Kolkata
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `9ff8365ea48837e025f688ff86338485097bfeb4`
+- **Changes implemented:**
+  1. Upgraded on-device Gemma 4 E2B prompt (`OnDeviceAiFallback.buildAssistantChatPrompt`) and cloud/edge system instruction (`GeminiHelpChatClient.kt`) with authoritative current StrictRecords policies (Positive-Only Points, Wake-Up 07:00–11:00 tiered rewards, Face Registration in Settings → Wake-Up & Verification, 120m playback-only College Music Pass, Gym Mode Monday 00:00 reset, 6-tab navigation).
+  2. Tightened `CURRENT_APP_CONTEXT_JSON` budget (4,200 → 2,400 chars) and added explicit coaching/response-quality rules so Gemma 4 E2B gives crisp, actionable 2–4 sentence answers with exact screen paths instead of robotic or outdated replies.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/OnDeviceAiFallback.kt`
+  - `android/app/src/main/java/com/strictrecords/app/GeminiHelpChatClient.kt`
+  - `changes.md`
+
 ---
 
 ## Reusable college work-session entry
