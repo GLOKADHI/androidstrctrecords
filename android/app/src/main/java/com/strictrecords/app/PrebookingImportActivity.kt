@@ -289,9 +289,15 @@ class PrebookingImportActivity : Activity() {
             setPadding(dp(14), dp(8), dp(14), dp(12))
         }
 
+        val sectionTitle = when (kind) {
+            "MOVIE" -> "Movie Prebooking"
+            "TRAVEL" -> "Travel Booking"
+            else -> "College & Exam"
+        }
         val header = StrictRecordsDesignSystem.srPageHeader(
             context = this,
-            title = "Document Prebooking",
+            title = sectionTitle,
+            subtitle = "Shared document processing & history",
             onBack = { finish() }
         )
         shell.addView(header)

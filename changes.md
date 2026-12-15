@@ -219,6 +219,21 @@ This is the current development direction. It is **context and backlog**, not a 
 - **Tests actually run:**
   - Command: `.\gradlew.bat :app:assembleDebug --offline --no-daemon` → `BUILD SUCCESSFUL in 7m 6s`.
 
+### Session 2026-12-15 13:18 — Home Laptop — Asia/Kolkata
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `5e1aa0f81d3d207785ab0901e063fac1d2f0bdcb`
+- **Changes implemented:**
+  1. **Three Independent Quick Booking Sections (`ScheduleTasksUi.kt`)**: Consolidated Quick Booking into three clear sections — **College & Exam** (`Attendance · Exams · Interviews · Official events · One unified workflow`), **Movie Prebooking** (`Showtimes · Tickets · Supporting evidence`), and **Travel Booking** (`Scheduled travel · Emergency travel · Journey details`, combining planned journey & emergency travel under one entry).
+  2. **Section-Specific Headers (`PrebookingImportActivity.kt`)**: Updated the shared document-processing activity header to display the exact section title (`College & Exam`, `Movie Prebooking`, or `Travel Booking`) with subtitle `Shared document processing & history`.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/ScheduleTasksUi.kt`
+  - `android/app/src/main/java/com/strictrecords/app/PrebookingImportActivity.kt`
+  - `changes.md`
+
 ---
 
 ## Reusable college work-session entry

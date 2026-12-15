@@ -1840,35 +1840,35 @@ object ScheduleTasksUi {
         val tiles = listOf(
             BookingTileSpec(
                 ScheduleTasksComponents.PlannerIcon.GRADUATION,
-                "College / Exam",
-                "Exemptions & attendance",
+                "College & Exam",
+                "Attendance · Exams · Interviews · Official events · One unified workflow",
                 booking.examCount,
                 ScheduleTasksState.StatusTone.INFO,
                 callbacks.onQuickBookCollegeExam
             ),
             BookingTileSpec(
                 ScheduleTasksComponents.PlannerIcon.FILM,
-                "Movie",
-                "Prebook showtime",
+                "Movie Prebooking",
+                "Showtimes · Tickets · Supporting evidence",
                 booking.movieCount,
                 ScheduleTasksState.StatusTone.GOLD,
                 callbacks.onQuickBookMovie
             ),
             BookingTileSpec(
                 ScheduleTasksComponents.PlannerIcon.COMPASS,
-                "Travel",
-                "Schedule journey",
-                booking.travelCount,
+                "Travel Booking",
+                "Scheduled travel · Emergency travel · Journey details",
+                booking.travelCount + booking.emergencyTravelCount,
                 ScheduleTasksState.StatusTone.SUCCESS,
-                callbacks.onQuickBookTravel
-            ),
-            BookingTileSpec(
-                ScheduleTasksComponents.PlannerIcon.ALERT_ROUTE,
-                "Emergency Travel",
-                "Urgent transit request",
-                booking.emergencyTravelCount,
-                ScheduleTasksState.StatusTone.WARNING,
-                callbacks.onQuickBookEmergencyTravel
+                {
+                    android.app.AlertDialog.Builder(context)
+                        .setTitle("Travel Booking")
+                        .setItems(arrayOf("Planned Journey (Document Prebooking)", "Emergency Travel Request")) { _, which ->
+                            if (which == 0) callbacks.onQuickBookTravel() else callbacks.onQuickBookEmergencyTravel()
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
             )
         )
 
