@@ -172,9 +172,7 @@ class HealthEyeGalleryActivity : Activity() {
                 else -> true
             }
             val isToday = item.isCapturedOnDate(todayIso)
-            val isPending = !item.status.equals("UPLOADED", ignoreCase = true) &&
-                !item.status.equals("SYNCED", ignoreCase = true) &&
-                !item.status.equals("ANALYZED", ignoreCase = true)
+            val isPending = !item.isUploaded
             val scopeMatch = when (selectedScope) {
                 "TODAY" -> isToday
                 "HISTORY" -> !isToday
@@ -240,7 +238,7 @@ class HealthEyeGalleryActivity : Activity() {
             }
         }
 
-        val file = File(item.filePath)
+        val file = item.file
         if (file.isFile && file.length() > 0L) {
             val bmp = decodeThumbnail(file, 320, 320)
             if (bmp != null) {
@@ -268,8 +266,8 @@ class HealthEyeGalleryActivity : Activity() {
         card.addView(TextView(this).apply {
             val timeStr = SimpleDateFormat("hh:mm a", Locale.US).apply {
                 timeZone = TimeZone.getDefault()
-            }.format(Date(item.capturedAtMs))
-            text = "$timeStr · ${item.status}"
+            }.format(Date(item.timestamp))
+            text = "$timeStr · ${item.lifecycleState.name}"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             setTextColor(Color.parseColor("#91A99A"))
             setPadding(0, dp(2), 0, 0)
@@ -304,7 +302,7 @@ class HealthEyeGalleryActivity : Activity() {
             setPadding(pad, pad, pad, pad)
             setBackgroundColor(Color.parseColor("#092014"))
         }
-        val file = File(item.filePath)
+        val file = item.file
         if (file.isFile && file.length() > 0L) {
             val bmp = decodeThumbnail(file, 1080, 1920)
             if (bmp != null) {
@@ -326,17 +324,17 @@ class HealthEyeGalleryActivity : Activity() {
 
         val captureTs = SimpleDateFormat("yyyy-MM-dd hh:mm:ss a z", Locale.US).apply {
             timeZone = TimeZone.getDefault()
-        }.format(Date(item.capturedAtMs))
+        }.format(Date(item.timestamp))
 
         box.addView(TextView(this).apply {
             text = "Filename: ${file.name}\n" +
-                "Evidence ID: ${item.id}\n" +
+                "Evidence ID: ${item.backendReceiptId.ifBlank { file.nameWithoutExtension }}\n" +
                 "Source: ${item.sourceApp}\n" +
                 "Captured: $captureTs\n" +
                 "Collection Date: ${item.captureDateDisplay}\n" +
                 "SHA-256: ${item.sha256.ifBlank { "—" }}\n" +
-                "Upload/Analysis Status: ${item.status}\n" +
-                "Backend Receipt: ${item.evidenceId.ifBlank { "Pending acknowledgement" }}"
+                "Upload/Analysis Status: ${item.lifecycleState.name}\n" +
+                "Backend Receipt: ${item.backendReceiptId.ifBlank { "Pending acknowledgement" }}"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setTextColor(Color.parseColor("#E4EDE4"))
         })
