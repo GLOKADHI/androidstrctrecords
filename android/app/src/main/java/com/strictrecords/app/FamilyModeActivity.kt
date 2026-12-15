@@ -532,12 +532,16 @@ class FamilyModeActivity : Activity() {
                     TropicalDesignComponents.confirmationDialog(
                         context = this@FamilyModeActivity,
                         title = "End Family Mode Early?",
-                        message = "Ending Family Mode resumes normal hourly proof checkpoints and monitoring immediately.",
+                        message = "Ending Family Mode resumes normal hourly proof checkpoints and monitoring according to your schedule.",
                         confirmLabel = "End Session",
+                        cancelLabel = "Continue Family Time",
                         isDestructive = true
                     ) {
                         FamilyModeManager.endActiveSession(this@FamilyModeActivity, "User clicked End Family Mode") {
-                            runOnUiThread { finish() }
+                            runOnUiThread {
+                                Toast.makeText(this@FamilyModeActivity, "Family Mode Ended", Toast.LENGTH_SHORT).show()
+                                finish()
+                            }
                         }
                     }
                 }
@@ -572,7 +576,7 @@ class FamilyModeActivity : Activity() {
                 cornerRadius = dp(99f).toFloat()
             }
         }
-        selectedDurationText.text = "Selected Duration: ${FamilyModeRules.formatDurationSubtitle(selectedMinutes)}"
+        selectedDurationText.text = "Selected Duration: ${FamilyModeRules.formatDurationSubtitle(selectedMinutes).removePrefix("of ").trim()}"
         updateIntervalPreview()
     }
 

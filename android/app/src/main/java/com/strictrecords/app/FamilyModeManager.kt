@@ -376,38 +376,53 @@ object FamilyModeManager {
     }
 
     fun endActiveSession(c: Context, reason: String = "User ended Family Mode", callback: ((Boolean) -> Unit)? = null) {
-        val session = getCurrentSession(c)
+        val app = c.applicationContext
+        val session = getCurrentSession(app)
+        val sessionId = session?.sessionId.orEmpty()
+        val accountId = session?.accountId ?: "user_lok"
+        val idempotencyKey = "fm_end_${sessionId}_${System.currentTimeMillis()}"
+
+        // Immediately clear local active session and record pending end sync so UI terminates right away
+        clearSession(app)
+        if (sessionId.isNotBlank()) {
+            app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString("pending_end_session_id", sessionId)
+                .putString("pending_end_idempotency_key", idempotencyKey)
+                .apply()
+        }
+        callback?.invoke(true)
+
         executor.execute {
             try {
-                val baseUrl = resolveServerBaseUrl(c)
+                val baseUrl = resolveServerBaseUrl(app)
                 val url = URL("$baseUrl/api/family_mode/cancel")
                 val conn = url.openConnection() as HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
+                conn.connectTimeout = 4000
+                conn.readTimeout = 4000
                 conn.requestMethod = "POST"
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
 
                 val payload = JSONObject().apply {
-                    put("account_id", session?.accountId ?: "user_lok")
-                    put("session_id", session?.sessionId ?: "")
+                    put("account_id", accountId)
+                    put("session_id", sessionId)
                     put("reason", reason)
+                    put("idempotency_key", idempotencyKey)
                 }
-                val writer = OutputStreamWriter(conn.outputStream)
-                writer.write(payload.toString())
-                writer.flush()
-                writer.close()
+                OutputStreamWriter(conn.outputStream).use { writer ->
+                    writer.write(payload.toString())
+                    writer.flush()
+                }
 
-                if (conn.responseCode == 200) {
-                    clearSession(c)
-                    callback?.invoke(true)
-                    return@execute
+                if (conn.responseCode in 200..299) {
+                    app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        .remove("pending_end_session_id")
+                        .remove("pending_end_idempotency_key")
+                        .apply()
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to cancel on backend: ${e.message}")
+                Log.w(TAG, "Failed to cancel on backend (will sync when online): ${e.message}")
             }
-            clearSession(c)
-            callback?.invoke(true)
         }
     }
 }

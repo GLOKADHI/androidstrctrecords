@@ -1544,20 +1544,37 @@ object HydrationManager {
                 )
             }
 
-            return@withContext Result.success(
-                GemmaHydrationDecision(
-                    submissionId = submissionId,
-                    hourlySlotId = slotId,
-                    validationStatus = mappedStatus,
-                    waterVisible = respJson.optBoolean("person_visible", personDetected),
-                    glassEmpty = respJson.optBoolean("bottle_or_glass_brought_to_mouth", false),
-                    sameGlassConsistency = if (mappedStatus == HydrationValidationStatus.APPROVED) "HIGH" else "UNCERTAIN",
-                    sequenceConsistency = if (respJson.optBoolean("sequence_consistent", false)) "VALID" else "UNCERTAIN",
-                    confidence = respJson.optString("confidence", "MEDIUM"),
-                    explanation = explanation,
-                    pointsAwarded = if (mappedStatus == HydrationValidationStatus.APPROVED) 1 else 0
-                )
+            val liveDecision = GemmaHydrationDecision(
+                submissionId = submissionId,
+                hourlySlotId = slotId,
+                validationStatus = mappedStatus,
+                waterVisible = respJson.optBoolean("person_visible", personDetected),
+                glassEmpty = respJson.optBoolean("bottle_or_glass_brought_to_mouth", false),
+                sameGlassConsistency = if (mappedStatus == HydrationValidationStatus.APPROVED) "HIGH" else "UNCERTAIN",
+                sequenceConsistency = if (respJson.optBoolean("sequence_consistent", false)) "VALID" else "UNCERTAIN",
+                confidence = respJson.optString("confidence", "MEDIUM"),
+                explanation = explanation,
+                pointsAwarded = if (mappedStatus == HydrationValidationStatus.APPROVED) 1 else 0,
+                isDrinkingWater = respJson.optBoolean("person_visible", personDetected),
+                containerType = containerType,
+                estimatedGlasses = if (mappedStatus == HydrationValidationStatus.APPROVED) 1 else null,
+                analysisState = when (mappedStatus) {
+                    HydrationValidationStatus.APPROVED -> WaterAnalysisState.CONFIRMED
+                    HydrationValidationStatus.REJECTED -> WaterAnalysisState.FAILED
+                    else -> WaterAnalysisState.NEEDS_CONFIRMATION
+                },
+                provider = "Gemma_Vision",
+                errorMessage = if (mappedStatus == HydrationValidationStatus.NEEDS_REVIEW) explanation else ""
             )
+            analysisJobs[slotId] = WaterAnalysisJob(
+                slotId = slotId,
+                submissionId = submissionId,
+                state = liveDecision.analysisState,
+                decision = liveDecision,
+                updatedAtMs = System.currentTimeMillis(),
+                errorMessage = liveDecision.errorMessage
+            )
+            return@withContext Result.success(liveDecision)
         } catch (e: Exception) {
             Log.e(TAG, "submitLiveDrinkingAndValidate error: ${e.message}", e)
             if (trackedSubmissionId.isNotBlank()) {
