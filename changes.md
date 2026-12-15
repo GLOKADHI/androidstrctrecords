@@ -433,3 +433,16 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - `SwarmThemeContrastAuditTest`: 2/2 passed (0 failures, 0 skipped).
 - Note: `DevicesPairingDashboardTest` and `FrontendOverhaulUiTest` (`@Config(sdk = [34])`) threw `DefaultSdkProvider` `UnsupportedOperationException` on this host's JDK 11 (SDK 34 requires JDK 17), and `SettingsHubUiTest` failed on pre-existing `expected:<7> but was:<9>` in untouched `OrganizedSettingsHubUi.kt`.
 - Installed APK onto connected Galaxy A55 (`adb -s RZCY40Q8QKB`, `SM_A556E`): `Success` (`versionCode=106`, `lastUpdateTime=2026-12-15 12:30:10`), `com.strictrecords.app` running (`PID 27659`) with zero `AndroidRuntime` fatal exceptions.
+
+### Session 2026-12-15 22:05 — Home Laptop — Asia/Kolkata — Health Evidence 12-pending investigation (INCOMPLETE)
+
+- **Status:** `Blocked` — investigation started, **not completed**. No reconciliation, upload, deletion or code change was performed.
+- **Starting commit:** `66961398c6fc920c4a5aacb19b4edb06ae61c9fe`
+- **What was actually verified (read-only, from `adb run-as ... ls -la files/health_captures` on Galaxy A55 before it disconnected):**
+  - Directory holds 32 Mi Fitness, 4 Sweatcoin and 1 "other" screenshot (`.webp`), each with a sidecar `.json`. Every screenshot file exists and is non-empty (smallest 5,988 bytes), so no "missing local file" case was observed in this listing.
+  - Capture epochs in the filenames match the file modification times, grouped as: 9 Dec 21:04 (5 Mi Fitness, 1 Sweatcoin, 1 other), 10 Dec 11:40 (5 Mi Fitness), 13 Dec 20:33 (11 Mi Fitness, 1 Sweatcoin), 14 Dec 12:44–12:46 (11 Mi Fitness, 2 Sweatcoin). **No file was captured on 15 Dec**, which agrees with "captured today: 0".
+  - The receipt `20261214_verified_steps_3f6fdabe` carries a 14 Dec date, consistent with the 14 Dec Sweatcoin captures, but it has **not** been matched to a specific local file or checked against the backend.
+- **NOT verified (do not treat as known):** which 11 Mi Fitness + 1 Sweatcoin records are the pending ones; each record's `uploaded` / `backend_ack_received` / `receipt_id` / `sha256` / upload-attempt fields; duplicates; whether the backend holds the Sweatcoin receipt. The sidecar read failed because the device dropped off ADB (`device not found`), so none of these fields were read.
+- **Observation, not a conclusion:** the 13 Dec (11 files) and 14 Dec (11 files) Mi Fitness groups both have sidecars last modified at capture time, so file timestamps alone cannot identify which group is the pending 11.
+- **Tests run:** none for this task (no code changed).
+- **Next steps:** reconnect the phone, dump every sidecar JSON, compare against `getAllCaptures()` logic in `HealthCaptureUploadManager.kt` (a record counts as uploaded only when `uploaded && (backend_ack_received || receipt_id/backend_capture_id || cloud_synced)`), then query the backend for `20261214_verified_steps_3f6fdabe` before changing any local state. The audit script is saved at `brain/<conversation>/scratch/audit_health.ps1`.
