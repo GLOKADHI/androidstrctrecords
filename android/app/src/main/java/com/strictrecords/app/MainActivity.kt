@@ -17670,38 +17670,87 @@ class MainActivity : Activity() {
         startEt.addTextChangedListener(textWatcher)
         endEt.addTextChangedListener(textWatcher)
 
-        view.addView(TextView(this).apply {
-            text = "LIVE CAPTURE: two fresh CameraX photos, each tagged with its own capture time and GPS fix. Imported announcement screenshots are stored separately. Submission is reviewed once; displayed points are not awarded until approval."
+        val rewardCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(14)
+            setPadding(pad, pad, pad, pad)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor("#0F291C"))
+                setStroke(dp(1), Color.parseColor("#214B2F"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8); bottomMargin = dp(12) }
+        }
+        rewardCard.addView(TextView(this).apply {
+            text = "04 · REWARD PREVIEW"
             textSize = 11f
-            setTextColor(Color.parseColor("#94A3B8"))
+            typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+            setTextColor(Color.parseColor("#82C77D"))
         })
+        rewardCard.addView(TextView(this).apply {
+            text = "LIVE CAPTURE: two fresh CameraX photos, each tagged with its own capture time and GPS fix. Imported announcement screenshots are stored separately. Submission is reviewed once; displayed points are not awarded until approval."
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#91A99A"))
+            setPadding(0, dp(4), 0, 0)
+        })
+        view.addView(rewardCard)
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Submit College / Office Attendance")
-            .setView(view)
-            .setPositiveButton("CAPTURE LIVE GPS + PHOTOS", null)
-            .setNegativeButton("Cancel", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val dialog = android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar)
+        val fullRoot = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#07180E"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        fullRoot.addView(
+            StrictRecordsDesignSystem.srPageHeader(
+                context = this,
+                title = "College / Office Attendance",
+                subtitle = "Attendance claim and evidence submission",
+                onBack = { dialog.dismiss() }
+            )
+        )
+        val bodyScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+        view.setBackgroundColor(Color.parseColor("#07180E"))
+        bodyScroll.addView(view)
+        fullRoot.addView(bodyScroll)
+
+        val stickyFooter = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B2016"))
+            setPadding(dp(16), dp(12), dp(16), dp(16))
+        }
+        stickyFooter.addView(
+            TropicalDesignComponents.primaryButton(this, "Capture GPS & Photos", useGold = false) {
                 val mode = if (modeSpinner.selectedItemPosition == 0) "EXAM" else "NORMAL"
                 if (selectedCampus == null || !selectedCampus!!.isConfirmed()) {
                     Toast.makeText(this@MainActivity, "Select and confirm a College or Office place first.", Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
+                    return@primaryButton
                 }
                 if (mode == "EXAM" && pendingCollegeAnnouncementBytes == null) {
                     Toast.makeText(this@MainActivity, "Attach the exam announcement screenshot separately before capturing the two live attendance photos.", Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
+                    return@primaryButton
                 }
                 if (mode == "EXAM" && pendingCollegeAnnouncementReading) {
                     Toast.makeText(this@MainActivity, "Wait for the announcement text check to finish.", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
+                    return@primaryButton
                 }
                 val start = startEt.text.toString().trim()
                 val end = endEt.text.toString().trim()
                 if (CollegeAttendanceManager.calculateSlots(start, end).slotCount == 0) {
                     Toast.makeText(this@MainActivity, "Enter valid HH:mm arrival and departure times with at least one eligible slot.", Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
+                    return@primaryButton
                 }
                 pendingPhotoPurpose = "COLLEGE_CLAIM"
                 pendingCollegeClaimMode = mode
@@ -17721,7 +17770,10 @@ class MainActivity : Activity() {
                 dialog.dismiss()
                 startActivityForResult(capIntent, LocationEvidenceCaptureActivity.REQUEST_CODE)
             }
-        }
+        )
+        fullRoot.addView(stickyFooter)
+        dialog.setContentView(fullRoot)
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         dialog.show()
     }
 

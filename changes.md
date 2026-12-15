@@ -234,6 +234,19 @@ This is the current development direction. It is **context and backlog**, not a 
   - `android/app/src/main/java/com/strictrecords/app/PrebookingImportActivity.kt`
   - `changes.md`
 
+### Session 2026-12-15 13:30 — Home Laptop — Asia/Kolkata
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `cdb2ea62a734e531dceffaee192eef82ffa535d6`
+- **Changes implemented:**
+  1. **Full-Screen College / Office Attendance Page (`MainActivity.kt`)**: Replaced the cramped dark-grey `AlertDialog` popup (`Submit College / Office Attendance`) with a full-screen forest-green page (`#07180E`) using `StrictRecordsDesignSystem.srPageHeader`, scrollable body, structured `04 · REWARD PREVIEW` card, and a sticky bottom **`Capture GPS & Photos`** action bar while preserving all existing slot calculation, exam announcement, and CameraX capture logic.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/MainActivity.kt`
+  - `changes.md`
+
 ---
 
 ## Reusable college work-session entry
