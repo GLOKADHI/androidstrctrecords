@@ -84,7 +84,8 @@ object AccessibilityOffCounter {
     }
 
     fun getSnapshot(context: Context): Snapshot {
-        val isEnabled = AccessibilityPermissionReminderManager.inspectCurrentState(context).isEnabled
+        val isEnabled = AccessibilityPermissionReminderManager.inspectCurrentState(context).state ==
+            AccessibilityServiceOperationalState.ENABLED
         return recordObservedState(context, isEnabled)
     }
 }

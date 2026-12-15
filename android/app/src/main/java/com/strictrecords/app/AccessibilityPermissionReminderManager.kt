@@ -633,7 +633,12 @@ object AccessibilityPermissionReminderManager {
 
     fun getCurrentDecision(context: Context): AccessibilityReminderDecision {
         val snapshot = inspectCurrentState(context)
-        runCatching { AccessibilityOffCounter.recordObservedState(context, snapshot.isEnabled) }
+        runCatching {
+            AccessibilityOffCounter.recordObservedState(
+                context,
+                snapshot.state == AccessibilityServiceOperationalState.ENABLED
+            )
+        }
         return controller(context).currentDecision(snapshot)
     }
 
