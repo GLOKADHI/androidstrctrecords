@@ -68,6 +68,7 @@ class StrictAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        runCatching { AccessibilityOffCounter.recordObservedState(this, true) }
         val connectedElapsed = SystemClock.elapsedRealtime()
         activeInstance = this
         lastConnectedElapsedMs = connectedElapsed
@@ -668,6 +669,7 @@ class StrictAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        runCatching { AccessibilityOffCounter.recordObservedState(this, false) }
         decisionEpoch++
         evaluationRequested = false
         handler.removeCallbacks(reevaluate)

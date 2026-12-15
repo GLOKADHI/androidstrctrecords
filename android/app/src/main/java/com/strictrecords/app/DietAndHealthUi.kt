@@ -2137,6 +2137,33 @@ object DietAndHealthUi {
             }
             storageCard.addView(btnUploadEvidence)
 
+            // View Captured Screenshots (Health Eye Gallery)
+            val btnViewGallery = TextView(activity).apply {
+                text = "View Captured Screenshots"
+                textSize = 11.5f
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                minHeight = dp(40)
+                tag = "btn_view_captured_screenshots"
+                setTextColor(Color.parseColor("#B5E7A0"))
+                background = DietHealthDashboardState.cardDrawable(
+                    density,
+                    "#0F291C",
+                    "#214B2F",
+                    10,
+                    1
+                )
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+                setOnClickListener {
+                    activity.startActivity(Intent(activity, HealthEyeGalleryActivity::class.java))
+                }
+            }
+            storageCard.addView(btnViewGallery)
+
             // Reset Today's Navigation Button (resets only navigation cursor/in-memory state; never deletes evidence)
             val btnResetNavigation = TextView(activity).apply {
                 text = "Reset Today's Navigation"

@@ -4598,8 +4598,16 @@ class MainActivity : Activity() {
             topRow.addView(
                 StrictRecordsDesignSystem.srStatusBadge(
                     this,
-                    if (offSnap.isActive) "Active" else "Off",
-                    if (offSnap.isActive) StrictRecordsDesignSystem.StatusTone.SUCCESS else StrictRecordsDesignSystem.StatusTone.WARNING
+                    when {
+                        offSnap.isActive -> "Active"
+                        offSnap.thresholdReached -> "Threshold Reached"
+                        else -> "Disabled"
+                    },
+                    when {
+                        offSnap.isActive -> StrictRecordsDesignSystem.StatusTone.SUCCESS
+                        offSnap.thresholdReached -> StrictRecordsDesignSystem.StatusTone.ERROR
+                        else -> StrictRecordsDesignSystem.StatusTone.WARNING
+                    }
                 )
             )
             offCard.addView(topRow)
@@ -4608,12 +4616,12 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(10), 0, dp(10))
             }
-            fun metricCol(count: Int, label: String): LinearLayout = LinearLayout(this).apply {
+            fun metricCol(valueText: String, label: String): LinearLayout = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 addView(TextView(this@MainActivity).apply {
-                    text = count.toString()
-                    textSize = 24f
+                    text = valueText
+                    textSize = 22f
                     typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
                     setTextColor(Color.parseColor("#E4EDE4"))
                 })
@@ -4623,8 +4631,8 @@ class MainActivity : Activity() {
                     setTextColor(Color.parseColor("#91A99A"))
                 })
             }
-            countsRow.addView(metricCol(offSnap.disabledToday, "Disabled today"))
-            countsRow.addView(metricCol(offSnap.lifetimeDisabled, "Lifetime disabled count"))
+            countsRow.addView(metricCol("${offSnap.disabledToday}/${AccessibilityOffCounter.DAILY_ESCALATION_THRESHOLD}", "Disabled today"))
+            countsRow.addView(metricCol(offSnap.lifetimeDisabled.toString(), "Lifetime disabled count"))
             offCard.addView(countsRow)
 
             fun tsRow(label: String, value: String): LinearLayout = LinearLayout(this).apply {

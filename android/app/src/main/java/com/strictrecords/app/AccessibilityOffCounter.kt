@@ -23,12 +23,15 @@ object AccessibilityOffCounter {
     private const val KEY_LAST_OBSERVED_ENABLED = "last_observed_enabled"
     private const val KEY_HAS_OBSERVED = "has_observed"
 
+    const val DAILY_ESCALATION_THRESHOLD = 10
+
     data class Snapshot(
         val isActive: Boolean,
         val disabledToday: Int,
         val lifetimeDisabled: Int,
         val lastDisabledLabel: String,
-        val lastEnabledLabel: String
+        val lastEnabledLabel: String,
+        val thresholdReached: Boolean = disabledToday >= DAILY_ESCALATION_THRESHOLD
     )
 
     private fun todayIso(): String =

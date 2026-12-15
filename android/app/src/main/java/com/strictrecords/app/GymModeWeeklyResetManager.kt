@@ -23,15 +23,20 @@ object GymModeWeeklyResetManager {
     private const val KEY_CURRENT_WEEK_JSON = "current_week_json"
     private const val KEY_HISTORY_JSON = "week_history_json"
     private const val KEY_MAX_WEEK_ID = "max_week_id"
+    private const val KEY_RECOVERY_APPLIED_KEY = "recovery_applied_key"
 
     const val DEFAULT_WEEKLY_HEARTS = 3
+    const val RECOVERY_WEEK_MONDAY_ISO = "2026-12-14"
+    const val RECOVERY_IDEMPOTENCY_KEY = "gym_hearts_recovery_2026-12-14_v1"
+    const val RECOVERY_HEARTS_ALLOWANCE = 3
 
     data class WeeklyHeartsState(
         val weekMondayIso: String,
         val timezoneId: String,
         val totalHearts: Int = DEFAULT_WEEKLY_HEARTS,
         val remainingHearts: Int = DEFAULT_WEEKLY_HEARTS,
-        val resetAtMs: Long = 0L
+        val resetAtMs: Long = 0L,
+        val recoveryApplied: Boolean = false
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("week_monday_iso", weekMondayIso)
@@ -39,6 +44,7 @@ object GymModeWeeklyResetManager {
             put("total_hearts", totalHearts)
             put("remaining_hearts", remainingHearts)
             put("reset_at_ms", resetAtMs)
+            put("recovery_applied", recoveryApplied)
         }
 
         companion object {
@@ -51,7 +57,8 @@ object GymModeWeeklyResetManager {
                     timezoneId = obj.optString("timezone_id", TimeZone.getDefault().id),
                     totalHearts = obj.optInt("total_hearts", DEFAULT_WEEKLY_HEARTS),
                     remainingHearts = obj.optInt("remaining_hearts", DEFAULT_WEEKLY_HEARTS),
-                    resetAtMs = obj.optLong("reset_at_ms", 0L)
+                    resetAtMs = obj.optLong("reset_at_ms", 0L),
+                    recoveryApplied = obj.optBoolean("recovery_applied", false)
                 )
             }
         }
@@ -90,6 +97,21 @@ object GymModeWeeklyResetManager {
         val existing = WeeklyHeartsState.fromJson(raw?.let { runCatching { JSONObject(it) }.getOrNull() })
 
         if (existing != null && existing.weekMondayIso == activeWeek) {
+            // One-time idempotent recovery for week 2026-12-14..2026-12-20 -> exactly 3 hearts
+            val appliedKey = prefs(context).getString(KEY_RECOVERY_APPLIED_KEY, "").orEmpty()
+            if (activeWeek == RECOVERY_WEEK_MONDAY_ISO && appliedKey != RECOVERY_IDEMPOTENCY_KEY) {
+                val recovered = existing.copy(
+                    totalHearts = RECOVERY_HEARTS_ALLOWANCE,
+                    remainingHearts = RECOVERY_HEARTS_ALLOWANCE,
+                    resetAtMs = nowMs,
+                    recoveryApplied = true
+                )
+                prefs(context).edit()
+                    .putString(KEY_CURRENT_WEEK_JSON, recovered.toJson().toString())
+                    .putString(KEY_RECOVERY_APPLIED_KEY, RECOVERY_IDEMPOTENCY_KEY)
+                    .apply()
+                return recovered
+            }
             return existing
         }
 

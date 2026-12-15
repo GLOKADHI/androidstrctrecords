@@ -119,6 +119,9 @@
         <activity android:name=".WakeUpVerificationActivity" android:exported="false"
             android:screenOrientation="portrait"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <activity android:name=".HealthEyeGalleryActivity" android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <activity android:name=".WakeUpFaceSettingsActivity" android:exported="false"
             android:screenOrientation="portrait"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
