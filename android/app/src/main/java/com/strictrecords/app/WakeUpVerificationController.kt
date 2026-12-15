@@ -1005,7 +1005,7 @@ object WakeUpVerificationController {
                 FaceTemplateStore.EnrollmentState.REVOKED -> {
                     Toast.makeText(
                         activity,
-                        "Face profile not enrolled — contact administrator in the Admin Portal.",
+                        "Face profile not enrolled — open Settings → Wake-Up & Verification → Face Registration.",
                         Toast.LENGTH_LONG
                     ).show()
                 }

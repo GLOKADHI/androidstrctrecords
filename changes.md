@@ -126,6 +126,32 @@ This is the current development direction. It is **context and backlog**, not a 
 - **Known issues or blockers:**
   - Previous `git fetch cloud` hit a transient `Recv failure: Connection was reset`; push status will be verified immediately after commit.
 
+### Session 2026-12-15 10:35 — Home Laptop — Asia/Kolkata
+
+- **Status:** `Implemented` / `Tested` / `Needs Device Test`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `7f47d04dee35218244c52cb505e64838c4446895`
+- **Changes implemented:**
+  1. **New Settings Category (`Wake-Up & Verification`)**: Added `Wake-Up & Verification` section in `OrganizedSettingsHubUi.kt` with a `Face Registration` row displaying live `FaceTemplateStore.EnrollmentState` badges (`Enrolled`, `Sync Pending`, `Not Enrolled`, `Revoked`, `Pending`, `Unavailable`) wired through `SettingsHubUi.kt`.
+  2. **Dedicated Secondary Page (`WakeUpFaceSettingsActivity.kt`)**: Created a full-screen secondary page (forest-green/mint/gold theme, back header, no duplicate bottom navigation) showing enrollment status, registered account identity, registration date, last sync status, live camera availability, encrypted template status, expandable privacy/technical details, and state-appropriate actions (`Register Face` with explicit consent dialog, `Re-register Face` with confirmation dialog, `Remove Face Profile` with confirmation dialog).
+  3. **Wake-Up Verification Integration**: Updated `WakeUpVerificationController.kt` so unregistered students are directed to `Settings → Wake-Up & Verification → Face Registration`, while enrolled students enter `WakeUpVerificationActivity` directly.
+  4. **Manifest Registration**: Registered `WakeUpFaceSettingsActivity` in `AndroidManifest.xml`.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/WakeUpFaceSettingsActivity.kt` (new)
+  - `android/app/src/main/java/com/strictrecords/app/OrganizedSettingsHubUi.kt`
+  - `android/app/src/main/java/com/strictrecords/app/SettingsHubUi.kt`
+  - `android/app/src/main/java/com/strictrecords/app/WakeUpVerificationController.kt`
+  - `android/app/src/main/AndroidManifest.xml`
+  - `changes.md`
+- **Backend/API/schema changes:** None; uses existing `FaceTemplateStore` encrypted template storage and backend sync endpoints while preserving Admin Portal controls and audit logs.
+- **Tests actually run:**
+  - Command: `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.WakeUpRewardPolicyTest" --tests "com.strictrecords.app.PositivePointsLedgerPolicyTest" :app:assembleDebug --offline --no-daemon`
+  - Result: `BUILD SUCCESSFUL in 5m 50s` (unit tests passed; debug APK assembled at `C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk`).
+- **Tests not run / device tests still needed:**
+  - Physical-device verification on Galaxy A55 5G: open Settings → Wake-Up & Verification → Face Registration, verify consent flow, live CameraX enrollment, backend acknowledgement, re-registration/removal confirmation dialogs, and Wake-Up Verification recognition.
+
 ---
 
 ## Reusable college work-session entry

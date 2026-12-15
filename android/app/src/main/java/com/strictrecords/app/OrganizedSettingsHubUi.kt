@@ -19,13 +19,15 @@ object OrganizedSettingsHubUi {
         val windowsConnected: Boolean,
         val notificationsGranted: Boolean,
         val monitoringActive: Boolean,
-        val healthSyncedToday: Boolean
+        val healthSyncedToday: Boolean,
+        val faceEnrollmentState: FaceTemplateStore.EnrollmentState = FaceTemplateStore.EnrollmentState.NOT_ENROLLED
     )
 
     data class SettingsHubCallbacks(
         val onAccountProfile: () -> Unit,
         val onPermissionsSecurity: () -> Unit,
         val onDeviceConnectivity: () -> Unit,
+        val onWakeUpFaceRegistration: () -> Unit = {},
         val onNotificationsAlarms: () -> Unit,
         val onMonitoringEnforcement: () -> Unit,
         val onHealthIntegrations: () -> Unit,
@@ -84,6 +86,32 @@ object OrganizedSettingsHubUi {
                         statusLabel = if (state.windowsConnected) "Connected" else "Standalone",
                         statusTone = if (state.windowsConnected) StrictRecordsDesignSystem.StatusTone.SUCCESS else StrictRecordsDesignSystem.StatusTone.INFO,
                         onClick = callbacks.onDeviceConnectivity
+                    )
+                )
+            )
+        )
+
+        val (faceBadge, faceTone) = when (state.faceEnrollmentState) {
+            FaceTemplateStore.EnrollmentState.ENROLLED -> "Enrolled" to StrictRecordsDesignSystem.StatusTone.SUCCESS
+            FaceTemplateStore.EnrollmentState.SYNC_PENDING -> "Sync Pending" to StrictRecordsDesignSystem.StatusTone.WARNING
+            FaceTemplateStore.EnrollmentState.ENROLLMENT_PENDING -> "Pending" to StrictRecordsDesignSystem.StatusTone.INFO
+            FaceTemplateStore.EnrollmentState.REVOKED -> "Revoked" to StrictRecordsDesignSystem.StatusTone.ERROR
+            FaceTemplateStore.EnrollmentState.ENROLLMENT_ERROR -> "Unavailable" to StrictRecordsDesignSystem.StatusTone.ERROR
+            FaceTemplateStore.EnrollmentState.NOT_ENROLLED -> "Not Enrolled" to StrictRecordsDesignSystem.StatusTone.WARNING
+        }
+
+        root.addView(StrictRecordsDesignSystem.srSectionHeader(context, "Wake-Up & Verification"))
+        root.addView(
+            StrictRecordsDesignSystem.srSettingsGroup(
+                context = context,
+                rows = listOf(
+                    StrictRecordsDesignSystem.srSettingsRow(
+                        context = context,
+                        title = "Face Registration",
+                        description = "Enrollment status, verification settings, and face profile management",
+                        statusLabel = faceBadge,
+                        statusTone = faceTone,
+                        onClick = callbacks.onWakeUpFaceRegistration
                     )
                 )
             )

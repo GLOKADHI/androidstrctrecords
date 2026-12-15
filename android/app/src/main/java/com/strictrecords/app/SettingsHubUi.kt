@@ -87,6 +87,7 @@ object SettingsHubUi {
         val signedIn = FirebaseAuthManager.isSignedIn(context)
         val accActive = AccessibilityPermissionReminderManager.getCurrentDecision(context).state ==
             AccessibilityServiceOperationalState.ENABLED
+        val faceState = FaceTemplateStore.resolveAuthoritativeState(context)
 
         return OrganizedSettingsHubUi.buildSettingsLandingPage(
             context = context,
@@ -98,7 +99,8 @@ object SettingsHubUi {
                 windowsConnected = snapshot.isDeviceRegistered,
                 notificationsGranted = snapshot.requiredPermissionsGranted >= snapshot.requiredPermissionsTotal,
                 monitoringActive = snapshot.monitoringStatus.contains("ACTIVE", ignoreCase = true),
-                healthSyncedToday = false
+                healthSyncedToday = false,
+                faceEnrollmentState = faceState
             ),
             callbacks = OrganizedSettingsHubUi.SettingsHubCallbacks(
                 onAccountProfile = {
@@ -106,6 +108,11 @@ object SettingsHubUi {
                 },
                 onPermissionsSecurity = callbacks.onOpenPermissionCenter,
                 onDeviceConnectivity = callbacks.onOpenDeviceCenter,
+                onWakeUpFaceRegistration = {
+                    context.startActivity(
+                        android.content.Intent(context, WakeUpFaceSettingsActivity::class.java)
+                    )
+                },
                 onNotificationsAlarms = callbacks.onOpenWakeUpMusic,
                 onMonitoringEnforcement = callbacks.onOpenSelectedAppMonitoring,
                 onHealthIntegrations = callbacks.onOpenDietHealth,
