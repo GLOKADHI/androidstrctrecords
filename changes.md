@@ -185,6 +185,21 @@ This is the current development direction. It is **context and backlog**, not a 
   - `android/app/src/main/java/com/strictrecords/app/GeminiHelpChatClient.kt`
   - `changes.md`
 
+### Session 2026-12-15 12:35 — Home Laptop — Asia/Kolkata
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `a1471b704c2255fd78151f37518bddc6cd7c75a2`
+- **Changes implemented:**
+  1. **Home Wake-Up status after 11:00 AM (`MainActivity.kt`)**: Checked `db.isWakeUpWindowOpen(date = today)` before showing `Wake-Up Pending`; after the 11:00 AM deadline it now transitions to `Window Closed — 0 pts` (neutral badge) instead of staying stuck on `Wake-Up Pending` at 12:21 PM.
+  2. **College Location 4-status separation (`HomeDashboardUi.kt`)**: Added an explicit 4-status breakdown inside the `COLLEGE ATTENDANCE & MUSIC PASS` card separating `College registration` (Registered / Pending confirmation / Not registered), `Previous verification` (Available / None today), `Current GPS` (Live fix ready / Checking... / Permission required / Unavailable), and `Cloud sync` (Synced / Pending), ensuring saved registration/previous verification is never confused with fresh live GPS attendance.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/MainActivity.kt`
+  - `android/app/src/main/java/com/strictrecords/app/HomeDashboardUi.kt`
+  - `changes.md`
+
 ---
 
 ## Reusable college work-session entry
@@ -264,3 +279,50 @@ Before ending the session:
 - Report the commit ID and any unsynchronized work.
 
 Never fabricate test results, deployment status, file uploads or successful synchronization.
+
+## 2026-12-15 12:10 IST — College Attendance & 120m College Music Pass Confirmation Fix
+
+### Root Causes Fixed
+1. **Indoor/Single-Provider GPS Failure (`VerifiedPlacesManager.kt`)**: `requestForegroundFixDetailed` queried only a single provider (`GPS_PROVIDER` when fine location was granted) with a 6s timeout, causing indoor `GPS_UNAVAILABLE` failures and ignoring `LocationManager.FUSED_PROVIDER` (API 31+) and `LocationManager.NETWORK_PROVIDER`. Updated to query enabled providers (`FUSED_PROVIDER`, `GPS_PROVIDER`, `NETWORK_PROVIDER`) simultaneously within a 10s budget, prefer non-mocked high-accuracy fixes (with a 1.8s refinement window for GPS/Fused over Network fixes), and preserve fresh cached fixes `<= 65m` as immediate fast-path while keeping mock/stale/accuracy checks intact.
+2. **Home vs. College Card State Collision & Opaque Diagnostics (`MainActivity.kt`, `HomeDashboardUi.kt`)**: Section 3B passive Home GPS refresh shared `homeLocationChecking` and `homeLastLocationFix` with the College Attendance & Music Pass card, turning `"VERIFY COLLEGE LOCATION"` unclickable while passive GPS ran and overwriting College diagnostics with non-college checks or hiding exact distance/radius metrics behind generic `"ACCURACY INSUFFICIENT"` copy. Separated `collegeLocationChecking` / `collegeLastLocationFix`, added real `BOUNDARY UNCERTAIN` vs `GPS_ACCURACY_INSUFFICIENT` diagnostics (`distance`, `accuracy`, `radius`, `provider`), added a direct `"Edit College Pin / Radius →"` shortcut opening `VerifiedPlacesActivity` on the selected college place, and wired actual Strict/Exam lock checks + `BackgroundMusicRestrictionManager.onRestrictionStateChanged` on verify/pause/GPS-loss.
+3. **College Music Pass Disconnected from Enforcement (`StrictRecordsLocalEngine.kt`, `MediaRestrictionPolicyEngine.kt`, `BackgroundMusicRestrictionManager.kt`)**: `CollegeMusicPassManager` was never checked by `DisciplineScoringRules.evaluateRestrictionDecision`, `MediaRestrictionPolicyEngine.evaluateMediaPermission` / `evaluateLivePackage`, or `BackgroundMusicRestrictionManager.enforce`. Wired `CollegeMusicPassManager.isPackageUnlockedByCollegePass` (`COLLEGE_MUSIC_PASS`), `onMusicPlaybackStarted` / `onMusicPlaybackPaused`, and budget-expiry recheck timers, and fixed a threshold bug in `MediaRestrictionPolicyEngine.evaluateLivePackage` where `MUSIC_PACKAGES` absent from `TargetAppMonitoringPolicy.TargetApp` (including `com.google.android.apps.youtube.music`) inherited `requiredPointsThreshold = 0`.
+
+### Changed Files
+- `android/app/src/main/java/com/strictrecords/app/VerifiedPlacesManager.kt`
+- `android/app/src/main/java/com/strictrecords/app/HomeDashboardUi.kt`
+- `android/app/src/main/java/com/strictrecords/app/MainActivity.kt`
+- `android/app/src/main/java/com/strictrecords/app/StrictRecordsLocalEngine.kt`
+- `android/app/src/main/java/com/strictrecords/app/MediaRestrictionPolicyEngine.kt`
+- `android/app/src/main/java/com/strictrecords/app/BackgroundMusicRestrictionManager.kt`
+- `android/app/src/test/java/com/strictrecords/app/TravelAndCollegeMusicPassTest.kt`
+
+### Verification & Build Results
+- `:app:testDebugUnitTest` (77 tests passed, 0 failures, 0 skipped):
+  - `TravelAndCollegeMusicPassTest`: 3/3 passed (includes new `verifiedCollegePassUnlocksPlaybackInPolicyEnginesAndRelocksOnExit`)
+  - `DisciplineScoringRulesTest`: 22/22 passed
+  - `TargetAppMonitoringPolicyTest`: 15/15 passed
+  - `BackgroundMusicRestrictionTest`: 4/4 passed
+  - `EvidenceRoutingAndGpsConfidenceTest`: 3/3 passed
+  - `CollegeExamPlanningTest`: 25/25 passed
+  - `GlobalLocationSystemTest`: 5/5 passed
+- `:app:assembleDebug`: `BUILD SUCCESSFUL` (`C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk`, 231,797,316 bytes).
+
+### On-Device Installation & Live Inspection (`RZCY40Q8QKB`, `SM_A556E`)
+- **APK Install**: Pushed `C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk` (`231,797,316` bytes) over USB ADB (`adb -s RZCY40Q8QKB`) and installed (`pm install -r -t`: `Success`, `versionCode=106`, `lastUpdateTime=2026-12-15 12:13:20`).
+- **Launch & Process**: Launched `com.strictrecords.app/.MainActivity` (`PID 20005`, `SurfaceFlinger` frame active, no crash).
+- **Live Device Diagnosis**: `dumpsys location` confirmed `gps provider: last location=null` indoors while `fused provider` had `12.871901, 80.224938 (hAcc=33.187m)` and `network provider` had `hAcc=100.0m`, matching our `FUSED_PROVIDER` multi-provider fix against the registered Sathyabama place (`place_college_3d90ccfda0`, `12.8720222, 80.2218487`, radius `400m`). `StrictAccessibilityService` is enabled in `enabled_accessibility_services`; `StrictMediaNotificationListener` is currently not enabled in `enabled_notification_listeners` on the device (needed for background media-controller pause/timer enforcement).
+- **Remaining Hardware Action**: Unlock the phone screen on `RZCY40Q8QKB`, tap **VERIFY COLLEGE LOCATION** on Home (to confirm `MUSIC_UNLOCKED` for `2026-12-15` in `strict_college_music_pass_v1.xml`), and enable Notification Access (`StrictMediaNotificationListener`) in Android Settings if background Spotify/YT Music timer tracking is desired.
+
+## 2026-12-15 12:30 IST — Unified Settings Page (Preferences & Lock + Connected Devices + Admin Portal)
+
+### Changes Implemented
+- Consolidated the three previously separate Settings sub-tabs (`Preferences & Audit`, `Connected Devices`, `Admin Portal`) into a single scrollable Settings page in `android/app/src/main/java/com/strictrecords/app/MainActivity.kt` (`renderUnifiedSettingsTab`).
+- Added top section quick-jump chips (`Preferences & Lock`, `Connected Devices`, `Admin Portal`) in `buildPrimarySectionSubNav` that highlight the selected section and smoothly scroll `contentScroll` to the corresponding anchor (`settingsPrefsAnchor`, `settingsDevicesAnchor`, `settingsAdminAnchor`) within the same Settings page without destroying state or switching screens.
+- Surfaced the **Preferences & Lock** controls cleanly on Settings (`Coastal Atmosphere` Dark/Light theme switcher card, `Strict Session & Focus Lock`, `Family Mode Lock`, `App Monitoring & Locks`, `Admin Lock PIN`, and `Home Screen Widgets` above the existing Settings Hub categories), followed inline by **Connected Devices** and **Admin Portal** (preserving the standalone Admin Web Console / Immutable Owner architecture).
+- Added optional `showPageHeader: Boolean = true` parameter to `DevicesPairingUi.createView` in `android/app/src/main/java/com/strictrecords/app/DevicesPairingUi.kt` so embedding Connected Devices inside Settings omits a duplicate `"← Back · Devices"` header while leaving standalone callers intact.
+
+### Build, Tests & Device Install
+- `:app:assembleDebug`: `BUILD SUCCESSFUL` (`C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk`, `231,799,786` bytes, `2026-12-15 12:27:14`).
+- `SwarmThemeContrastAuditTest`: 2/2 passed (0 failures, 0 skipped).
+- Note: `DevicesPairingDashboardTest` and `FrontendOverhaulUiTest` (`@Config(sdk = [34])`) threw `DefaultSdkProvider` `UnsupportedOperationException` on this host's JDK 11 (SDK 34 requires JDK 17), and `SettingsHubUiTest` failed on pre-existing `expected:<7> but was:<9>` in untouched `OrganizedSettingsHubUi.kt`.
+- Installed APK onto connected Galaxy A55 (`adb -s RZCY40Q8QKB`, `SM_A556E`): `Success` (`versionCode=106`, `lastUpdateTime=2026-12-15 12:30:10`), `com.strictrecords.app` running (`PID 27659`) with zero `AndroidRuntime` fatal exceptions.

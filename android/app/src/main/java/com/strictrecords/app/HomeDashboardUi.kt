@@ -1941,6 +1941,41 @@ object HomeDashboardUi {
             data.musicPass.state == CollegeMusicPassManager.PassState.DAILY_ALLOWANCE_EXHAUSTED
         val fixStatus = data.lastFix?.status
 
+        // Separate 4-status breakdown so saved registration/previous verification is never confused with live GPS
+        val collegeRegStatus = when {
+            data.collegePlace == null -> "Not registered"
+            data.collegePlace.isConfirmed() -> "Registered"
+            else -> "Pending confirmation"
+        }
+        val prevVerificationStatus = if (data.lastFix?.matchedPlaceId != null || isVerifiedToday) {
+            "Available"
+        } else {
+            "None today"
+        }
+        val currentGpsStatus = when {
+            !data.hasLocationPermission -> "Permission required"
+            data.isChecking -> "Checking..."
+            fixStatus == VerifiedPlacesManager.GlobalLocationStatus.VERIFIED -> "Live fix ready"
+            else -> "Unavailable"
+        }
+        val cloudSyncStatus = if (data.syncPending) "Pending" else "Synced"
+        card.addView(TextView(context).apply {
+            text = "College registration: $collegeRegStatus  ·  Previous verification: $prevVerificationStatus\n" +
+                "Current GPS: $currentGpsStatus  ·  Cloud sync: $cloudSyncStatus"
+            textSize = 11f
+            setTextColor(Color.parseColor(p.textSecondary))
+            setPadding(dp(context, 10f), dp(context, 6f), dp(context, 10f), dp(context, 6f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(context, 10f).toFloat()
+                setColor(Color.parseColor("#0B2016"))
+                setStroke(dp(context, 1f), Color.parseColor(p.border))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 8f) }
+        })
+
         val (badgeText, badgeTone, statusMessage, buttonLabel, buttonVariant, buttonAction) = when {
             data.collegePlace == null -> Sext(
                 "NOT REGISTERED",

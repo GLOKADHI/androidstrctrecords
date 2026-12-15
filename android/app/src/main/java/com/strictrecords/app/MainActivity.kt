@@ -150,6 +150,10 @@ class MainActivity : Activity() {
     private var schedulePendingErrorMessage: String? = null
     private var schedulePendingDraftInitialized: Boolean = false
     internal var activeTab = "HOME"
+    private var settingsPrefsAnchor: View? = null
+    private var settingsDevicesAnchor: View? = null
+    private var settingsAdminAnchor: View? = null
+    private val settingsSubNavChips = mutableMapOf<String, TextView>()
     internal var isAdminMode = false
     internal var adminSubTab = "OVERVIEW"
     internal var appOwnerRegistered: Boolean = false
@@ -179,6 +183,8 @@ class MainActivity : Activity() {
     private var homeLastLocationFix: VerifiedPlacesManager.ActivityLocationFix? = null
     private var homeLocationChecking = false
     private var homeLastGpsCheckMs = 0L
+    private var collegeLastLocationFix: VerifiedPlacesManager.ActivityLocationFix? = null
+    private var collegeLocationChecking = false
     private var selectedGymPlaceId: String = ""
     private var selectedGymLocationFix: VerifiedPlacesManager.ActivityLocationFix? = null
     private var selectedTravelDestPlaceId: String = ""
@@ -3399,9 +3405,7 @@ class MainActivity : Activity() {
             "HEALTH", "DIET" -> "Home · Diet & Health"
             "REWARDS" -> "Home · Rewards"
             "TRANSACTIONS", "HISTORY" -> "Home · Points & History"
-            "DEVICES" -> "Settings · Connected Devices"
-            "PROFILE", "SETTINGS" -> "Settings"
-            "ADMIN" -> "Settings · Admin Portal"
+            "PROFILE", "SETTINGS", "DEVICES", "ADMIN" -> "Settings"
             else -> "Home · Overview"
         }
         headerSubLabel?.text = if (isAdminMode) "ADMIN ACTIVE" else if (isDevMode) "DEV ACTIVE" else "STRICT ACTIVE"
@@ -3438,9 +3442,7 @@ class MainActivity : Activity() {
             "HEALTH", "DIET"      -> renderHealthTab()
             "TIMELINE"            -> renderTimelineTab(st, score)
             "REWARDS"             -> renderRewardsTab(st, score)
-            "DEVICES"             -> renderDevicesTab(st, score)
-            "PROFILE", "SETTINGS" -> renderProfileTab(st, score)
-            "ADMIN"               -> renderAdminTab(st, score)
+            "PROFILE", "SETTINGS", "DEVICES", "ADMIN" -> renderUnifiedSettingsTab(st, score)
             "TRANSACTIONS", "HISTORY" -> renderTransactionsTab(st, score)
             else                  -> renderHomeTab(st, score)
         }
@@ -3523,6 +3525,36 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun updateSettingsChipSelection(selectedTab: String) {
+        val p = EverydayTropicalTheme.palette(this)
+        val norm = if (selectedTab == "SETTINGS") "PROFILE" else selectedTab
+        settingsSubNavChips.forEach { (tabKey, chip) ->
+            val selected = tabKey == norm
+            chip.setTextColor(Color.parseColor(if (selected) p.onForest else p.textSecondary))
+            chip.background = surfaceBg(
+                if (selected) p.surfaceForest else p.surfaceAlt,
+                99,
+                if (selected) p.green else p.border,
+                1
+            )
+        }
+    }
+
+    private fun scrollToSettingsSection(sectionTab: String) {
+        if (!::contentScroll.isInitialized) return
+        val targetView = when (sectionTab) {
+            "DEVICES" -> settingsDevicesAnchor
+            "ADMIN" -> settingsAdminAnchor
+            else -> settingsPrefsAnchor
+        } ?: return
+        contentScroll.post {
+            if (!isFinishing && !isDestroyed) {
+                val targetY = if (sectionTab == "PROFILE" || sectionTab == "SETTINGS") 0 else (targetView.top - dp(8)).coerceAtLeast(0)
+                contentScroll.smoothScrollTo(0, targetY)
+            }
+        }
+    }
+
     private fun buildPrimarySectionSubNav(): View {
         val p = EverydayTropicalTheme.palette(this)
         val primary = when (activeTab) {
@@ -3531,9 +3563,21 @@ class MainActivity : Activity() {
         }
         val chips: List<Triple<String, String?, (() -> Unit)?>> = when (primary) {
             "PROFILE" -> listOf(
-                Triple("Preferences & Audit", "PROFILE", null),
-                Triple("Connected Devices", "DEVICES", null),
-                Triple("Admin Portal", "ADMIN", null)
+                Triple("Preferences & Lock", "PROFILE") {
+                    activeTab = "PROFILE"
+                    updateSettingsChipSelection("PROFILE")
+                    scrollToSettingsSection("PROFILE")
+                },
+                Triple("Connected Devices", "DEVICES") {
+                    activeTab = "DEVICES"
+                    updateSettingsChipSelection("DEVICES")
+                    scrollToSettingsSection("DEVICES")
+                },
+                Triple("Admin Portal", "ADMIN") {
+                    activeTab = "ADMIN"
+                    updateSettingsChipSelection("ADMIN")
+                    scrollToSettingsSection("ADMIN")
+                }
             )
             else -> listOf(
                 Triple("Overview", "HOME", null),
@@ -3542,6 +3586,9 @@ class MainActivity : Activity() {
                 Triple("Rewards", "REWARDS", null),
                 Triple("Points & History", "TRANSACTIONS", null)
             )
+        }
+        if (primary == "PROFILE") {
+            settingsSubNavChips.clear()
         }
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -3555,7 +3602,7 @@ class MainActivity : Activity() {
                 (targetTab == "TRANSACTIONS" && activeTab == "HISTORY") ||
                 (targetTab == "PROFILE" && activeTab == "SETTINGS")
             ))
-            row.addView(TextView(this).apply {
+            val chipView = TextView(this).apply {
                 text = label
                 textSize = 12f
                 typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
@@ -3579,7 +3626,11 @@ class MainActivity : Activity() {
                         refreshUi()
                     }
                 }
-            })
+            }
+            if (primary == "PROFILE" && targetTab != null) {
+                settingsSubNavChips[targetTab] = chipView
+            }
+            row.addView(chipView)
         }
         return HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -4420,10 +4471,12 @@ class MainActivity : Activity() {
         // ════════════════════════════════════════════════════════
         // 1. HERO SECTION — TROPICAL ENTRANCE
         // ════════════════════════════════════════════════════════
+        val wakeWindowOpenNow = db.isWakeUpWindowOpen(date = today)
         val (routineStatusLabel, routineStatusTone) = when {
             isStrictSessionActive -> "Strict Active" to TropicalDesignComponents.BadgeTone.GOLD
             FamilyModeManager.isFamilyModeActive(this) -> "Family Time" to TropicalDesignComponents.BadgeTone.SUCCESS
-            !camOk -> "Wake-Up Pending" to TropicalDesignComponents.BadgeTone.WARNING
+            !camOk && wakeWindowOpenNow -> "Wake-Up Pending" to TropicalDesignComponents.BadgeTone.WARNING
+            !camOk && !wakeWindowOpenNow -> "Window Closed — 0 pts" to TropicalDesignComponents.BadgeTone.NEUTRAL
             verifiedPts >= 80 -> "Target Reached" to TropicalDesignComponents.BadgeTone.SUCCESS
             else -> "Routine Active" to TropicalDesignComponents.BadgeTone.SUCCESS
         }
@@ -4744,6 +4797,7 @@ class MainActivity : Activity() {
         val pendingPlacesSync = VerifiedPlacesManager.pendingSyncCount(this)
         val lastVerObj = VerifiedPlacesManager.getLastVerificationSummary(this)
         val curFix = homeLastLocationFix
+        val curCollegeFix = collegeLastLocationFix
         val registeredCollege = savedPlaces.firstOrNull {
             it.category == VerifiedPlacesManager.PlaceCategory.COLLEGE
         }
@@ -4760,8 +4814,8 @@ class MainActivity : Activity() {
                 data = HomeDashboardUi.CollegeQuickVerifyData(
                     collegePlace = registeredCollege,
                     hasLocationPermission = hasLocPerm,
-                    isChecking = homeLocationChecking,
-                    lastFix = curFix,
+                    isChecking = collegeLocationChecking,
+                    lastFix = curCollegeFix,
                     musicPass = collegePass,
                     remainingSeconds = collegePass.remainingSeconds(nowElapsedForPass),
                     pendingSyncCount = pendingPlacesSync
@@ -4772,7 +4826,17 @@ class MainActivity : Activity() {
                         requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION), 9102)
                         return@buildCollegeAttendanceQuickCard
                     }
-                    homeLocationChecking = true
+                    if (!targetCollege.isConfirmed()) {
+                        val intent = Intent(this, VerifiedPlacesActivity::class.java).apply {
+                            putExtra(VerifiedPlacesActivity.EXTRA_SELECTED_PLACE_ID, targetCollege.placeId)
+                            putExtra(VerifiedPlacesActivity.EXTRA_INITIAL_CATEGORY, "COLLEGE")
+                            putExtra(VerifiedPlacesActivity.EXTRA_SUGGEST_COLLEGE, false)
+                        }
+                        NavigationTransitions.startActivityWithTransition(this, intent, VerifiedPlacesActivity.REQUEST_CODE)
+                        return@buildCollegeAttendanceQuickCard
+                    }
+                    if (collegeLocationChecking) return@buildCollegeAttendanceQuickCard
+                    collegeLocationChecking = true
                     homeLastGpsCheckMs = System.currentTimeMillis()
                     refreshUi()
                     VerifiedPlacesManager.captureActivityLocationFix(
@@ -4781,26 +4845,50 @@ class MainActivity : Activity() {
                         requirePlaceConfirmed = true
                     ) { fix ->
                         runOnUiThread {
-                            homeLocationChecking = false
+                            collegeLocationChecking = false
+                            collegeLastLocationFix = fix
                             homeLastLocationFix = fix
-                            if (fix.status == VerifiedPlacesManager.GlobalLocationStatus.VERIFIED) {
-                                CollegeMusicPassManager.onCollegeLocationVerified(
-                                    context = this,
-                                    collegePlaceId = targetCollege.placeId,
-                                    childUid = FirebaseAuthManager.currentUserId(this),
-                                    higherPriorityRestrictionActive = false
-                                )
-                                Toast.makeText(
-                                    this,
-                                    "College location verified! 120-min Music Pass active.",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            } else {
-                                Toast.makeText(
-                                    this,
-                                    fix.explanation.ifBlank { "College location could not be verified." },
-                                    Toast.LENGTH_LONG
-                                ).show()
+                            val higherLock = runCatching {
+                                db.isStrictSessionActive() || ExamProtectionManager.isSuspended(this)
+                            }.getOrDefault(false)
+                            when (fix.status) {
+                                VerifiedPlacesManager.GlobalLocationStatus.VERIFIED -> {
+                                    val updatedPass = CollegeMusicPassManager.onCollegeLocationVerified(
+                                        context = this,
+                                        collegePlaceId = targetCollege.placeId,
+                                        childUid = FirebaseAuthManager.currentUserId(this),
+                                        higherPriorityRestrictionActive = higherLock
+                                    )
+                                    BackgroundMusicRestrictionManager.onRestrictionStateChanged(this, "college_location_verified")
+                                    val msg = if (higherLock || updatedPass.state != CollegeMusicPassManager.PassState.MUSIC_UNLOCKED) {
+                                        "College verified, but Music Pass paused (${updatedPass.pauseReason.ifBlank { "Strict/Exam lock active" }})."
+                                    } else {
+                                        "College location verified! 120-min Music Pass active."
+                                    }
+                                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                                }
+                                VerifiedPlacesManager.GlobalLocationStatus.OUTSIDE_REGISTERED_GEOFENCE -> {
+                                    CollegeMusicPassManager.pausePass(
+                                        context = this,
+                                        reason = fix.explanation.ifBlank { "Outside registered college geofence" },
+                                        newState = CollegeMusicPassManager.PassState.OUTSIDE_COLLEGE
+                                    )
+                                    BackgroundMusicRestrictionManager.onRestrictionStateChanged(this, "college_outside_geofence")
+                                    Toast.makeText(
+                                        this,
+                                        fix.explanation.ifBlank { "Outside registered college geofence." },
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                                else -> {
+                                    CollegeMusicPassManager.onGpsLost(context = this)
+                                    BackgroundMusicRestrictionManager.onRestrictionStateChanged(this, "college_location_uncertain")
+                                    Toast.makeText(
+                                        this,
+                                        fix.explanation.ifBlank { "College location could not be verified." },
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
                             }
                             if (activeTab == "HOME" && !isFinishing && !isDestroyed) {
                                 refreshUi()
@@ -4809,13 +4897,24 @@ class MainActivity : Activity() {
                     }
                 },
                 onRegisterCollege = {
-                    startActivity(Intent(this, VerifiedPlacesActivity::class.java))
+                    val intent = Intent(this, VerifiedPlacesActivity::class.java).apply {
+                        putExtra(VerifiedPlacesActivity.EXTRA_SUGGEST_COLLEGE, true)
+                        putExtra(VerifiedPlacesActivity.EXTRA_INITIAL_CATEGORY, "COLLEGE")
+                    }
+                    NavigationTransitions.startActivityWithTransition(this, intent, VerifiedPlacesActivity.REQUEST_CODE)
                 },
                 onGrantPermission = {
                     requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION), 9102)
                 },
                 onManagePlaces = {
-                    startActivity(Intent(this, VerifiedPlacesActivity::class.java))
+                    val intent = Intent(this, VerifiedPlacesActivity::class.java).apply {
+                        registeredCollege?.placeId?.takeIf { it.isNotBlank() }?.let {
+                            putExtra(VerifiedPlacesActivity.EXTRA_SELECTED_PLACE_ID, it)
+                        }
+                        putExtra(VerifiedPlacesActivity.EXTRA_INITIAL_CATEGORY, "COLLEGE")
+                        putExtra(VerifiedPlacesActivity.EXTRA_SUGGEST_COLLEGE, registeredCollege == null)
+                    }
+                    NavigationTransitions.startActivityWithTransition(this, intent, VerifiedPlacesActivity.REQUEST_CODE)
                 }
             )
         )
@@ -4824,7 +4923,7 @@ class MainActivity : Activity() {
         // 3B. GLOBAL LOCATION & VERIFIED PLACES (CENTRAL REGISTRY)
         // ════════════════════════════════════════════════════════
 
-        if (hasLocPerm && !homeLocationChecking && System.currentTimeMillis() - homeLastGpsCheckMs > 45_000L) {
+        if (hasLocPerm && !homeLocationChecking && !collegeLocationChecking && System.currentTimeMillis() - homeLastGpsCheckMs > 45_000L) {
             homeLocationChecking = true
             homeLastGpsCheckMs = System.currentTimeMillis()
             VerifiedPlacesManager.captureActivityLocationFix(
@@ -4835,6 +4934,24 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     homeLocationChecking = false
                     homeLastLocationFix = fix
+                    val passiveCollege = savedPlaces.firstOrNull {
+                        it.category == VerifiedPlacesManager.PlaceCategory.COLLEGE
+                    }
+                    if (passiveCollege != null && fix.matchedPlace?.placeId == passiveCollege.placeId) {
+                        collegeLastLocationFix = fix
+                        if (fix.status == VerifiedPlacesManager.GlobalLocationStatus.VERIFIED) {
+                            val higherLock = runCatching {
+                                db.isStrictSessionActive() || ExamProtectionManager.isSuspended(this)
+                            }.getOrDefault(false)
+                            CollegeMusicPassManager.onCollegeLocationVerified(
+                                context = this,
+                                collegePlaceId = passiveCollege.placeId,
+                                childUid = FirebaseAuthManager.currentUserId(this),
+                                higherPriorityRestrictionActive = higherLock
+                            )
+                            BackgroundMusicRestrictionManager.onRestrictionStateChanged(this, "passive_college_verified")
+                        }
+                    }
                     if (activeTab == "HOME" && !isFinishing && !isDestroyed) {
                         refreshUi()
                     }
@@ -8369,11 +8486,112 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderDevicesTab(st: org.json.JSONObject, score: Int) {
+    private fun renderUnifiedSettingsTab(st: org.json.JSONObject, score: Int) {
+        val prefsHeader = StrictRecordsDesignSystem.srSectionHeader(this, "Preferences & Lock")
+        settingsPrefsAnchor = prefsHeader
+        contentContainer.addView(prefsHeader)
+
+        contentContainer.addView(
+            TropicalDesignComponents.themeSwitcherCard(this) { mode ->
+                applyThemeModeLive(mode)
+            }.apply {
+                (layoutParams as? LinearLayout.LayoutParams ?: LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )).apply {
+                    bottomMargin = dp(12)
+                    layoutParams = this
+                }
+            }
+        )
+
+        val strictActive = AndroidStrictMonitoringService.isServiceRunning || db.isStrictSessionActive()
+        val familyActive = runCatching { FamilyModeManager.isFamilyModeActive(this) }.getOrDefault(false)
+        val isDefaultPin = db.isDefaultAdminPin()
+        val appMonitorStatus = TargetAppMonitoringPolicy.monitoringStatus(this)
+
+        contentContainer.addView(
+            StrictRecordsDesignSystem.srSettingsGroup(
+                context = this,
+                rows = listOf(
+                    StrictRecordsDesignSystem.srSettingsRow(
+                        context = this,
+                        title = "Strict Session & Focus Lock",
+                        description = "Scheduled focus session locks and active distraction shield",
+                        statusLabel = if (strictActive) "Active" else "Standby",
+                        statusTone = if (strictActive) StrictRecordsDesignSystem.StatusTone.SUCCESS else StrictRecordsDesignSystem.StatusTone.NEUTRAL,
+                        onClick = { startActivity(Intent(this@MainActivity, StrictSessionActiveActivity::class.java)) }
+                    ),
+                    StrictRecordsDesignSystem.srSettingsRow(
+                        context = this,
+                        title = "Family Mode Lock",
+                        description = "Shared-screen relaxation with clean pause & audit logging",
+                        statusLabel = if (familyActive) "Active" else "Off",
+                        statusTone = if (familyActive) StrictRecordsDesignSystem.StatusTone.INFO else StrictRecordsDesignSystem.StatusTone.NEUTRAL,
+                        onClick = { startActivity(Intent(this@MainActivity, FamilyModeActivity::class.java)) }
+                    ),
+                    StrictRecordsDesignSystem.srSettingsRow(
+                        context = this,
+                        title = "App Monitoring & Locks",
+                        description = "Choose enforced apps and review category thresholds",
+                        statusLabel = appMonitorStatus,
+                        statusTone = if (appMonitorStatus.contains("ACTIVE", ignoreCase = true)) {
+                            StrictRecordsDesignSystem.StatusTone.SUCCESS
+                        } else {
+                            StrictRecordsDesignSystem.StatusTone.WARNING
+                        },
+                        onClick = { DisciplinePermissionManager.showTargetAppMonitoringSettings(this@MainActivity) }
+                    ),
+                    StrictRecordsDesignSystem.srSettingsRow(
+                        context = this,
+                        title = "Admin Lock PIN",
+                        description = "Manage local unlock PIN for protected confirmation gates",
+                        statusLabel = if (isDefaultPin) "Default PIN" else "Custom PIN",
+                        statusTone = if (isDefaultPin) StrictRecordsDesignSystem.StatusTone.WARNING else StrictRecordsDesignSystem.StatusTone.SUCCESS,
+                        onClick = { promptChangeAdminPinDialog() }
+                    ),
+                    StrictRecordsDesignSystem.srSettingsRow(
+                        context = this,
+                        title = "Home Screen Widgets",
+                        description = "Configure StrictRecords quick-status widgets",
+                        statusLabel = "Setup",
+                        statusTone = StrictRecordsDesignSystem.StatusTone.NEUTRAL,
+                        onClick = { startActivity(Intent(this@MainActivity, StrictWidgetConfigurationActivity::class.java)) }
+                    )
+                )
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+        )
+
+        renderProfileTab(st, score)
+
+        contentContainer.addView(DevicesPairingComponents.hairlineDivider(this, 18f, 6f))
+        val devicesHeader = StrictRecordsDesignSystem.srSectionHeader(this, "Connected Devices")
+        settingsDevicesAnchor = devicesHeader
+        contentContainer.addView(devicesHeader)
+        renderDevicesTab(st, score, showPageHeader = false)
+
+        contentContainer.addView(DevicesPairingComponents.hairlineDivider(this, 18f, 6f))
+        val adminHeader = StrictRecordsDesignSystem.srSectionHeader(this, "Admin Portal")
+        settingsAdminAnchor = adminHeader
+        contentContainer.addView(adminHeader)
+        renderAdminTab(st, score)
+
+        if (activeTab == "DEVICES" || activeTab == "ADMIN") {
+            scrollToSettingsSection(activeTab)
+        }
+    }
+
+    private fun renderDevicesTab(st: org.json.JSONObject, score: Int, showPageHeader: Boolean = true) {
         val snapshot = DevicesPairingUi.captureSnapshot(this, db, st)
         val devicesView = DevicesPairingUi.createView(
             context = this,
             initialSnapshot = snapshot,
+            showPageHeader = showPageHeader,
             callbacks = DevicesPairingUi.Callbacks(
                 onBack = {
                     activeTab = "HOME"
@@ -9174,11 +9392,13 @@ class MainActivity : Activity() {
             onOpenAdminLogin = {
                 isAdminMode = false
                 activeTab = "ADMIN"
-                refreshUi()
+                updateSettingsChipSelection("ADMIN")
+                scrollToSettingsSection("ADMIN")
             },
             onOpenAdminDashboard = {
                 activeTab = "ADMIN"
-                refreshUi()
+                updateSettingsChipSelection("ADMIN")
+                scrollToSettingsSection("ADMIN")
             },
             onChangeAdminPin = { promptChangeAdminPinDialog() },
             onManageFaceRegistration = { showFaceBiometricSecurityDialog() },
@@ -9187,7 +9407,8 @@ class MainActivity : Activity() {
             onOpenBankingBreak = { DisciplinePermissionManager.showFinancialSafetySettings(this) { refreshUi() } },
             onOpenDeviceCenter = {
                 activeTab = "DEVICES"
-                refreshUi()
+                updateSettingsChipSelection("DEVICES")
+                scrollToSettingsSection("DEVICES")
             },
             onSyncMesh = { triggerServerSync() },
             onConfigureEarbuds = { DisciplinePermissionManager.showEarbudsSelectionDialog(this) { refreshUi() } },
