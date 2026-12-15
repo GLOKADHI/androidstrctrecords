@@ -358,17 +358,7 @@ class MainActivity : Activity() {
         dlg.setContentView(root)
         dlg.window?.apply {
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                decorView.post {
-                    runCatching {
-                        insetsController?.let { ctrl ->
-                            ctrl.hide(android.view.WindowInsets.Type.navigationBars())
-                            ctrl.systemBarsBehavior =
-                                android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                        }
-                    }
-                }
-            }
+            // Keep Android navigation bar visible so the bottom-right Accessibility shortcut remains accessible.
         }
         accessibilityThresholdDialog = dlg
         dlg.show()
