@@ -264,6 +264,49 @@ This is the current development direction. It is **context and backlog**, not a 
   - `admin/server/revocationPinService.ts`
   - `changes.md`
 
+### Session 2026-12-15 17:08 — Home Laptop (Swarm) — Asia/Kolkata
+
+- **Status:** `Implemented` / `Tested` / `Needs Device Test`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `15a4e53b01fc8f92b79b8c01d6fd9f70aad8ed42`
+- **Changes implemented:**
+  1. **Phase 1 — Water Intake AI Analysis (`HydrationModels.kt`, `OnDeviceAiFallback.kt`, `HydrationManager.kt`, `DietAndHealthUi.kt`)**:
+     - Root cause: `HydrationManager.submitAndValidate()` never fell back to on-device Gemma Vision when backend validation failed, had no overall timeout, and `DietAndHealthUi.kt` rendered `SUBMITTED` as a dead-end text banner.
+     - Fix: Added `WaterAnalysisState` + structured AI fields (`isDrinkingWater`, `containerType`, `estimatedMl`, `estimatedGlasses`, confidence, errorMessage), 45s timeout + on-device Gemma fallback, `retryHydrationAnalysis()`, duplicate-safe `confirmHydrationSubmission()`, and `renderSubmittedHydrationReviewPanel()` with `"Water intake could not be confidently estimated."` + **Confirm Result**, **Edit Quantity**, and **Retry Analysis** actions.
+  2. **Phase 2 — 12 Local Pending Evidence Records (`HealthEyeCycleManager.kt`, `HealthCaptureUploadManager.kt`, `DietHealthDashboardState.kt`, `DietAndHealthUi.kt`, `UnifiedHealthEvidenceHistoryDialog.kt`)**:
+     - Root cause: `DietAndHealthUi.kt` counted all unsynced captures across all dates into today's Mi Fitness/Sweatcoin counts, and `HealthCaptureUploadManager.kt` used `db.nowDate()` on upload, re-dating previous-day files to today.
+     - Fix: Added original `captureDateIso` + `DATE_RECONCILIATION_REQUIRED`, separated `Captured today` / `Pending upload from today` from `Pending upload from previous days` without deleting pending files at midnight, and split `UnifiedHealthEvidenceHistoryDialog` into **"Today's Collection"** and **"Pending Upload Queue"** tabs with per-item Retry Upload.
+  3. **Phase 3 — College Music Pass Playback Timer (`CollegeMusicPassManager.kt`, `BackgroundMusicRestrictionManager.kt`, `TravelAndCollegeMusicPassTest.kt`)**:
+     - Root cause: Sub-second truncation in `CollegeMusicPassManager.onMusicPlaybackStarted` discarded `<1000ms` ticks on every frequent callback, leaving `usedSeconds = 0` (`02:00:00`); `BackgroundMusicRestrictionManager` also filtered controllers via `mayControlPackageSession` and didn't pause on session destroy.
+     - Fix: Preserved monotonic sub-second remainder, added authoritative `tickPlayback(...)` gated on `MUSIC_UNLOCKED` + remaining > 0 + active playback in `allowedMusicPackages`, wired `syncCollegeMusicPassPlayback` in `BackgroundMusicRestrictionManager`, and added unit test `collegeMusicPassDecrementsUnderFrequentSubSecondTicksAndAppSwitches`.
+  4. **Phase 4 — Remove Admin Lock PIN from Settings (`SettingsHubUi.kt`, `MainActivity.kt`, `FrontendOverhaulUiTest.kt`)**:
+     - Removed `"Admin Lock PIN"` / `"Default PIN"` row and unused `isDefaultAdminPin` / `onChangeAdminPin` bindings while preserving authenticated admin login, role-based authorization, confirmation dialogs, and audit logging.
+  5. **Phase 5 — 6-Tab Primary Bottom Navigation (`MainActivity.kt`)**:
+     - Removed duplicated horizontal Home section chips and replaced the 2-tab (`Home`, `Settings`) bottom bar with a 6-tab primary bottom navigation bar: **Overview**, **Tasks**, **Health**, **Rewards**, **Points**, **Settings** (compact 10sp/18dp sizing + `NAV_POINTS` icon).
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/HydrationModels.kt`
+  - `android/app/src/main/java/com/strictrecords/app/OnDeviceAiFallback.kt`
+  - `android/app/src/main/java/com/strictrecords/app/HydrationManager.kt`
+  - `android/app/src/main/java/com/strictrecords/app/DietAndHealthUi.kt`
+  - `android/app/src/main/java/com/strictrecords/app/HealthEyeCycleManager.kt`
+  - `android/app/src/main/java/com/strictrecords/app/HealthCaptureUploadManager.kt`
+  - `android/app/src/main/java/com/strictrecords/app/DietHealthDashboardState.kt`
+  - `android/app/src/main/java/com/strictrecords/app/UnifiedHealthEvidenceHistoryDialog.kt`
+  - `android/app/src/main/java/com/strictrecords/app/CollegeMusicPassManager.kt`
+  - `android/app/src/main/java/com/strictrecords/app/BackgroundMusicRestrictionManager.kt`
+  - `android/app/src/main/java/com/strictrecords/app/SettingsHubUi.kt`
+  - `android/app/src/main/java/com/strictrecords/app/MainActivity.kt`
+  - `android/app/src/test/java/com/strictrecords/app/TravelAndCollegeMusicPassTest.kt`
+  - `android/app/src/test/java/com/strictrecords/app/FrontendOverhaulUiTest.kt`
+  - `changes.md`
+- **Tests actually run:**
+  - Command: `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.TravelAndCollegeMusicPassTest" --tests "com.strictrecords.app.WakeUpRewardPolicyTest" --tests "com.strictrecords.app.PositivePointsLedgerPolicyTest" :app:assembleDebug --offline --no-daemon`
+  - Result: `BUILD SUCCESSFUL in 8m 13s` (all unit tests passed; debug APK assembled at `C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk`).
+- **Tests not run / device tests still needed:**
+  - Physical-device verification on Galaxy A55 5G: real water photo AI analysis & manual quantity confirmation, inspecting the 12 pending Mi Fitness/Sweatcoin records on-device, live Spotify/YouTube Music playback countdown while unlocked and locked, verifying Admin Lock PIN row is gone, and verifying the 6-tab bottom bar layout.
+
 ---
 
 ## Reusable college work-session entry

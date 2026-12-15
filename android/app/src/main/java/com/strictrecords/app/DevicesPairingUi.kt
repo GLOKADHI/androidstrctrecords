@@ -169,7 +169,8 @@ object DevicesPairingUi {
     fun createView(
         context: Context,
         initialSnapshot: Snapshot,
-        callbacks: Callbacks = Callbacks()
+        callbacks: Callbacks = Callbacks(),
+        showPageHeader: Boolean = true
     ): View {
         val pal = EverydayTropicalTheme.palette(context)
         val compact = context.resources.configuration.screenWidthDp in 1..360
@@ -508,7 +509,9 @@ object DevicesPairingUi {
         // ── Assemble exact ordered sections A through H ──────────────────
 
         // A. Page Header
-        root.addView(buildPageHeader(context, pal, compact, snapshot.overview, callbacks))
+        if (showPageHeader) {
+            root.addView(buildPageHeader(context, pal, compact, snapshot.overview, callbacks))
+        }
 
         // B. Windows Device Overview
         root.addView(buildWindowsOverviewCard(context, pal, compact, snapshot.overview))

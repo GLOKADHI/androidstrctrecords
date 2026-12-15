@@ -40,17 +40,34 @@ class UnifiedHealthEvidenceHistoryDialog(
     private val onDataChanged: (() -> Unit)? = null
 ) {
 
+    private enum class EvidenceSectionTab {
+        TODAYS_COLLECTION,
+        PENDING_UPLOAD_QUEUE
+    }
+
     private var dialog: AlertDialog? = null
+    private var activeTab = EvidenceSectionTab.TODAYS_COLLECTION
     private var activeFilter = initialFilter
     private var allItems: List<DietHealthDashboardState.UnifiedEvidenceItem> = emptyList()
     private var capturesByFileName: Map<String, HealthCaptureUploadManager.CaptureItem> = emptyMap()
+    private var pendingCaptures: List<HealthCaptureUploadManager.CaptureItem> = emptyList()
+    private var todayIso: String = HealthEyeCycleManager.localDateIso()
 
     private val density: Float get() = activity.resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
 
     fun show() {
+        todayIso = HealthEyeCycleManager.localDateIso()
         allItems = DietHealthDashboardState.collectUnifiedEvidenceItems(activity, db, journalData, gymData)
-        capturesByFileName = HealthCaptureUploadManager.getAllCaptures(activity).associateBy { it.file.name }
+        val allCaptures = HealthCaptureUploadManager.getAllCaptures(activity)
+        capturesByFileName = allCaptures.associateBy { it.file.name }
+        pendingCaptures = HealthCaptureUploadManager.getUnsyncedCaptures(activity)
+        val pendingTodayCount = pendingCaptures.count { it.isCapturedOnDate(todayIso) }
+        val pendingPrevDaysCount = pendingCaptures.count { !it.isCapturedOnDate(todayIso) }
+        val todayCapturedCount = allCaptures.count {
+            (it.sourceApp.equals("MI_FITNESS", ignoreCase = true) || it.sourceApp.equals("SWEATCOIN", ignoreCase = true)) &&
+                it.isCapturedOnDate(todayIso)
+        }
 
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -90,6 +107,42 @@ class UnifiedHealthEvidenceHistoryDialog(
         header.addView(btnCloseTop)
         root.addView(header)
 
+        // Two Clearly Separated Views: "Today's Collection" vs "Pending Upload Queue"
+        val tabRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        val tabTodayBtn = styledText(
+            "Today's Collection ($todayCapturedCount)",
+            11.5f,
+            "#030907",
+            bold = true
+        ).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(40)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            }
+        }
+        val tabQueueBtn = styledText(
+            "Pending Upload Queue (${pendingCaptures.size})",
+            11.5f,
+            DietHealthDashboardState.TEXT_PRIMARY,
+            bold = true
+        ).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(40)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        tabRow.addView(tabTodayBtn)
+        tabRow.addView(tabQueueBtn)
+        root.addView(tabRow)
+
         // Filter Chips Row
         val chipRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -105,9 +158,9 @@ class UnifiedHealthEvidenceHistoryDialog(
         }
         root.addView(chipScroll)
 
-        // Local Storage Disclosure + Step-by-Step Guide + Prominent Upload Evidence Button + Byte Progress
+        // Local Storage Disclosure + Date-Separated Counters + Prominent Upload Evidence Button
         val storageDir = HealthCaptureUploadManager.getEvidenceStorageDirectory(activity)
-        val pendingCount = HealthCaptureUploadManager.getPendingCount(activity)
+        val pendingCount = pendingCaptures.size
         val uploadSnap = HealthCaptureUploadManager.currentProgressSnapshot
         val syncBanner = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -124,15 +177,16 @@ class UnifiedHealthEvidenceHistoryDialog(
             ).apply { bottomMargin = dp(10) }
         }
         syncBanner.addView(styledText(
-            "Local Storage: ${storageDir.absolutePath}",
+            "Today ($todayIso): Captured today: $todayCapturedCount · Pending upload from today: $pendingTodayCount",
             10.5f,
             DietHealthDashboardState.WATER_BLUE,
             bold = true
         ))
         syncBanner.addView(styledText(
-            "Submission flow: Capture saves locally with SHA-256 (CAPTURED) -> auto/manual upload awaits server receipt (UPLOADED) -> AI extracts metrics (ANALYZED) -> daily report confirms sync (SYNCHRONIZED).",
+            "Pending upload from previous days: $pendingPrevDaysCount · Never deleted at midnight or re-dated to today.",
             10f,
-            DietHealthDashboardState.TEXT_SECONDARY
+            if (pendingPrevDaysCount > 0) DietHealthDashboardState.WARNING else DietHealthDashboardState.TEXT_SECONDARY,
+            bold = pendingPrevDaysCount > 0
         ).apply { setPadding(0, dp(3), 0, dp(6)) })
 
         val progressTv = styledText(
@@ -234,13 +288,97 @@ class UnifiedHealthEvidenceHistoryDialog(
         }
         root.addView(listScroll)
 
+        fun updateTabVisuals() {
+            val isToday = activeTab == EvidenceSectionTab.TODAYS_COLLECTION
+            tabTodayBtn.setTextColor(Color.parseColor(if (isToday) "#030907" else DietHealthDashboardState.TEXT_PRIMARY))
+            tabTodayBtn.background = DietHealthDashboardState.cardDrawable(
+                density,
+                if (isToday) DietHealthDashboardState.ACCENT_GREEN else DietHealthDashboardState.CARD_SECONDARY,
+                if (isToday) DietHealthDashboardState.ACCENT_GREEN else DietHealthDashboardState.BORDER,
+                10
+            )
+            tabQueueBtn.setTextColor(Color.parseColor(if (!isToday) "#030907" else DietHealthDashboardState.TEXT_PRIMARY))
+            tabQueueBtn.background = DietHealthDashboardState.cardDrawable(
+                density,
+                if (!isToday) DietHealthDashboardState.WARNING else DietHealthDashboardState.CARD_SECONDARY,
+                if (!isToday) DietHealthDashboardState.WARNING else DietHealthDashboardState.BORDER,
+                10
+            )
+            chipScroll.visibility = if (isToday) View.VISIBLE else View.GONE
+        }
+
         fun renderFilteredList() {
+            updateTabVisuals()
+            listContainer.removeAllViews()
+
+            if (activeTab == EvidenceSectionTab.PENDING_UPLOAD_QUEUE) {
+                val todayPending = pendingCaptures.filter { it.isCapturedOnDate(todayIso) }
+                val prevPending = pendingCaptures.filter { !it.isCapturedOnDate(todayIso) }
+                subtitleTv.text = "Pending Upload Queue · ${pendingCaptures.size} awaiting upload"
+
+                if (pendingCaptures.isEmpty()) {
+                    val emptyCard = LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        background = DietHealthDashboardState.cardDrawable(
+                            density,
+                            DietHealthDashboardState.CARD_PRIMARY,
+                            DietHealthDashboardState.BORDER,
+                            14
+                        )
+                        setPadding(dp(20), dp(28), dp(20), dp(28))
+                    }
+                    emptyCard.addView(styledText(
+                        "Pending Upload Queue is empty",
+                        13.5f,
+                        DietHealthDashboardState.ACCENT_GREEN,
+                        bold = true
+                    ).apply { gravity = Gravity.CENTER })
+                    emptyCard.addView(styledText(
+                        "All captured screenshots from today and previous days have been uploaded.",
+                        11.5f,
+                        DietHealthDashboardState.TEXT_SECONDARY
+                    ).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(0, dp(6), 0, 0)
+                    })
+                    listContainer.addView(emptyCard)
+                    return
+                }
+
+                if (todayPending.isNotEmpty()) {
+                    listContainer.addView(styledText(
+                        "PENDING UPLOAD FROM TODAY ($todayIso) · ${todayPending.size}",
+                        10.5f,
+                        DietHealthDashboardState.WATER_BLUE,
+                        bold = true
+                    ).apply { setPadding(0, dp(2), 0, dp(6)) })
+                    todayPending.forEach { cap ->
+                        listContainer.addView(buildPendingQueueCard(cap, isFromToday = true))
+                    }
+                }
+
+                if (prevPending.isNotEmpty()) {
+                    listContainer.addView(styledText(
+                        "PENDING UPLOAD FROM PREVIOUS DAYS · ${prevPending.size}",
+                        10.5f,
+                        DietHealthDashboardState.WARNING,
+                        bold = true
+                    ).apply { setPadding(0, dp(8), 0, dp(6)) })
+                    prevPending.forEach { cap ->
+                        listContainer.addView(buildPendingQueueCard(cap, isFromToday = false))
+                    }
+                }
+                return
+            }
+
+            val todayOnlyItems = allItems.filter { it.isFromToday }
             chipRow.removeAllViews()
             DietHealthDashboardState.EvidenceCategoryFilter.values().forEach { filter ->
                 val count = if (filter == DietHealthDashboardState.EvidenceCategoryFilter.ALL) {
-                    allItems.size
+                    todayOnlyItems.size
                 } else {
-                    allItems.count { it.category == filter }
+                    todayOnlyItems.count { it.category == filter }
                 }
                 val isSelected = filter == activeFilter
                 val chip = styledText(
@@ -271,9 +409,8 @@ class UnifiedHealthEvidenceHistoryDialog(
                 chipRow.addView(chip)
             }
 
-            listContainer.removeAllViews()
-            val filtered = DietHealthDashboardState.filterEvidenceItems(allItems, activeFilter)
-            subtitleTv.text = "${filtered.size} ${if (activeFilter == DietHealthDashboardState.EvidenceCategoryFilter.ALL) "total" else activeFilter.label.lowercase()} record(s)"
+            val filtered = DietHealthDashboardState.filterEvidenceItems(todayOnlyItems, activeFilter)
+            subtitleTv.text = "Today's Collection ($todayIso) · ${filtered.size} ${if (activeFilter == DietHealthDashboardState.EvidenceCategoryFilter.ALL) "record(s)" else "${activeFilter.label.lowercase()} record(s)"}"
 
             if (filtered.isEmpty()) {
                 val emptyCard = LinearLayout(activity).apply {
@@ -288,13 +425,17 @@ class UnifiedHealthEvidenceHistoryDialog(
                     setPadding(dp(20), dp(28), dp(20), dp(28))
                 }
                 emptyCard.addView(styledText(
-                    "No ${activeFilter.label} evidence recorded yet",
+                    "No ${activeFilter.label} evidence captured today ($todayIso)",
                     13.5f,
                     DietHealthDashboardState.TEXT_PRIMARY,
                     bold = true
                 ).apply { gravity = Gravity.CENTER })
                 emptyCard.addView(styledText(
-                    "Captured photos, health screenshots, meal views, and workout logs appear here automatically.",
+                    if (pendingPrevDaysCount > 0) {
+                        "$pendingPrevDaysCount previous-day file(s) are waiting in the Pending Upload Queue tab."
+                    } else {
+                        "Captured photos, health screenshots, meal views, and workout logs for today appear here automatically."
+                    },
                     11.5f,
                     DietHealthDashboardState.TEXT_SECONDARY
                 ).apply {
@@ -311,6 +452,15 @@ class UnifiedHealthEvidenceHistoryDialog(
                 NavigationTransitions.animateDetailReveal(card, staggerIndex = idx, baseDurationMs = 200L)
                 listContainer.addView(card)
             }
+        }
+
+        tabTodayBtn.setOnClickListener {
+            activeTab = EvidenceSectionTab.TODAYS_COLLECTION
+            renderFilteredList()
+        }
+        tabQueueBtn.setOnClickListener {
+            activeTab = EvidenceSectionTab.PENDING_UPLOAD_QUEUE
+            renderFilteredList()
         }
 
         renderFilteredList()
@@ -366,6 +516,155 @@ class UnifiedHealthEvidenceHistoryDialog(
         dialog?.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         NavigationTransitions.applyDialogReveal(dialog, root)
         dialog?.show()
+    }
+
+    private fun buildPendingQueueCard(
+        cap: HealthCaptureUploadManager.CaptureItem,
+        isFromToday: Boolean
+    ): View {
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = DietHealthDashboardState.cardDrawable(
+                density,
+                DietHealthDashboardState.CARD_PRIMARY,
+                if (isFromToday) DietHealthDashboardState.WATER_BLUE else DietHealthDashboardState.WARNING,
+                14
+            )
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+
+        val sourceLabel = if (cap.sourceApp.equals("SWEATCOIN", ignoreCase = true)) "SWEATCOIN" else "MI FITNESS"
+        val topRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topRow.addView(styledText(sourceLabel, 9.5f, DietHealthDashboardState.WATER_BLUE, bold = true).apply {
+            background = DietHealthDashboardState.cardDrawable(
+                density,
+                DietHealthDashboardState.WATER_BLUE_SOFT,
+                DietHealthDashboardState.WATER_BLUE,
+                6
+            )
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(8) }
+        })
+
+        val dateBadgeText = if (cap.isDateReconciliationRequired) {
+            HealthEyeCycleManager.DATE_RECONCILIATION_REQUIRED
+        } else {
+            "Captured: ${cap.captureDateDisplay}"
+        }
+        topRow.addView(styledText(
+            dateBadgeText,
+            10.5f,
+            if (cap.isDateReconciliationRequired || !isFromToday) DietHealthDashboardState.WARNING else DietHealthDashboardState.TEXT_SECONDARY,
+            bold = cap.isDateReconciliationRequired || !isFromToday
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+
+        topRow.addView(styledText(cap.lifecycleState.name, 9.5f, DietHealthDashboardState.WARNING, bold = true).apply {
+            background = DietHealthDashboardState.cardDrawable(
+                density,
+                DietHealthDashboardState.CARD_SECONDARY,
+                DietHealthDashboardState.WARNING,
+                6
+            )
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+        })
+        card.addView(topRow)
+
+        val sectionName = cap.category?.replace("_", " ") ?: "Dashboard Screenshot"
+        card.addView(styledText("$sourceLabel · $sectionName", 12.5f, DietHealthDashboardState.TEXT_PRIMARY, bold = true).apply {
+            setPadding(0, dp(6), 0, dp(2))
+        })
+        card.addView(styledText(
+            "${cap.file.name} · ${cap.sizeKb} KB · ${cap.displayDate}",
+            10f,
+            DietHealthDashboardState.TEXT_SECONDARY
+        ))
+
+        val actionRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val btnPreview = styledText("Preview", 11f, DietHealthDashboardState.WATER_BLUE, bold = true).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(38)
+            background = DietHealthDashboardState.cardDrawable(
+                density,
+                DietHealthDashboardState.CARD_SECONDARY,
+                DietHealthDashboardState.WATER_BLUE,
+                8
+            )
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            }
+            setOnClickListener {
+                showPhotoPreviewDialog("$sourceLabel · ${cap.captureDateDisplay}", cap.file.absolutePath)
+            }
+        }
+        val btnRetry = styledText("Retry Upload", 11f, "#030907", bold = true).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(38)
+            background = DietHealthDashboardState.cardDrawable(
+                density,
+                DietHealthDashboardState.ACCENT_GREEN,
+                DietHealthDashboardState.ACCENT_GREEN,
+                8,
+                0
+            )
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                isEnabled = false
+                text = "Retrying…"
+                val cat = cap.category ?: "DAILY_OVERVIEW"
+                HealthCaptureUploadManager.uploadSingleCapture(
+                    context = activity,
+                    db = db,
+                    item = cap,
+                    targetApp = cap.sourceApp,
+                    category = cat
+                ) { ok, err ->
+                    activity.runOnUiThread {
+                        if (ok) {
+                            Toast.makeText(
+                                activity,
+                                "Uploaded $sourceLabel (${cap.captureDateDisplay})",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            onDataChanged?.invoke()
+                            dialog?.dismiss()
+                        } else {
+                            isEnabled = true
+                            text = "Retry Upload"
+                            Toast.makeText(
+                                activity,
+                                err ?: "Retry failed; file kept in queue.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+            }
+        }
+        actionRow.addView(btnPreview)
+        actionRow.addView(btnRetry)
+        card.addView(actionRow)
+        return card
     }
 
     private fun buildEvidenceCard(item: DietHealthDashboardState.UnifiedEvidenceItem): View {

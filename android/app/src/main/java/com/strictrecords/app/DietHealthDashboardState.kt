@@ -280,7 +280,8 @@ object DietHealthDashboardState {
         val totalSections: Int,
         val gemmaStatus: String,
         val evidenceStatus: String,
-        val pendingLocalCaptures: Int
+        val pendingLocalCaptures: Int,
+        val pendingPreviousDaysCaptures: Int = 0
     )
 
     fun isGemmaCompleted(status: String?): Boolean {
@@ -302,7 +303,8 @@ object DietHealthDashboardState {
         miFitnessReport: JSONObject?,
         syncData: JSONObject?,
         overviewData: JSONObject?,
-        pendingLocalCaptures: Int
+        pendingLocalCaptures: Int,
+        pendingPreviousDaysCaptures: Int = 0
     ): MiFitnessCardState {
         val checklist = miFitnessReport?.optJSONArray("checklist")
         val categories = DailyMiFitnessReportManager.CHECKLIST_CATEGORIES
@@ -399,7 +401,8 @@ object DietHealthDashboardState {
             captured >= categories.size -> "Complete ($captured/${categories.size})"
             captured > 0 && isCompleteGemma -> "Processed ($captured/${categories.size})"
             captured > 0 -> "In Progress ($captured/${categories.size})"
-            pendingLocalCaptures > 0 -> "$pendingLocalCaptures Local Pending"
+            pendingLocalCaptures > 0 -> "$pendingLocalCaptures Pending Today"
+            pendingPreviousDaysCaptures > 0 -> "0 Today · $pendingPreviousDaysCaptures Prev-Day Pending"
             else -> "No Evidence Yet"
         }
 
@@ -419,7 +422,8 @@ object DietHealthDashboardState {
             totalSections = categories.size,
             gemmaStatus = gemmaStatus,
             evidenceStatus = evidenceStatus,
-            pendingLocalCaptures = pendingLocalCaptures
+            pendingLocalCaptures = pendingLocalCaptures,
+            pendingPreviousDaysCaptures = pendingPreviousDaysCaptures
         )
     }
 
@@ -438,7 +442,8 @@ object DietHealthDashboardState {
         val totalSections: Int,
         val gemmaStatus: String,
         val evidenceStatus: String,
-        val pendingLocalCaptures: Int
+        val pendingLocalCaptures: Int,
+        val pendingPreviousDaysCaptures: Int = 0
     )
 
     fun extractSweatcoinState(
@@ -446,7 +451,8 @@ object DietHealthDashboardState {
         installedVersion: String?,
         sweatcoinReport: JSONObject?,
         overviewData: JSONObject?,
-        pendingLocalCaptures: Int
+        pendingLocalCaptures: Int,
+        pendingPreviousDaysCaptures: Int = 0
     ): SweatcoinCardState {
         val checklist = sweatcoinReport?.optJSONArray("checklist")
         val categories = HealthAppRegistry.SupportedHealthApp.SWEATCOIN.categories
@@ -533,7 +539,8 @@ object DietHealthDashboardState {
             captured >= categories.size -> "Complete ($captured/${categories.size})"
             captured > 0 && isCompleteGemma -> "Processed ($captured/${categories.size})"
             captured > 0 -> "In Progress ($captured/${categories.size})"
-            pendingLocalCaptures > 0 -> "$pendingLocalCaptures Local Pending"
+            pendingLocalCaptures > 0 -> "$pendingLocalCaptures Pending Today"
+            pendingPreviousDaysCaptures > 0 -> "0 Today · $pendingPreviousDaysCaptures Prev-Day Pending"
             else -> "No Evidence Yet"
         }
 
@@ -552,7 +559,8 @@ object DietHealthDashboardState {
             totalSections = categories.size,
             gemmaStatus = gemmaStatus,
             evidenceStatus = evidenceStatus,
-            pendingLocalCaptures = pendingLocalCaptures
+            pendingLocalCaptures = pendingLocalCaptures,
+            pendingPreviousDaysCaptures = pendingPreviousDaysCaptures
         )
     }
 
@@ -992,7 +1000,11 @@ object DietHealthDashboardState {
         val secondaryPhotoPath: String? = null,
         val pointsText: String? = null,
         val captureFileName: String? = null,
-        val evidenceSubmissionId: String? = null
+        val evidenceSubmissionId: String? = null,
+        val captureDateIso: String? = null,
+        val isFromToday: Boolean = true,
+        val isPendingUpload: Boolean = false,
+        val dateReconciliationRequired: Boolean = false
     )
 
     fun filterEvidenceItems(
@@ -1011,6 +1023,7 @@ object DietHealthDashboardState {
     ): List<UnifiedEvidenceItem> {
         val result = mutableListOf<UnifiedEvidenceItem>()
         val timeFmt = SimpleDateFormat("dd MMM, hh:mm a", Locale.US)
+        val todayIso = HealthEyeCycleManager.localDateIso()
 
         // 1. Hydration submissions from local SQLite
         try {
@@ -1072,18 +1085,30 @@ object DietHealthDashboardState {
                     EvidenceCategoryFilter.MI_FITNESS
                 }
                 val sectionName = cap.category?.replace("_", " ") ?: "Dashboard Screenshot"
+                val fromToday = cap.isCapturedOnDate(todayIso)
+                val dateLabel = cap.captureDateDisplay
+                val statusLabel = when {
+                    cap.isUploaded -> "Synced"
+                    cap.isDateReconciliationRequired -> HealthEyeCycleManager.DATE_RECONCILIATION_REQUIRED
+                    fromToday -> "Pending Today"
+                    else -> "Prev-Day Pending ($dateLabel)"
+                }
                 result.add(
                     UnifiedEvidenceItem(
                         id = "cap_${cap.file.name}",
                         category = filterCat,
                         title = "${filterCat.label} · $sectionName",
-                        subtitle = "${cap.sizeKb} KB · ${if (cap.isUploaded) "Uploaded to backend" else "Saved locally — pending sync"}",
-                        statusLabel = if (cap.isUploaded) "Synced" else "Local Pending",
+                        subtitle = "${cap.sizeKb} KB · Captured: $dateLabel · ${if (cap.isUploaded) "Uploaded to backend" else "Awaiting upload"}",
+                        statusLabel = statusLabel,
                         statusColorHex = if (cap.isUploaded) ACCENT_GREEN else WARNING,
                         timestampMs = cap.timestamp,
                         timestampDisplay = cap.displayDate,
                         primaryPhotoPath = cap.file.absolutePath.takeIf { cap.file.exists() },
-                        captureFileName = cap.file.name
+                        captureFileName = cap.file.name,
+                        captureDateIso = cap.captureDateIso,
+                        isFromToday = fromToday,
+                        isPendingUpload = !cap.isUploaded,
+                        dateReconciliationRequired = cap.isDateReconciliationRequired
                     )
                 )
             }

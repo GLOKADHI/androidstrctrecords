@@ -9,6 +9,7 @@ import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
@@ -18,6 +19,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.*
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * StrictRecords — Authoritative Hydration Tracker Manager
@@ -29,7 +31,101 @@ object HydrationManager {
     private const val TAG = "HydrationManager"
     const val DEFAULT_START_HOUR = 8   // 8:00 AM
     const val DEFAULT_END_HOUR = 22    // 10:00 PM
+    private const val ANALYSIS_TIMEOUT_MS = 45_000L
     private val IST_TIMEZONE = TimeZone.getTimeZone("Asia/Kolkata")
+
+    data class WaterAnalysisJob(
+        val slotId: String,
+        val submissionId: String,
+        val state: WaterAnalysisState,
+        val statusText: String,
+        val errorMessage: String? = null,
+        val decision: GemmaHydrationDecision? = null,
+        val beforePath: String? = null,
+        val afterPath: String? = null,
+        val beforeCapturedAt: String? = null,
+        val afterCapturedAt: String? = null,
+        val startedAtMs: Long = System.currentTimeMillis(),
+        val updatedAtMs: Long = System.currentTimeMillis()
+    )
+
+    private val analysisJobs = ConcurrentHashMap<String, WaterAnalysisJob>()
+
+    fun getAnalysisJob(slotId: String): WaterAnalysisJob? = analysisJobs[slotId]
+
+    fun getOrHydrateAnalysisJob(context: Context, slotId: String): WaterAnalysisJob? {
+        analysisJobs[slotId]?.let { existing ->
+            // If stuck in PROCESSING past timeout, transition to FAILED so user can retry or confirm manually
+            if (existing.state == WaterAnalysisState.PROCESSING &&
+                System.currentTimeMillis() - existing.startedAtMs > ANALYSIS_TIMEOUT_MS + 5_000L
+            ) {
+                val timedOut = existing.copy(
+                    state = WaterAnalysisState.FAILED,
+                    statusText = "Water intake could not be confidently estimated.",
+                    errorMessage = "Analysis timed out. You can retry analysis or confirm quantity manually.",
+                    updatedAtMs = System.currentTimeMillis()
+                )
+                analysisJobs[slotId] = timedOut
+                return timedOut
+            }
+            return existing
+        }
+        return runCatching {
+            val db = StrictRecordsLocalDb.getInstance(context)
+            val sdb = db.readableDatabase
+            val cursor = sdb.rawQuery(
+                "SELECT submission_id, before_photo_path, after_photo_path, before_captured_at, after_captured_at, status, gemma_response_json, upload_status " +
+                    "FROM hydration_submissions WHERE slot_id = ? ORDER BY created_at DESC LIMIT 1",
+                arrayOf(slotId)
+            )
+            cursor.use { c ->
+                if (!c.moveToFirst()) return@runCatching null
+                val subId = c.getString(0) ?: ""
+                val beforePath = c.getString(1) ?: ""
+                val afterPath = c.getString(2) ?: ""
+                val beforeTime = c.getString(3) ?: ""
+                val afterTime = c.getString(4) ?: ""
+                val statusStr = c.getString(5) ?: "NEEDS_REVIEW"
+                val gemmaJsonStr = c.getString(6) ?: ""
+                val uploadStatus = c.getString(7) ?: ""
+
+                val decision = if (gemmaJsonStr.isNotBlank()) {
+                    runCatching { GemmaHydrationDecision.fromJsonObject(JSONObject(gemmaJsonStr)) }.getOrNull()
+                } else null
+
+                val state = when {
+                    statusStr.equals("APPROVED", ignoreCase = true) -> WaterAnalysisState.CONFIRMED
+                    decision != null -> decision.analysisState
+                    else -> WaterAnalysisState.UNCLEAR_NEEDS_MANUAL
+                }
+                val errMsg = decision?.errorMessage ?: when {
+                    uploadStatus.equals("SAVED_OFFLINE", ignoreCase = true) ->
+                        "Backend offline & on-device AI result unavailable. Retry analysis or confirm quantity manually."
+                    decision == null ->
+                        "Previous analysis did not finish. Retry analysis or confirm quantity manually."
+                    else -> null
+                }
+                val job = WaterAnalysisJob(
+                    slotId = slotId,
+                    submissionId = subId,
+                    state = state,
+                    statusText = if (state == WaterAnalysisState.AWAITING_CONFIRMATION) {
+                        "AI estimate ready — confirm to save."
+                    } else {
+                        "Water intake could not be confidently estimated."
+                    },
+                    errorMessage = errMsg,
+                    decision = decision,
+                    beforePath = beforePath.ifBlank { null },
+                    afterPath = afterPath.ifBlank { null },
+                    beforeCapturedAt = beforeTime.ifBlank { null },
+                    afterCapturedAt = afterTime.ifBlank { null }
+                )
+                analysisJobs[slotId] = job
+                job
+            }
+        }.getOrNull()
+    }
 
     fun getTodayDate(): String {
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -491,6 +587,17 @@ object HydrationManager {
             val date = getTodayDate()
             val hour = getCurrentHourIst()
 
+            analysisJobs[slotId] = WaterAnalysisJob(
+                slotId = slotId,
+                submissionId = submissionId,
+                state = WaterAnalysisState.PROCESSING,
+                statusText = "Analyzing water photos...",
+                beforePath = beforeFile.absolutePath,
+                afterPath = afterFile.absolutePath,
+                beforeCapturedAt = beforeIsoTime,
+                afterCapturedAt = afterIsoTime
+            )
+
             onProgress("Before photo captured (${beforeFile.length() / 1024} KB).")
             onProgress("After photo captured (${afterFile.length() / 1024} KB).")
 
@@ -520,116 +627,11 @@ object HydrationManager {
             }
             sdb.insertWithOnConflict("hydration_submissions", null, cvSub, SQLiteDatabase.CONFLICT_REPLACE)
 
-            // Update slot to PENDING_VALIDATION
+            // Update slot to PENDING_VALIDATION (confirmed hydration is saved only after user confirmation)
             sdb.execSQL(
                 "UPDATE hydration_hourly_slots SET status = 'PENDING_VALIDATION', submission_id = ?, updated_at = ? WHERE slot_id = ?",
                 arrayOf(submissionId, nowMs, slotId)
             )
-
-            // Read base64 image bytes
-            val beforeBytes = beforeFile.readBytes()
-            val afterBytes = afterFile.readBytes()
-            val totalBytes = beforeBytes.size + afterBytes.size
-            val totalMbStr = String.format(Locale.US, "%.2f MB", totalBytes / (1024.0 * 1024.0))
-
-            onProgress("Uploading image 1/2 (${beforeBytes.size / 1024} KB)... Total: $totalMbStr")
-            val beforeB64 = Base64.encodeToString(beforeBytes, Base64.NO_WRAP)
-            onProgress("Uploading image 2/2 (${afterBytes.size / 1024} KB)... Total: $totalMbStr")
-            val afterB64 = Base64.encodeToString(afterBytes, Base64.NO_WRAP)
-
-            // Resolve backend endpoint
-            val reg = db.getDeviceRegistration()
-            val endpoint = reg?.optString("server_endpoint", "http://127.0.0.1:8765")?.trimEnd('/')
-                ?: "http://127.0.0.1:8765"
-            val devId = reg?.optString("device_id", "android_phone") ?: "android_phone"
-            val devToken = reg?.optString("device_token", "") ?: ""
-
-            // Send POST /api/hydration/submit
-            onProgress("Transmitting evidence to backend...")
-            val submitPayload = JSONObject().apply {
-                put("submission_id", submissionId)
-                put("slot_id", slotId)
-                put("account_id", "user_lok")
-                put("date", date)
-                put("hour", hour)
-                put("before_photo_base64", beforeB64)
-                put("after_photo_base64", afterB64)
-                put("before_captured_at", beforeIsoTime)
-                put("after_captured_at", afterIsoTime)
-                put("before_sha256", bHash)
-                put("after_sha256", aHash)
-                if (locationContext != null) {
-                    put("location_context", locationContext)
-                    put("enforce_after_4pm_location", true)
-                } else {
-                    put("enforce_after_4pm_location", false)
-                }
-            }
-
-            var submitSuccess = false
-            try {
-                val url = URL("$endpoint/api/hydration/submit")
-                val conn = url.openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.connectTimeout = 15000
-                conn.readTimeout = 20000
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.setRequestProperty("X-Device-Id", devId)
-                if (devToken.isNotBlank()) {
-                    conn.setRequestProperty("Authorization", "Bearer $devToken")
-                }
-
-                conn.outputStream.use { os ->
-                    os.write(submitPayload.toString().toByteArray(Charsets.UTF_8))
-                }
-
-                val code = conn.responseCode
-                if (code in 200..299) {
-                    submitSuccess = true
-                    ProofNotificationHelper.notifyUploaded(context, submissionId, "Gemma")
-                    onProgress("Backend receipt verified.")
-                }
-            } catch (netEx: Exception) {
-                Log.w(TAG, "Backend submit notice: ${netEx.message}")
-            }
-
-            // Next step: Gemma validation
-            onProgress("Gemma validation queued.")
-            onProgress("Gemma processing multimodal analysis...")
-
-            var decisionJson: JSONObject? = null
-            if (submitSuccess) {
-                try {
-                    val validateUrl = URL("$endpoint/api/hydration/validate")
-                    val vConn = validateUrl.openConnection() as HttpURLConnection
-                    vConn.requestMethod = "POST"
-                    vConn.connectTimeout = 25000
-                    vConn.readTimeout = 30000
-                    vConn.doOutput = true
-                    vConn.setRequestProperty("Content-Type", "application/json")
-                    vConn.setRequestProperty("X-Device-Id", devId)
-                    if (devToken.isNotBlank()) {
-                        vConn.setRequestProperty("Authorization", "Bearer $devToken")
-                    }
-
-                    val vPayload = JSONObject().apply {
-                        put("submission_id", submissionId)
-                        put("account_id", "user_lok")
-                    }
-
-                    vConn.outputStream.use { os ->
-                        os.write(vPayload.toString().toByteArray(Charsets.UTF_8))
-                    }
-
-                    val vCode = vConn.responseCode
-                    val vRespStream: InputStream = if (vCode in 200..299) vConn.inputStream else vConn.errorStream
-                    val vRespText = vRespStream.bufferedReader().use { it.readText() }
-                    decisionJson = JSONObject(vRespText)
-                } catch (vEx: Exception) {
-                    Log.w(TAG, "Gemma validation HTTP error: ${vEx.message}")
-                }
-            }
 
             val locMissing = locationContext != null &&
                 (locationContext.optBoolean("gps_unavailable", false) ||
@@ -656,27 +658,166 @@ object HydrationManager {
                         idempotencyKey = "evt_hyd_locreq_$submissionId"
                     )
                 }
+                val locDecision = GemmaHydrationDecision(
+                    submissionId = submissionId,
+                    hourlySlotId = slotId,
+                    validationStatus = HydrationValidationStatus.NEEDS_REVIEW,
+                    waterVisible = false,
+                    glassEmpty = false,
+                    sameGlassConsistency = "PENDING",
+                    sequenceConsistency = "PENDING",
+                    confidence = "LOW",
+                    explanation = "LOCATION_REQUIRED: GPS Unavailable — original hydration evidence is preserved without awarding points until location is verified.",
+                    pointsAwarded = 0,
+                    analysisState = WaterAnalysisState.FAILED,
+                    errorMessage = "Location unavailable — verify GPS and retry."
+                )
                 sdb.execSQL(
-                    "UPDATE hydration_submissions SET status = 'LOCATION_REQUIRED', location_status = 'UNAVAILABLE', upload_status = ?, points_awarded = 0, updated_at = ? WHERE submission_id = ?",
-                    arrayOf(if (submitSuccess) "COMPLETED" else "SAVED_OFFLINE", System.currentTimeMillis().toString(), submissionId)
+                    "UPDATE hydration_submissions SET status = 'LOCATION_REQUIRED', location_status = 'UNAVAILABLE', upload_status = 'SAVED_OFFLINE', points_awarded = 0, updated_at = ? WHERE submission_id = ?",
+                    arrayOf(System.currentTimeMillis().toString(), submissionId)
+                )
+                analysisJobs[slotId] = WaterAnalysisJob(
+                    slotId = slotId,
+                    submissionId = submissionId,
+                    state = WaterAnalysisState.FAILED,
+                    statusText = "Location verification required.",
+                    errorMessage = locDecision.errorMessage,
+                    decision = locDecision,
+                    beforePath = beforeFile.absolutePath,
+                    afterPath = afterFile.absolutePath,
+                    beforeCapturedAt = beforeIsoTime,
+                    afterCapturedAt = afterIsoTime
                 )
                 onProgress("LOCATION_REQUIRED: Real GPS unavailable — evidence preserved without awarding points.")
-                return@withContext Result.success(
-                    GemmaHydrationDecision(
-                        submissionId = submissionId,
-                        hourlySlotId = slotId,
-                        validationStatus = HydrationValidationStatus.NEEDS_REVIEW,
-                        waterVisible = false,
-                        glassEmpty = false,
-                        sameGlassConsistency = "PENDING",
-                        sequenceConsistency = "PENDING",
-                        confidence = "LOW",
-                        explanation = "LOCATION_REQUIRED: GPS Unavailable — original hydration evidence is preserved without awarding points until location is verified.",
-                        pointsAwarded = 0
-                    )
-                )
+                return@withContext Result.success(locDecision)
             }
 
+            // Run backend + on-device Gemma analysis under a strict overall timeout so it can never hang indefinitely
+            var submitSuccess = false
+            var backendError: String? = null
+            var decisionJson: JSONObject? = null
+
+            val timedResult: JSONObject? = withTimeoutOrNull(ANALYSIS_TIMEOUT_MS) {
+                val beforeBytes = beforeFile.readBytes()
+                val afterBytes = afterFile.readBytes()
+                val totalBytes = beforeBytes.size + afterBytes.size
+                val totalMbStr = String.format(Locale.US, "%.2f MB", totalBytes / (1024.0 * 1024.0))
+
+                onProgress("Uploading image 1/2 (${beforeBytes.size / 1024} KB)... Total: $totalMbStr")
+                val beforeB64 = Base64.encodeToString(beforeBytes, Base64.NO_WRAP)
+                onProgress("Uploading image 2/2 (${afterBytes.size / 1024} KB)... Total: $totalMbStr")
+                val afterB64 = Base64.encodeToString(afterBytes, Base64.NO_WRAP)
+
+                val reg = db.getDeviceRegistration()
+                val endpoint = reg?.optString("server_endpoint", "http://127.0.0.1:8765")?.trimEnd('/')
+                    ?: "http://127.0.0.1:8765"
+                val devId = reg?.optString("device_id", "android_phone") ?: "android_phone"
+                val devToken = reg?.optString("device_token", "") ?: ""
+
+                onProgress("Transmitting evidence to backend...")
+                val submitPayload = JSONObject().apply {
+                    put("submission_id", submissionId)
+                    put("slot_id", slotId)
+                    put("account_id", "user_lok")
+                    put("date", date)
+                    put("hour", hour)
+                    put("before_photo_base64", beforeB64)
+                    put("after_photo_base64", afterB64)
+                    put("before_captured_at", beforeIsoTime)
+                    put("after_captured_at", afterIsoTime)
+                    put("before_sha256", bHash)
+                    put("after_sha256", aHash)
+                    if (locationContext != null) {
+                        put("location_context", locationContext)
+                        put("enforce_after_4pm_location", true)
+                    } else {
+                        put("enforce_after_4pm_location", false)
+                    }
+                }
+
+                try {
+                    val url = URL("$endpoint/api/hydration/submit")
+                    val conn = url.openConnection() as HttpURLConnection
+                    conn.requestMethod = "POST"
+                    conn.connectTimeout = 8000
+                    conn.readTimeout = 12000
+                    conn.doOutput = true
+                    conn.setRequestProperty("Content-Type", "application/json")
+                    conn.setRequestProperty("X-Device-Id", devId)
+                    if (devToken.isNotBlank()) {
+                        conn.setRequestProperty("Authorization", "Bearer $devToken")
+                    }
+                    conn.outputStream.use { os ->
+                        os.write(submitPayload.toString().toByteArray(Charsets.UTF_8))
+                    }
+                    val code = conn.responseCode
+                    if (code in 200..299) {
+                        submitSuccess = true
+                        ProofNotificationHelper.notifyUploaded(context, submissionId, "Gemma")
+                        onProgress("Backend receipt verified. Running Gemma analysis...")
+                    } else {
+                        backendError = "Backend upload returned HTTP $code"
+                    }
+                } catch (netEx: Exception) {
+                    backendError = "Backend unreachable (${netEx.message ?: netEx.javaClass.simpleName})"
+                    Log.w(TAG, "Backend submit notice: ${netEx.message}")
+                }
+
+                if (submitSuccess) {
+                    try {
+                        val validateUrl = URL("$endpoint/api/hydration/validate")
+                        val vConn = validateUrl.openConnection() as HttpURLConnection
+                        vConn.requestMethod = "POST"
+                        vConn.connectTimeout = 10000
+                        vConn.readTimeout = 15000
+                        vConn.doOutput = true
+                        vConn.setRequestProperty("Content-Type", "application/json")
+                        vConn.setRequestProperty("X-Device-Id", devId)
+                        if (devToken.isNotBlank()) {
+                            vConn.setRequestProperty("Authorization", "Bearer $devToken")
+                        }
+                        val vPayload = JSONObject().apply {
+                            put("submission_id", submissionId)
+                            put("account_id", "user_lok")
+                        }
+                        vConn.outputStream.use { os ->
+                            os.write(vPayload.toString().toByteArray(Charsets.UTF_8))
+                        }
+                        val vCode = vConn.responseCode
+                        val vRespStream: InputStream = if (vCode in 200..299) vConn.inputStream else vConn.errorStream
+                        val vRespText = vRespStream.bufferedReader().use { it.readText() }
+                        val parsed = runCatching { JSONObject(vRespText) }.getOrNull()
+                        if (parsed != null && parsed.has("validation_status")) {
+                            parsed.put("provider", "BACKEND_GEMMA")
+                            decisionJson = parsed
+                        } else {
+                            backendError = "Backend Gemma returned incomplete response (HTTP $vCode)"
+                        }
+                    } catch (vEx: Exception) {
+                        backendError = "Backend Gemma validation error (${vEx.message ?: vEx.javaClass.simpleName})"
+                        Log.w(TAG, "Gemma validation HTTP error: ${vEx.message}")
+                    }
+                }
+
+                // Fallback to on-device Gemma Vision whenever backend upload or validation did not yield a structured decision
+                if (decisionJson == null) {
+                    onProgress("Backend unavailable — running on-device Gemma Vision...")
+                    val offlineJson = OnDeviceAiFallback.validateHydrationPhotosOffline(
+                        context = context,
+                        submissionId = submissionId,
+                        slotId = slotId,
+                        beforeFile = beforeFile,
+                        afterFile = afterFile
+                    )
+                    if (offlineJson != null) {
+                        decisionJson = offlineJson
+                        onProgress("On-device Gemma analysis complete.")
+                    }
+                }
+                decisionJson
+            }
+
+            val timedOut = timedResult == null && decisionJson == null
             if (!submitSuccess) {
                 runCatching {
                     db.enqueueSyncEvent(
@@ -698,143 +839,307 @@ object HydrationManager {
                         idempotencyKey = "evt_hyd_pending_$submissionId"
                     )
                 }
-                sdb.execSQL(
-                    "UPDATE hydration_submissions SET status = 'NEEDS_REVIEW', upload_status = 'SAVED_OFFLINE', points_awarded = 0, updated_at = ? WHERE submission_id = ?",
-                    arrayOf(System.currentTimeMillis().toString(), submissionId)
-                )
-                ProofNotificationHelper.notifyRetryableFailure(context, submissionId)
-                onProgress("SAVED OFFLINE — AWAITING SYNC ($submissionId)")
-                return@withContext Result.success(
-                    GemmaHydrationDecision(
-                        submissionId = submissionId,
-                        hourlySlotId = slotId,
-                        validationStatus = HydrationValidationStatus.NEEDS_REVIEW,
-                        waterVisible = false,
-                        glassEmpty = false,
-                        sameGlassConsistency = "PENDING",
-                        sequenceConsistency = "PENDING",
-                        confidence = "LOW",
-                        explanation = "SAVED OFFLINE — AWAITING SYNC. Original photos and real GPS metadata stored locally; evaluation and points wait for backend sync.",
-                        pointsAwarded = 0
-                    )
-                )
             }
 
-            // Fall back only if upload reached backend but validate endpoint failed cleanly
-            var backendAiReachable = decisionJson != null && decisionJson.has("validation_status")
-            if (!backendAiReachable) {
-                onProgress("Backend validation deferred — preserved in queue for review.")
-            }
             val resolvedDecisionJson: JSONObject = decisionJson ?: JSONObject().apply {
                 put("submission_id", submissionId)
                 put("hourly_slot_id", slotId)
                 put("validation_status", "NEEDS_REVIEW")
+                put("is_drinking_water", false)
+                put("container_type", "UNKNOWN")
+                put("estimated_ml", 250)
+                put("estimated_glasses", 1)
                 put("before_image", JSONObject().apply {
                     put("water_visible", false)
-                    put("image_quality", "PENDING_SERVER_REVIEW")
+                    put("image_quality", "UNVERIFIED")
                 })
                 put("after_image", JSONObject().apply {
                     put("glass_empty_or_substantially_empty", false)
-                    put("image_quality", "PENDING_SERVER_REVIEW")
+                    put("image_quality", "UNVERIFIED")
                 })
-                put("same_glass_consistency", "PENDING")
-                put("sequence_consistency", "PENDING")
+                put("same_glass_consistency", "UNCERTAIN")
+                put("sequence_consistency", "UNCERTAIN")
                 put("confidence", "LOW")
-                put("explanation", "Backend & offline Gemma unavailable — evidence saved locally and queued for validation.")
+                put("provider", "MANUAL_FALLBACK")
+                put("analysis_state", if (timedOut) WaterAnalysisState.FAILED.name else WaterAnalysisState.UNCLEAR_NEEDS_MANUAL.name)
+                put(
+                    "error_message",
+                    when {
+                        timedOut -> "Analysis timed out after ${ANALYSIS_TIMEOUT_MS / 1000}s. Retry analysis or confirm quantity manually."
+                        !backendError.isNullOrBlank() -> "$backendError. On-device Gemma unavailable."
+                        else -> "AI could not confidently estimate water intake."
+                    }
+                )
+                put("explanation", "Water intake could not be confidently estimated.")
                 put("points_awarded", 0)
             }
-            decisionJson = resolvedDecisionJson
 
             val decision = GemmaHydrationDecision.fromJsonObject(resolvedDecisionJson)
-            onProgress("AI response received: ${decision.validationStatus.name}")
-
-            if (decision.validationStatus == HydrationValidationStatus.APPROVED) {
-                onProgress("Points transaction pending...")
-
-                // Record points ledger event with idempotency key
-                val txId = "tx_hydration_$submissionId"
-                val audit = JSONObject().apply {
-                    put("evidence_id", submissionId)
-                    put("slot_id", slotId)
-                    put("transaction_id", txId)
-                    put("event_id", txId)
-                    put("originating_device", "ANDROID_PHONE")
-                    put("source", "GEMMA_HYDRATION_VISION")
-                }
-
-                db.addScoreEvent(
-                    date = date,
-                    isDevMode = false,
-                    eventType = "HOURLY_WATER_INTAKE",
-                    description = "Hourly Water Intake verified by Gemma AI ($slotId)",
-                    points = 1,
-                    audit = audit
-                )
-
-                // Update local tables
-                sdb.execSQL(
-                    "UPDATE hydration_submissions SET status = 'APPROVED', gemma_response_json = ?, points_awarded = 1, points_transaction_id = ?, upload_status = 'COMPLETED', updated_at = ? WHERE submission_id = ?",
-                    arrayOf(decisionJson.toString(), txId, System.currentTimeMillis().toString(), submissionId)
-                )
-
-                sdb.execSQL(
-                    "UPDATE hydration_hourly_slots SET status = 'ACCEPTED', points_awarded = 1, submission_id = ?, updated_at = ? WHERE slot_id = ?",
-                    arrayOf(submissionId, System.currentTimeMillis().toString(), slotId)
-                )
-
-                ProofNotificationHelper.notifyApproved(context, db, submissionId, date, slotId, submissionId, 1)
-                onProgress("+1 point credited to verified score.")
-                clearDraft(context)
-            } else if (decision.validationStatus == HydrationValidationStatus.REJECTED) {
-                sdb.execSQL(
-                    "UPDATE hydration_submissions SET status = 'REJECTED', gemma_response_json = ?, points_awarded = 0, updated_at = ? WHERE submission_id = ?",
-                    arrayOf(decisionJson.toString(), System.currentTimeMillis().toString(), submissionId)
-                )
-                sdb.execSQL(
-                    "UPDATE hydration_hourly_slots SET status = 'REJECTED', points_awarded = 0, updated_at = ? WHERE slot_id = ?",
-                    arrayOf(System.currentTimeMillis().toString(), slotId)
-                )
-                ProofNotificationHelper.notifyRejected(context, submissionId, decision.explanation)
-                onProgress("Submission rejected: ${decision.explanation}")
-            } else {
-                sdb.execSQL(
-                    "UPDATE hydration_submissions SET status = 'NEEDS_REVIEW', gemma_response_json = ?, points_awarded = 0, updated_at = ? WHERE submission_id = ?",
-                    arrayOf(decisionJson.toString(), System.currentTimeMillis().toString(), submissionId)
-                )
-                if (!backendAiReachable) {
-                    ProofNotificationHelper.notifyRetryableFailure(context, submissionId)
+            onProgress(
+                if (decision.analysisState == WaterAnalysisState.AWAITING_CONFIRMATION) {
+                    "AI estimate ready: ${decision.estimatedGlasses} glass (${decision.estimatedMl} ml) · ${decision.confidence} confidence. Confirm to save."
                 } else {
-                    ProofNotificationHelper.notifyManualReview(context, submissionId, decision.explanation)
+                    "Water intake could not be confidently estimated. Confirm quantity manually or retry."
                 }
-                onProgress("Needs review: Retained in queue for manual verification.")
-            }
+            )
 
-            runCatching {
-                FirebaseFirestoreSyncEngine.uploadProofAndSync(
-                    context = context,
-                    submissionId = submissionId,
-                    evidenceId = submissionId,
-                    date = date,
-                    taskCode = "HYDRATION",
-                    validationStatus = decision.validationStatus.name,
-                    pointsAwarded = if (decision.validationStatus == HydrationValidationStatus.APPROVED) 1 else 0,
-                    category = "HYDRATION",
-                    description = "Two-photo Hydration Proof ($slotId)",
-                    reviewedBy = "Gemma_Vision",
-                    reasonNote = decision.explanation,
-                    localFiles = listOf(beforeFile, afterFile).filter { it.exists() },
-                    extraFields = JSONObject().put("slot_id", slotId).put("hour", hour)
+            // Save analysis result without auto-crediting; confirmed hydration is saved only after user confirmation
+            sdb.execSQL(
+                "UPDATE hydration_submissions SET status = 'NEEDS_REVIEW', gemma_response_json = ?, points_awarded = 0, upload_status = ?, updated_at = ? WHERE submission_id = ?",
+                arrayOf(
+                    resolvedDecisionJson.toString(),
+                    if (submitSuccess) "ANALYZED" else "SAVED_OFFLINE",
+                    System.currentTimeMillis().toString(),
+                    submissionId
                 )
-            }
+            )
+
+            analysisJobs[slotId] = WaterAnalysisJob(
+                slotId = slotId,
+                submissionId = submissionId,
+                state = decision.analysisState,
+                statusText = if (decision.analysisState == WaterAnalysisState.AWAITING_CONFIRMATION) {
+                    "AI estimate ready — confirm to log hydration."
+                } else {
+                    "Water intake could not be confidently estimated."
+                },
+                errorMessage = decision.errorMessage,
+                decision = decision,
+                beforePath = beforeFile.absolutePath,
+                afterPath = afterFile.absolutePath,
+                beforeCapturedAt = beforeIsoTime,
+                afterCapturedAt = afterIsoTime
+            )
 
             return@withContext Result.success(decision)
         } catch (e: Exception) {
             Log.e(TAG, "submitAndValidate error: ${e.message}", e)
+            val errDecision = GemmaHydrationDecision(
+                submissionId = trackedSubmissionId,
+                hourlySlotId = slotId,
+                validationStatus = HydrationValidationStatus.NEEDS_REVIEW,
+                waterVisible = false,
+                glassEmpty = false,
+                sameGlassConsistency = "UNCERTAIN",
+                sequenceConsistency = "UNCERTAIN",
+                confidence = "LOW",
+                explanation = "Water intake could not be confidently estimated.",
+                pointsAwarded = 0,
+                analysisState = WaterAnalysisState.FAILED,
+                provider = "ERROR",
+                errorMessage = e.message ?: "Water analysis failed."
+            )
+            analysisJobs[slotId] = WaterAnalysisJob(
+                slotId = slotId,
+                submissionId = trackedSubmissionId,
+                state = WaterAnalysisState.FAILED,
+                statusText = "Water intake could not be confidently estimated.",
+                errorMessage = errDecision.errorMessage,
+                decision = errDecision,
+                beforePath = beforeFile.absolutePath,
+                afterPath = afterFile.absolutePath,
+                beforeCapturedAt = beforeIsoTime,
+                afterCapturedAt = afterIsoTime
+            )
             if (trackedSubmissionId.isNotBlank()) {
                 runCatching { ProofNotificationHelper.notifyRetryableFailure(context, trackedSubmissionId) }
             }
-            onProgress("Error during submission: ${e.message}")
+            onProgress("Error during analysis: ${e.message}")
             return@withContext Result.failure(e)
+        }
+    }
+
+    /**
+     * Retries AI analysis for an existing submitted slot without requiring the user to re-capture photos.
+     */
+    suspend fun retryHydrationAnalysis(
+        context: Context,
+        slotId: String,
+        locationContext: JSONObject? = null,
+        onProgress: (String) -> Unit
+    ): Result<GemmaHydrationDecision> {
+        val job = getOrHydrateAnalysisJob(context, slotId)
+        val draft = getDraft(context)
+        val beforePath = job?.beforePath ?: draft.beforePath
+        val afterPath = job?.afterPath ?: draft.afterPath
+        if (beforePath.isNullOrBlank() || afterPath.isNullOrBlank()) {
+            return Result.failure(IllegalStateException("Saved water photos not found for retry. Please capture new photos."))
+        }
+        val beforeFile = File(beforePath)
+        val afterFile = File(afterPath)
+        val beforeIso = job?.beforeCapturedAt ?: draft.beforeCapturedAt ?: DietHealthDashboardState.formatIsoUtcNow()
+        val afterIso = job?.afterCapturedAt ?: draft.afterCapturedAt ?: DietHealthDashboardState.formatIsoUtcNow()
+        return submitAndValidate(
+            context = context,
+            slotId = slotId,
+            beforeFile = beforeFile,
+            afterFile = afterFile,
+            beforeIsoTime = beforeIso,
+            afterIsoTime = afterIso,
+            locationContext = locationContext,
+            onProgress = onProgress
+        )
+    }
+
+    /**
+     * Saves confirmed hydration ONLY after explicit user confirmation (Confirm Result / Edit Quantity).
+     * Duplicate-safe: never double-credits an already ACCEPTED slot.
+     * Updates today's 0/15 glasses indicator consistently.
+     */
+    suspend fun confirmHydrationSubmission(
+        context: Context,
+        slotId: String,
+        submissionId: String?,
+        confirmedGlasses: Int,
+        confirmedMl: Int,
+        containerType: String = "GLASS",
+        manualOverride: Boolean = false
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            val safeGlasses = confirmedGlasses.coerceIn(1, 4)
+            val safeMl = confirmedMl.coerceIn(50, 2000)
+            val db = StrictRecordsLocalDb.getInstance(context)
+            val sdb = db.writableDatabase
+            val date = getTodayDate()
+            val nowMs = System.currentTimeMillis().toString()
+
+            // Duplicate guard: check if this slot is already ACCEPTED
+            val alreadyAccepted = sdb.rawQuery(
+                "SELECT status, submission_id FROM hydration_hourly_slots WHERE slot_id = ?",
+                arrayOf(slotId)
+            ).use { c ->
+                c.moveToFirst() && c.getString(0).equals("ACCEPTED", ignoreCase = true)
+            }
+            if (alreadyAccepted) {
+                analysisJobs[slotId]?.let { existing ->
+                    analysisJobs[slotId] = existing.copy(state = WaterAnalysisState.CONFIRMED, updatedAtMs = System.currentTimeMillis())
+                }
+                return@withContext Result.success(0)
+            }
+
+            val resolvedSubId = submissionId?.takeIf { it.isNotBlank() }
+                ?: analysisJobs[slotId]?.submissionId?.takeIf { it.isNotBlank() }
+                ?: "hyd_confirm_" + UUID.randomUUID().toString().substring(0, 10)
+
+            val txId = "tx_hydration_$resolvedSubId"
+            val audit = JSONObject().apply {
+                put("evidence_id", resolvedSubId)
+                put("slot_id", slotId)
+                put("transaction_id", txId)
+                put("event_id", txId)
+                put("originating_device", "ANDROID_PHONE")
+                put("source", if (manualOverride) "HYDRATION_USER_CONFIRMED_MANUAL" else "HYDRATION_AI_CONFIRMED")
+                put("confirmed_glasses", safeGlasses)
+                put("confirmed_ml", safeMl)
+                put("container_type", containerType)
+            }
+
+            // Positive-only point credit (+1 pt)
+            db.addScoreEvent(
+                date = date,
+                isDevMode = false,
+                eventType = "HOURLY_WATER_INTAKE",
+                description = "Water intake confirmed ($safeGlasses glass · $safeMl ml · $slotId)",
+                points = 1,
+                audit = audit
+            )
+
+            // Update submission row
+            val existingJson = runCatching {
+                sdb.rawQuery(
+                    "SELECT gemma_response_json FROM hydration_submissions WHERE submission_id = ?",
+                    arrayOf(resolvedSubId)
+                ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }.getOrNull()
+            val mergedJson = runCatching {
+                if (!existingJson.isNullOrBlank()) JSONObject(existingJson) else JSONObject()
+            }.getOrElse { JSONObject() }.apply {
+                put("validation_status", "APPROVED")
+                put("user_confirmed", true)
+                put("manual_override", manualOverride)
+                put("confirmed_glasses", safeGlasses)
+                put("confirmed_ml", safeMl)
+                put("container_type", containerType)
+                put("analysis_state", WaterAnalysisState.CONFIRMED.name)
+            }
+
+            sdb.execSQL(
+                "UPDATE hydration_submissions SET status = 'APPROVED', gemma_response_json = ?, points_awarded = 1, points_transaction_id = ?, upload_status = 'COMPLETED', updated_at = ? WHERE submission_id = ?",
+                arrayOf(mergedJson.toString(), txId, nowMs, resolvedSubId)
+            )
+
+            // Mark primary slot ACCEPTED
+            sdb.execSQL(
+                "UPDATE hydration_hourly_slots SET status = 'ACCEPTED', points_awarded = 1, submission_id = ?, updated_at = ? WHERE slot_id = ?",
+                arrayOf(resolvedSubId, nowMs, slotId)
+            )
+
+            // If user confirmed > 1 glass, mark up to (safeGlasses - 1) additional unfilled slots for today as ACCEPTED so today's X/15 glasses indicator stays accurate without duplicating points
+            var glassesLogged = 1
+            if (safeGlasses > 1) {
+                val extraNeeded = safeGlasses - 1
+                val extraSlotIds = mutableListOf<String>()
+                sdb.rawQuery(
+                    "SELECT slot_id FROM hydration_hourly_slots WHERE date = ? AND slot_id != ? AND status IN ('OPEN', 'UPCOMING', 'MISSED') ORDER BY hour ASC LIMIT ?",
+                    arrayOf(date, slotId, extraNeeded.toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        extraSlotIds.add(c.getString(0))
+                    }
+                }
+                for (extraId in extraSlotIds) {
+                    sdb.execSQL(
+                        "UPDATE hydration_hourly_slots SET status = 'ACCEPTED', points_awarded = 0, submission_id = ?, updated_at = ? WHERE slot_id = ?",
+                        arrayOf(resolvedSubId, nowMs, extraId)
+                    )
+                    glassesLogged++
+                }
+            }
+
+            ProofNotificationHelper.notifyApproved(context, db, resolvedSubId, date, slotId, resolvedSubId, 1)
+            clearDraft(context)
+
+            val job = analysisJobs[slotId]
+            if (job != null) {
+                analysisJobs[slotId] = job.copy(
+                    state = WaterAnalysisState.CONFIRMED,
+                    statusText = "Confirmed: $safeGlasses glass ($safeMl ml) saved.",
+                    errorMessage = null,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
+
+            // Best-effort Firestore sync
+            runCatching {
+                val localFiles = listOfNotNull(
+                    job?.beforePath?.let { File(it) }?.takeIf { it.exists() },
+                    job?.afterPath?.let { File(it) }?.takeIf { it.exists() }
+                )
+                FirebaseFirestoreSyncEngine.uploadProofAndSync(
+                    context = context,
+                    submissionId = resolvedSubId,
+                    evidenceId = resolvedSubId,
+                    date = date,
+                    taskCode = "HYDRATION",
+                    validationStatus = "APPROVED",
+                    pointsAwarded = 1,
+                    category = "HYDRATION",
+                    description = "Confirmed Hydration ($safeGlasses glass · $safeMl ml · $slotId)",
+                    reviewedBy = if (manualOverride) "User_Confirmed" else "Gemma_Vision_Confirmed",
+                    reasonNote = "Confirmed $safeGlasses glass ($safeMl ml, $containerType)",
+                    localFiles = localFiles,
+                    extraFields = JSONObject()
+                        .put("slot_id", slotId)
+                        .put("confirmed_glasses", safeGlasses)
+                        .put("confirmed_ml", safeMl)
+                        .put("container_type", containerType)
+                )
+            }
+
+            Result.success(glassesLogged)
+        } catch (e: Exception) {
+            Log.e(TAG, "confirmHydrationSubmission error: ${e.message}", e)
+            Result.failure(e)
         }
     }
 

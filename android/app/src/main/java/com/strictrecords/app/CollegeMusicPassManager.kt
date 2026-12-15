@@ -277,12 +277,42 @@ object CollegeMusicPassManager {
         if (current.state != PassState.MUSIC_UNLOCKED || packageName !in current.allowedMusicPackages) {
             return current
         }
-        val used = current.effectiveUsedSeconds(nowElapsedMs)
+        val (newUsed, newActiveSince) = if (
+            current.isAudioActivelyPlaying &&
+            current.activeSinceElapsedMs > 0L &&
+            nowElapsedMs >= current.activeSinceElapsedMs
+        ) {
+            val deltaMs = nowElapsedMs - current.activeSinceElapsedMs
+            val wholeSec = deltaMs / 1000L
+            if (wholeSec == 0L && current.activePlaybackPackage == packageName) {
+                return current
+            }
+            val updatedUsed = (current.usedSeconds + wholeSec).coerceIn(0L, current.dailyAllowanceSeconds)
+            val advancedAnchor = current.activeSinceElapsedMs + (wholeSec * 1000L)
+            updatedUsed to advancedAnchor
+        } else {
+            val used = current.effectiveUsedSeconds(nowElapsedMs)
+            used to nowElapsedMs
+        }
+
+        if (newUsed >= current.dailyAllowanceSeconds) {
+            val exhausted = current.copy(
+                usedSeconds = current.dailyAllowanceSeconds,
+                state = PassState.DAILY_ALLOWANCE_EXHAUSTED,
+                isAudioActivelyPlaying = false,
+                activePlaybackPackage = "",
+                activeSinceElapsedMs = 0L,
+                pauseReason = "120-minute daily allowance exhausted"
+            )
+            savePass(context, exhausted)
+            return exhausted
+        }
+
         val playing = current.copy(
-            usedSeconds = used,
+            usedSeconds = newUsed,
             isAudioActivelyPlaying = true,
             activePlaybackPackage = packageName,
-            activeSinceElapsedMs = nowElapsedMs
+            activeSinceElapsedMs = newActiveSince
         )
         savePass(context, playing)
         return playing
@@ -294,15 +324,50 @@ object CollegeMusicPassManager {
         nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
     ): DailyCollegeMusicPass {
         val current = getOrRolloverTodayPass(context, nowWallMs, nowElapsedMs)
+        if (!current.isAudioActivelyPlaying && current.activeSinceElapsedMs == 0L && current.activePlaybackPackage.isEmpty()) {
+            return current
+        }
         val used = current.effectiveUsedSeconds(nowElapsedMs)
+        val exhausted = used >= current.dailyAllowanceSeconds
         val paused = current.copy(
             usedSeconds = used,
+            state = if (exhausted) PassState.DAILY_ALLOWANCE_EXHAUSTED else current.state,
             isAudioActivelyPlaying = false,
             activePlaybackPackage = "",
-            activeSinceElapsedMs = 0L
+            activeSinceElapsedMs = 0L,
+            pauseReason = if (exhausted) "120-minute daily allowance exhausted" else current.pauseReason
         )
         savePass(context, paused)
         return paused
+    }
+
+    /**
+     * Authoritative playback tick for the College Music Pass.
+     * Consumes allowance ONLY when all conditions hold:
+     * 1. Today's pass is MUSIC_UNLOCKED (college location verified & authorized)
+     * 2. Remaining allowance > 0
+     * 3. Configured music app (Spotify, YouTube Music, etc.) is actively playing audio
+     */
+    fun tickPlayback(
+        context: Context,
+        isPlaying: Boolean,
+        activePackage: String?,
+        nowWallMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
+    ): DailyCollegeMusicPass {
+        val current = getOrRolloverTodayPass(context, nowWallMs, nowElapsedMs)
+        val pkg = activePackage.orEmpty().trim()
+        val canConsume = current.state == PassState.MUSIC_UNLOCKED &&
+            current.remainingSeconds(nowElapsedMs) > 0L &&
+            isPlaying &&
+            pkg in current.allowedMusicPackages
+        return if (canConsume) {
+            onMusicPlaybackStarted(context, pkg, nowWallMs, nowElapsedMs)
+        } else if (current.isAudioActivelyPlaying || current.activeSinceElapsedMs > 0L) {
+            onMusicPlaybackPaused(context, nowWallMs, nowElapsedMs)
+        } else {
+            current
+        }
     }
 
     /**
@@ -321,6 +386,8 @@ object CollegeMusicPassManager {
         val paused = current.copy(
             usedSeconds = used,
             state = if (used >= current.dailyAllowanceSeconds) PassState.DAILY_ALLOWANCE_EXHAUSTED else newState,
+            isAudioActivelyPlaying = false,
+            activePlaybackPackage = "",
             activeSinceElapsedMs = 0L,
             pauseReason = reason
         )

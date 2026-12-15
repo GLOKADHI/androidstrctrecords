@@ -49,6 +49,7 @@ object BackgroundMusicRestrictionManager {
     private data class Subscription(val controller: MediaController, val callback: MediaController.Callback)
     private val subscriptions = mutableMapOf<MediaSession.Token, Subscription>()
     private val rechecks = mutableMapOf<MediaSession.Token, Runnable>()
+    private var collegePassRecheck: Runnable? = null
     private val lastStatus = mutableMapOf<String, String>()
     private var fallbackAt = 0L
 
@@ -104,10 +105,14 @@ object BackgroundMusicRestrictionManager {
     }
 
     private fun reconcile(context: Context, controllers: List<MediaController>) {
+        val pass = CollegeMusicPassManager.getOrRolloverTodayPass(context)
         val permitted = controllers.filter {
             it.packageName != context.packageName &&
-                (isMonitoredPlaybackPackage(it.packageName) || it.packageName in MediaRestrictionPolicyEngine.BROWSER_MEDIA_PACKAGES) &&
-                mayControlPackageSession(context, it.packageName)
+                (
+                    (isMonitoredPlaybackPackage(it.packageName) || it.packageName in MediaRestrictionPolicyEngine.BROWSER_MEDIA_PACKAGES) &&
+                        mayControlPackageSession(context, it.packageName)
+                    || (pass.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED && it.packageName in pass.allowedMusicPackages)
+                )
         }
         val current = permitted.map { it.sessionToken }.toSet()
         subscriptions.keys.toList().filter { it !in current }.forEach { detach(it) }
@@ -118,7 +123,10 @@ object BackgroundMusicRestrictionManager {
                     override fun onPlaybackStateChanged(state: PlaybackState?) {
                         if (state != null) enforce(context, controller)
                     }
-                    override fun onSessionDestroyed() { detach(token) }
+                    override fun onSessionDestroyed() {
+                        detach(token)
+                        syncCollegeMusicPassPlayback(context, subscriptions.values.map { it.controller })
+                    }
                 }
                 runCatching {
                     controller.registerCallback(callback, worker)
@@ -126,6 +134,63 @@ object BackgroundMusicRestrictionManager {
                 }.onFailure { Log.w(TAG, "Session callback unavailable: ${it.javaClass.simpleName}") }
             }
             enforce(context, controller)
+        }
+        syncCollegeMusicPassPlayback(context, controllers)
+    }
+
+    private fun syncCollegeMusicPassPlayback(context: Context, controllers: List<MediaController>) {
+        collegePassRecheck?.let { worker.removeCallbacks(it) }
+        collegePassRecheck = null
+
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val currentPass = CollegeMusicPassManager.getOrRolloverTodayPass(context, nowWall, nowElapsed)
+        if (currentPass.state != CollegeMusicPassManager.PassState.MUSIC_UNLOCKED) {
+            if (currentPass.isAudioActivelyPlaying || currentPass.activeSinceElapsedMs > 0L) {
+                CollegeMusicPassManager.onMusicPlaybackPaused(context, nowWall, nowElapsed)
+            }
+            return
+        }
+
+        val higherLock = runCatching {
+            ExamProtectionManager.isSuspended(context) || FamilyModeManager.isFamilyModeActive(context)
+        }.getOrDefault(false)
+        if (higherLock) {
+            CollegeMusicPassManager.onMusicPlaybackPaused(context, nowWall, nowElapsed)
+            return
+        }
+
+        val activeMusicController = controllers.firstOrNull { ctrl ->
+            val pkg = ctrl.packageName
+            if (pkg !in currentPass.allowedMusicPackages) return@firstOrNull false
+            val pbState = ctrl.playbackState?.state ?: PlaybackState.STATE_NONE
+            if (!MediaRestrictionPolicyEngine.isPlaybackStateActive(pbState)) return@firstOrNull false
+            val policy = MediaRestrictionPolicyEngine.evaluateLivePackage(context, pkg, "PLAYING")
+            !policy.isBlockedOrExpired && policy.authorizationSource == "COLLEGE_MUSIC_PASS"
+        }
+
+        val updated = CollegeMusicPassManager.tickPlayback(
+            context = context,
+            isPlaying = activeMusicController != null,
+            activePackage = activeMusicController?.packageName,
+            nowWallMs = nowWall,
+            nowElapsedMs = nowElapsed
+        )
+
+        if (updated.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED && updated.isAudioActivelyPlaying) {
+            val remSec = updated.remainingSeconds(nowElapsed)
+            val delayMs = if (remSec <= 0L) 250L else minOf(remSec, 5L) * 1000L
+            val runnable = Runnable {
+                collegePassRecheck = null
+                val latest = if (isMediaSessionControlAvailable(context)) {
+                    StrictMediaNotificationListener.getActiveMediaControllers(context)
+                } else {
+                    subscriptions.values.map { it.controller }
+                }
+                syncCollegeMusicPassPlayback(context, latest)
+            }
+            collegePassRecheck = runnable
+            worker.postDelayed(runnable, delayMs)
         }
     }
 
@@ -137,7 +202,12 @@ object BackgroundMusicRestrictionManager {
 
     fun onListenerDisconnected() {
         if (!workerDelegate.isInitialized()) return
-        worker.post { subscriptions.keys.toList().forEach { detach(it) }; enforcer.clear() }
+        worker.post {
+            collegePassRecheck?.let { worker.removeCallbacks(it) }
+            collegePassRecheck = null
+            subscriptions.keys.toList().forEach { detach(it) }
+            enforcer.clear()
+        }
     }
 
     private fun enforce(context: Context, controller: MediaController) {
@@ -160,6 +230,29 @@ object BackgroundMusicRestrictionManager {
             } else null
             val decision = if (authorized) evaluatePackageRestriction(context, pkg) else null
             val shouldBlock = (decision?.isRestricted == true) || (mediaPolicy?.isBlockedOrExpired == true)
+
+            var collegePassRecheckMs: Long? = null
+            if (!shouldBlock && mediaPolicy?.authorizationSource == "COLLEGE_MUSIC_PASS") {
+                val nowWall = System.currentTimeMillis()
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val updatedPass = if (isPlaying) {
+                    CollegeMusicPassManager.tickPlayback(context, true, pkg, nowWall, nowElapsed)
+                } else {
+                    val existing = CollegeMusicPassManager.getOrRolloverTodayPass(context, nowWall, nowElapsed)
+                    if (existing.activePlaybackPackage == pkg && existing.isAudioActivelyPlaying) {
+                        CollegeMusicPassManager.onMusicPlaybackPaused(context, nowWall, nowElapsed)
+                    } else existing
+                }
+                if (isPlaying && updatedPass.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED) {
+                    val remSec = updatedPass.remainingSeconds(nowElapsed)
+                    collegePassRecheckMs = if (remSec <= 0L) 250L else minOf(remSec, 5L) * 1000L
+                }
+            } else if (shouldBlock) {
+                val existing = CollegeMusicPassManager.getOrRolloverTodayPass(context)
+                if (existing.isAudioActivelyPlaying && existing.activePlaybackPackage == pkg) {
+                    CollegeMusicPassManager.onMusicPlaybackPaused(context)
+                }
+            }
 
             val player = object : RestrictedPlaybackEnforcer.Player {
                 override val identity: Any = token
@@ -204,7 +297,9 @@ object BackgroundMusicRestrictionManager {
                     am?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
                 } catch (_: Throwable) {}
             }
-            val nextDelay = result.recheckAfterMs ?: if (shouldBlock && result.status == "STILL_PLAYING") 1000L else null
+            val nextDelay = result.recheckAfterMs
+                ?: collegePassRecheckMs
+                ?: if (shouldBlock && result.status == "STILL_PLAYING") 1000L else null
             nextDelay?.let { delay ->
                 val check = Runnable { rechecks.remove(token); enforce(context, controller) }
                 rechecks[token] = check
@@ -223,6 +318,10 @@ object BackgroundMusicRestrictionManager {
             checkQueued.set(false)
             if (!isMediaSessionControlAvailable(app)) {
                 subscriptions.keys.toList().forEach { detach(it) }
+                val am = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                if (am?.isMusicActive != true) {
+                    CollegeMusicPassManager.onMusicPlaybackPaused(app)
+                }
                 return@post
             }
             reconcile(app, StrictMediaNotificationListener.getActiveMediaControllers(app))

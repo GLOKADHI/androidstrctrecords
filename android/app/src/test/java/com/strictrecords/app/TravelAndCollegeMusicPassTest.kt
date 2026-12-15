@@ -156,4 +156,140 @@ class TravelAndCollegeMusicPassTest {
         assertNotNull(CollegeMusicPassManager.buildCollegeMusicPassCard(context) {})
         assertNotNull(TravelModeManager.buildTravelModeCard(context, {}, {}))
     }
+
+    @Test
+    fun verifiedCollegePassUnlocksPlaybackInPolicyEnginesAndRelocksOnExit() {
+        val db = StrictRecordsLocalDb.getInstance(context)
+        val today = db.nowDate()
+        // Baseline (score 0, not verified): Spotify, YouTube Music, and YouTube are restricted
+        val beforeSpotifyRule = DisciplineScoringRules.evaluateRestrictionDecision(
+            score = 0,
+            packageNameOrApp = "com.spotify.music",
+            context = context,
+            db = db
+        )
+        assertTrue(beforeSpotifyRule.isRestricted)
+        val beforeSpotifyMedia = MediaRestrictionPolicyEngine.evaluateLivePackage(context, "com.spotify.music", "PLAYING")
+        assertTrue(beforeSpotifyMedia.isBlockedOrExpired)
+        val beforeYtMusicMedia = MediaRestrictionPolicyEngine.evaluateLivePackage(context, "com.google.android.apps.youtube.music", "PLAYING")
+        assertTrue(beforeYtMusicMedia.isBlockedOrExpired)
+
+        // Verify inside college geofence -> unlocks 120-min playback-only music pass in BOTH engines
+        CollegeMusicPassManager.onCollegeLocationVerified(
+            context = context,
+            collegePlaceId = "place_college_sathyabama",
+            childUid = "child_test"
+        )
+
+        val unlockedSpotifyRule = DisciplineScoringRules.evaluateRestrictionDecision(
+            score = 0,
+            packageNameOrApp = "com.spotify.music",
+            context = context,
+            db = db
+        )
+        assertFalse(unlockedSpotifyRule.isRestricted)
+        assertEquals("COLLEGE_MUSIC_PASS_ACTIVE", unlockedSpotifyRule.scoreEligibility)
+
+        val unlockedSpotifyMedia = MediaRestrictionPolicyEngine.evaluateLivePackage(context, "com.spotify.music", "PLAYING")
+        assertTrue(unlockedSpotifyMedia.isPermitted)
+        assertEquals("COLLEGE_MUSIC_PASS", unlockedSpotifyMedia.authorizationSource)
+
+        val unlockedYtMusicMedia = MediaRestrictionPolicyEngine.evaluateLivePackage(context, "com.google.android.apps.youtube.music", "PLAYING")
+        assertTrue(unlockedYtMusicMedia.isPermitted)
+        assertEquals("COLLEGE_MUSIC_PASS", unlockedYtMusicMedia.authorizationSource)
+
+        // Non-music apps remain restricted (College Pass is playback-only for music)
+        val ytVideoRule = DisciplineScoringRules.evaluateRestrictionDecision(
+            score = 0,
+            packageNameOrApp = "com.google.android.youtube",
+            context = context,
+            db = db
+        )
+        assertTrue(ytVideoRule.isRestricted)
+
+        // Leaving college pauses pass and immediately restores restriction
+        CollegeMusicPassManager.pausePass(
+            context = context,
+            reason = "Left registered college geofence",
+            newState = CollegeMusicPassManager.PassState.OUTSIDE_COLLEGE
+        )
+        val pausedSpotifyRule = DisciplineScoringRules.evaluateRestrictionDecision(
+            score = 0,
+            packageNameOrApp = "com.spotify.music",
+            context = context,
+            db = db
+        )
+        assertTrue(pausedSpotifyRule.isRestricted)
+        val pausedYtMusicMedia = MediaRestrictionPolicyEngine.evaluateLivePackage(context, "com.google.android.apps.youtube.music", "PLAYING")
+        assertTrue(pausedYtMusicMedia.isBlockedOrExpired)
+        assertEquals(today, db.nowDate())
+    }
+
+    @Test
+    fun collegeMusicPassDecrementsUnderFrequentSubSecondTicksAndAppSwitches() {
+        val day1Wall = 1797220000000L
+        val e0 = 500_000L
+
+        CollegeMusicPassManager.onCollegeLocationVerified(
+            context = context,
+            collegePlaceId = "sathyabama_college",
+            childUid = "child_1",
+            nowWallMs = day1Wall,
+            nowElapsedMs = e0
+        )
+
+        // Simulate 20 ticks at 500ms intervals (10 seconds total) while Spotify is playing
+        var t = e0
+        for (i in 0..20) {
+            CollegeMusicPassManager.tickPlayback(
+                context = context,
+                isPlaying = true,
+                activePackage = "com.spotify.music",
+                nowWallMs = day1Wall + (t - e0),
+                nowElapsedMs = t
+            )
+            t += 500L
+        }
+        val after10s = CollegeMusicPassManager.getOrRolloverTodayPass(context, day1Wall + 10_000L, e0 + 10_000L)
+        assertEquals(10L, after10s.usedSeconds)
+        assertEquals(7190L, after10s.remainingSeconds(e0 + 10_000L))
+        assertEquals("01:59:50", CollegeMusicPassManager.formatDurationHms(after10s.remainingSeconds(e0 + 10_000L)))
+
+        // Switch immediately to YouTube Music for 5 more seconds -> total 15s, no double counting
+        val eSwitch = e0 + 10_500L
+        CollegeMusicPassManager.tickPlayback(context, true, "com.google.android.apps.youtube.music", day1Wall + 10_500L, eSwitch)
+        val eAfter15s = e0 + 15_000L
+        val after15s = CollegeMusicPassManager.tickPlayback(context, true, "com.google.android.apps.youtube.music", day1Wall + 15_000L, eAfter15s)
+        assertEquals(15L, after15s.usedSeconds)
+        assertEquals(7185L, after15s.remainingSeconds(eAfter15s))
+
+        // App open without playback (isPlaying = false) pauses accounting
+        val paused = CollegeMusicPassManager.tickPlayback(context, false, "com.google.android.apps.youtube.music", day1Wall + 15_000L, eAfter15s)
+        assertFalse(paused.isAudioActivelyPlaying)
+        assertEquals(15L, paused.usedSeconds)
+        assertEquals(7185L, paused.remainingSeconds(eAfter15s + 60_000L))
+
+        // Start again, then leave college -> pausePass clears isAudioActivelyPlaying
+        CollegeMusicPassManager.tickPlayback(context, true, "com.spotify.music", day1Wall + 75_000L, eAfter15s + 60_000L)
+        val exited = CollegeMusicPassManager.pausePass(
+            context = context,
+            reason = "Left college geofence",
+            newState = CollegeMusicPassManager.PassState.OUTSIDE_COLLEGE,
+            nowWallMs = day1Wall + 80_000L,
+            nowElapsedMs = eAfter15s + 65_000L
+        )
+        assertFalse(exited.isAudioActivelyPlaying)
+        assertEquals(20L, exited.usedSeconds)
+
+        // Re-verify college -> must NOT start consuming until audio actually plays
+        val reVerified = CollegeMusicPassManager.onCollegeLocationVerified(
+            context = context,
+            collegePlaceId = "sathyabama_college",
+            childUid = "child_1",
+            nowWallMs = day1Wall + 90_000L,
+            nowElapsedMs = eAfter15s + 75_000L
+        )
+        assertFalse(reVerified.isAudioActivelyPlaying)
+        assertEquals(7180L, reVerified.remainingSeconds(eAfter15s + 135_000L))
+    }
 }

@@ -210,6 +210,8 @@ object MediaRestrictionPolicyEngine {
         authorizationSource: String,
         rewardExpiryMs: Long = 0L,
         isGymMusicAllowed: Boolean = false,
+        isCollegeMusicPassAllowed: Boolean = false,
+        collegeMusicPassRemainingSec: Long = 0L,
         isEducationalVideoAllowed: Boolean = false,
         educationalRemainingSec: Int = 0,
         isRemoteExplicitlyLocked: Boolean = false,
@@ -391,6 +393,27 @@ object MediaRestrictionPolicyEngine {
             )
         }
 
+        // 3B. Check active College-Verified 120-minute Music Pass (playback-only)
+        if (isCollegeMusicPassAllowed && category == "MUSIC" && collegeMusicPassRemainingSec > 0L) {
+            val expMs = nowMs + (collegeMusicPassRemainingSec * 1000L)
+            lastActiveEntitlementByPkg[cleanPkg] = expMs
+            return MediaPermissionEvaluation(
+                decision = DECISION_TEMPORARILY_ALLOWED,
+                packageName = cleanPkg,
+                mediaCategory = category,
+                mediaState = mediaState,
+                sessionPhase = normPhase,
+                pointsBalance = pointsBalance,
+                requiredPoints = requiredPointsThreshold,
+                activeReward = true,
+                authorizationSource = "COLLEGE_MUSIC_PASS",
+                policyVersion = POLICY_VERSION,
+                expiryTimestampMs = expMs,
+                reason = "Allowed by active College Music Pass (${collegeMusicPassRemainingSec / 60L}m remaining).",
+                eventCode = EVENT_AUTHORIZED_MEDIA_ALLOWED
+            )
+        }
+
         // 4. Check approved Educational Video entitlement (YouTube)
         if (isEducationalVideoAllowed && cleanPkg in VIDEO_AND_OTT_PACKAGES && educationalRemainingSec > 0) {
             val expMs = nowMs + (educationalRemainingSec * 1000L)
@@ -556,12 +579,36 @@ object MediaRestrictionPolicyEngine {
 
         val isRemoteExplicitlyLocked = baseDecision.isRestricted &&
             baseDecision.reason.contains("PC Control Center", ignoreCase = true)
+        val collegePassHigherLock = strictActive ||
+            runCatching { ExamProtectionManager.isSuspended(app) }.getOrDefault(false) ||
+            isRemoteExplicitlyLocked
+        val nowElapsedMs = android.os.SystemClock.elapsedRealtime()
+        val collegePassAllowed = CollegeMusicPassManager.isPackageUnlockedByCollegePass(
+            context = app,
+            packageName = packageName,
+            higherPriorityRestrictionActive = collegePassHigherLock,
+            nowWallMs = nowMs,
+            nowElapsedMs = nowElapsedMs
+        )
+        val collegePassRemainingSec = if (collegePassAllowed) {
+            CollegeMusicPassManager.getOrRolloverTodayPass(app, nowMs, nowElapsedMs).remainingSeconds(nowElapsedMs)
+        } else {
+            0L
+        }
+
+        val effectiveRequiredThreshold = when {
+            baseDecision.requiredScore > 0 -> baseDecision.requiredScore
+            packageName in MUSIC_PACKAGES -> 60
+            isMediaOrVideoPackage(packageName) -> 80
+            else -> 0
+        }
 
         val authSource = when {
             eduAllowed && packageName in VIDEO_AND_OTT_PACKAGES -> "EDUCATIONAL_VIDEO"
             gymMusicAllowed && packageName in GYM_ALLOWED_MUSIC_PACKAGES -> "GYM_MODE_MUSIC"
+            collegePassAllowed -> "COLLEGE_MUSIC_PASS"
             ytActive -> "YOUTUBE_REWARD"
-            score >= baseDecision.requiredScore -> "EARNED_SCORE_THRESHOLD"
+            effectiveRequiredThreshold > 0 && score >= effectiveRequiredThreshold -> "EARNED_SCORE_THRESHOLD"
             else -> "NONE"
         }
 
@@ -574,10 +621,12 @@ object MediaRestrictionPolicyEngine {
             authorizationSource = authSource,
             rewardExpiryMs = rewardExpiryMs,
             isGymMusicAllowed = gymMusicAllowed,
+            isCollegeMusicPassAllowed = collegePassAllowed,
+            collegeMusicPassRemainingSec = collegePassRemainingSec,
             isEducationalVideoAllowed = eduAllowed,
             educationalRemainingSec = eduRemainingSec,
             isRemoteExplicitlyLocked = isRemoteExplicitlyLocked,
-            requiredPointsThreshold = baseDecision.requiredScore,
+            requiredPointsThreshold = effectiveRequiredThreshold,
             nowMs = nowMs
         )
     }

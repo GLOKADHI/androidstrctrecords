@@ -131,6 +131,15 @@ data class HydrationSubmission(
     }
 }
 
+enum class WaterAnalysisState {
+    IDLE,
+    PROCESSING,
+    AWAITING_CONFIRMATION,
+    UNCLEAR_NEEDS_MANUAL,
+    FAILED,
+    CONFIRMED
+}
+
 data class GemmaHydrationDecision(
     val submissionId: String,
     val hourlySlotId: String,
@@ -142,7 +151,14 @@ data class GemmaHydrationDecision(
     val confidence: String,
     val explanation: String,
     val warnings: List<String> = emptyList(),
-    val pointsAwarded: Int = 0
+    val pointsAwarded: Int = 0,
+    val isDrinkingWater: Boolean = waterVisible,
+    val containerType: String = "GLASS",
+    val estimatedMl: Int = 250,
+    val estimatedGlasses: Int = 1,
+    val analysisState: WaterAnalysisState = WaterAnalysisState.AWAITING_CONFIRMATION,
+    val provider: String = "BACKEND_GEMMA",
+    val errorMessage: String? = null
 ) {
     companion object {
         fun fromJsonObject(obj: JSONObject): GemmaHydrationDecision {
@@ -155,18 +171,52 @@ data class GemmaHydrationDecision(
                     warningsList.add(warnArray.optString(i))
                 }
             }
+            val validationStatus = HydrationValidationStatus.fromString(obj.optString("validation_status", "NEEDS_REVIEW"))
+            val waterVisible = beforeObj?.optBoolean("water_visible", false) ?: obj.optBoolean("is_drinking_water", false)
+            val isDrinkingWater = obj.optBoolean("is_drinking_water", waterVisible)
+            val confidence = obj.optString("confidence", "MEDIUM").uppercase()
+            val containerType = obj.optString("container_type", "GLASS").ifBlank { "GLASS" }.uppercase()
+            val rawGlasses = obj.optInt("estimated_glasses", 0)
+            val rawMl = obj.optInt("estimated_ml", 0)
+            val estimatedMl = when {
+                rawMl in 50..2000 -> rawMl
+                rawGlasses in 1..4 -> rawGlasses * 250
+                else -> 250
+            }
+            val estimatedGlasses = when {
+                rawGlasses in 1..4 -> rawGlasses
+                else -> kotlin.math.round(estimatedMl / 250.0).toInt().coerceIn(1, 4)
+            }
+            val provider = obj.optString("provider", "BACKEND_GEMMA").ifBlank { "BACKEND_GEMMA" }
+            val errorMessage = obj.optString("error_message", "").ifBlank { null }
+            val explicitState = obj.optString("analysis_state", "").uppercase()
+            val analysisState = when {
+                explicitState.isNotBlank() -> runCatching { WaterAnalysisState.valueOf(explicitState) }
+                    .getOrDefault(WaterAnalysisState.AWAITING_CONFIRMATION)
+                !errorMessage.isNullOrBlank() -> WaterAnalysisState.FAILED
+                validationStatus == HydrationValidationStatus.APPROVED && isDrinkingWater && confidence != "LOW" ->
+                    WaterAnalysisState.AWAITING_CONFIRMATION
+                else -> WaterAnalysisState.UNCLEAR_NEEDS_MANUAL
+            }
             return GemmaHydrationDecision(
                 submissionId = obj.optString("submission_id"),
                 hourlySlotId = obj.optString("hourly_slot_id"),
-                validationStatus = HydrationValidationStatus.fromString(obj.optString("validation_status", "NEEDS_REVIEW")),
-                waterVisible = beforeObj?.optBoolean("water_visible", false) ?: false,
+                validationStatus = validationStatus,
+                waterVisible = waterVisible,
                 glassEmpty = afterObj?.optBoolean("glass_empty_or_substantially_empty", false) ?: false,
                 sameGlassConsistency = obj.optString("same_glass_consistency", "MEDIUM"),
                 sequenceConsistency = obj.optString("sequence_consistency", "UNCERTAIN"),
-                confidence = obj.optString("confidence", "MEDIUM"),
+                confidence = confidence,
                 explanation = obj.optString("explanation", ""),
                 warnings = warningsList,
-                pointsAwarded = obj.optInt("points_awarded", 0)
+                pointsAwarded = obj.optInt("points_awarded", 0),
+                isDrinkingWater = isDrinkingWater,
+                containerType = containerType,
+                estimatedMl = estimatedMl,
+                estimatedGlasses = estimatedGlasses,
+                analysisState = analysisState,
+                provider = provider,
+                errorMessage = errorMessage
             )
         }
     }

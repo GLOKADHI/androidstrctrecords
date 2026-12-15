@@ -22,6 +22,8 @@ object HealthEyeCycleManager {
     private const val PREFS_NAME = "health_eye_cycle_manager_v1"
     private const val KEY_CYCLES_JSON = "cycles_json"
     private const val KEY_QUEUE_JSON = "evidence_queue_json"
+    const val DATE_RECONCILIATION_REQUIRED = "Date reconciliation required"
+    private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
 
     enum class SourceApp(val packageName: String, val displayName: String) {
         MI_FITNESS("com.xiaomi.wearable", "Mi Fitness"),
@@ -206,6 +208,36 @@ object HealthEyeCycleManager {
     }
 
     fun validatedDeviceTimeZone(): TimeZone = TimeZone.getDefault()
+
+    /**
+     * Resolves an evidence item's original local capture date (YYYY-MM-DD).
+     * Never substitutes today's date when an item is undatable; returns null so callers
+     * can display [DATE_RECONCILIATION_REQUIRED].
+     */
+    fun resolveCaptureDateIso(
+        rawDateIso: String?,
+        capturedAtMs: Long,
+        timeZone: TimeZone = validatedDeviceTimeZone()
+    ): String? {
+        val cleaned = rawDateIso?.trim().orEmpty()
+        if (ISO_DATE_REGEX.matches(cleaned)) return cleaned
+        if (capturedAtMs > 946684800000L) { // after 2000-01-01T00:00:00Z
+            return localDateIso(capturedAtMs, timeZone)
+        }
+        return null
+    }
+
+    fun getPendingUploadsFromToday(
+        context: Context,
+        todayIso: String = localDateIso()
+    ): List<QueuedHealthEvidence> =
+        getPendingUploads(context).filter { it.collectionDateIso == todayIso }
+
+    fun getPendingUploadsFromPreviousDays(
+        context: Context,
+        todayIso: String = localDateIso()
+    ): List<QueuedHealthEvidence> =
+        getPendingUploads(context).filter { it.collectionDateIso != todayIso }
 
     data class DailyCounters(
         val collectionDateIso: String,

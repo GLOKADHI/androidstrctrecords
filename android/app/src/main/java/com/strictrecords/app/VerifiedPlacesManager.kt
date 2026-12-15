@@ -1109,37 +1109,53 @@ object VerifiedPlacesManager {
             return
         }
         val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val fusedEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching { lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)
         val gpsEnabled = fineGranted && runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)
         val netEnabled = runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)
-        val provider = when {
-            gpsEnabled -> LocationManager.GPS_PROVIDER
-            netEnabled -> LocationManager.NETWORK_PROVIDER
-            else -> null
+        val enabledProviders = buildList {
+            if (fusedEnabled) add(LocationManager.FUSED_PROVIDER)
+            if (gpsEnabled) add(LocationManager.GPS_PROVIDER)
+            if (netEnabled) add(LocationManager.NETWORK_PROVIDER)
+        }
+        val provider = enabledProviders.firstOrNull()
+
+        fun isFreshValid(loc: Location?): Boolean {
+            if (loc == null || !loc.hasAccuracy()) return false
+            val age = System.currentTimeMillis() - loc.time
+            return age in 0..MAX_FIX_AGE_MS
+        }
+
+        fun pickBestLocation(candidates: List<Location>): Location? {
+            val fresh = candidates.filter { isFreshValid(it) }
+            val nonMocked = fresh.filter { !isLocationMocked(it) }
+            return if (nonMocked.isNotEmpty()) {
+                nonMocked.minByOrNull { it.accuracy }
+            } else {
+                fresh.firstOrNull()
+            }
         }
 
         fun freshLastKnownOrNull(targetProvider: String? = null): Location? {
-            val now = System.currentTimeMillis()
             val list = if (targetProvider != null) {
                 listOfNotNull(runCatching { lm.getLastKnownLocation(targetProvider) }.getOrNull())
             } else {
                 listOfNotNull(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) runCatching { lm.getLastKnownLocation(LocationManager.FUSED_PROVIDER) }.getOrNull() else null,
                     if (fineGranted) runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull() else null,
                     runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
                 )
             }
-            return list
-                .filter { now - it.time in 0..MAX_FIX_AGE_MS && it.hasAccuracy() }
-                .minByOrNull { it.accuracy }
+            return pickBestLocation(list)
         }
 
         val cachedBest = freshLastKnownOrNull()
-        if (cachedBest != null) {
-            val mocked = isLocationMocked(cachedBest)
+        if (cachedBest != null && !isLocationMocked(cachedBest) && cachedBest.accuracy <= 65f) {
             val acc = cachedBest.accuracy.toDouble()
-            val vState = when {
-                mocked -> PlaceValidationState.LOCATION_OUTSIDE_GEOFENCE
-                acc > configuredMaxGpsAccuracyMeters(context) -> PlaceValidationState.GPS_ACCURACY_INSUFFICIENT
-                else -> PlaceValidationState.GPS_FIX_RECEIVED
+            val vState = if (acc > configuredMaxGpsAccuracyMeters(context)) {
+                PlaceValidationState.GPS_ACCURACY_INSUFFICIENT
+            } else {
+                PlaceValidationState.GPS_FIX_RECEIVED
             }
             onResult(
                 ForegroundGpsFixResult(
@@ -1151,13 +1167,37 @@ object VerifiedPlacesManager {
                     capturedAtMs = cachedBest.time,
                     capturedAtUtc = formatUtcNowIso(),
                     validationState = vState,
-                    statusMessage = if (mocked) "MOCK LOCATION DETECTED — disable mock GPS providers." else "Fresh GPS fix acquired via ${cachedBest.provider ?: "LocationManager"} (±${acc.toInt()}m).",
-                    isMockLocation = mocked
+                    statusMessage = "Fresh GPS fix acquired via ${cachedBest.provider ?: "LocationManager"} (±${acc.toInt()}m).",
+                    isMockLocation = false
                 )
             )
             return
         }
         if (provider == null) {
+            if (cachedBest != null) {
+                val mocked = isLocationMocked(cachedBest)
+                val acc = cachedBest.accuracy.toDouble()
+                val vState = when {
+                    mocked -> PlaceValidationState.LOCATION_OUTSIDE_GEOFENCE
+                    acc > configuredMaxGpsAccuracyMeters(context) -> PlaceValidationState.GPS_ACCURACY_INSUFFICIENT
+                    else -> PlaceValidationState.GPS_FIX_RECEIVED
+                }
+                onResult(
+                    ForegroundGpsFixResult(
+                        permissionDenied = false,
+                        latitude = cachedBest.latitude,
+                        longitude = cachedBest.longitude,
+                        accuracyMeters = acc,
+                        provider = cachedBest.provider ?: "cached_fresh",
+                        capturedAtMs = cachedBest.time,
+                        capturedAtUtc = formatUtcNowIso(),
+                        validationState = vState,
+                        statusMessage = if (mocked) "MOCK LOCATION DETECTED — disable mock GPS providers." else "Cached fresh fix (${cachedBest.provider ?: "LocationManager"}, ±${acc.toInt()}m).",
+                        isMockLocation = mocked
+                    )
+                )
+                return
+            }
             onResult(
                 ForegroundGpsFixResult(
                     permissionDenied = false,
@@ -1176,10 +1216,28 @@ object VerifiedPlacesManager {
 
         val handler = Handler(Looper.getMainLooper())
         var completed = false
+        var bestLiveNonMocked: Location? = null
+        var sawMockedFix: Location? = null
+        val activeSignals = mutableListOf<CancellationSignal>()
+        val activeListeners = mutableListOf<LocationListener>()
+        var refinementRunnable: Runnable? = null
+        var timeoutRunnable: Runnable? = null
+
+        fun cleanupLocationRequests() {
+            refinementRunnable?.let { handler.removeCallbacks(it) }
+            timeoutRunnable?.let { handler.removeCallbacks(it) }
+            activeSignals.forEach { sig -> runCatching { sig.cancel() } }
+            activeSignals.clear()
+            activeListeners.forEach { l -> runCatching { lm.removeUpdates(l) } }
+            activeListeners.clear()
+        }
+
         fun finishWith(loc: Location?) {
             if (completed) return
             completed = true
-            val validFresh = loc?.takeIf { System.currentTimeMillis() - it.time <= MAX_FIX_AGE_MS && it.hasAccuracy() }
+            cleanupLocationRequests()
+            val candidate = loc ?: bestLiveNonMocked ?: cachedBest ?: sawMockedFix
+            val validFresh = candidate?.takeIf { isFreshValid(it) }
             if (validFresh == null) {
                 onResult(
                     ForegroundGpsFixResult(
@@ -1187,11 +1245,11 @@ object VerifiedPlacesManager {
                         latitude = null,
                         longitude = null,
                         accuracyMeters = null,
-                        provider = provider,
+                        provider = enabledProviders.joinToString("+"),
                         capturedAtMs = System.currentTimeMillis(),
                         capturedAtUtc = formatUtcNowIso(),
                         validationState = PlaceValidationState.GPS_UNAVAILABLE,
-                        statusMessage = "GPS_UNAVAILABLE — no fresh (<2 min) device coordinate fix received."
+                        statusMessage = "GPS_UNAVAILABLE — no fresh (<2 min) device coordinate fix received (${enabledProviders.joinToString("/")})."
                     )
                 )
             } else {
@@ -1219,43 +1277,72 @@ object VerifiedPlacesManager {
             }
         }
 
+        var remainingResponses = enabledProviders.size
+        fun onProviderCandidate(loc: Location?) {
+            if (completed) return
+            remainingResponses = (remainingResponses - 1).coerceAtLeast(0)
+            if (loc != null && isFreshValid(loc)) {
+                if (isLocationMocked(loc)) {
+                    if (sawMockedFix == null) sawMockedFix = loc
+                } else {
+                    val prev = bestLiveNonMocked
+                    if (prev == null || loc.accuracy < prev.accuracy) {
+                        bestLiveNonMocked = loc
+                    }
+                    // Complete immediately once we get a crisp high-accuracy fix; otherwise allow 1.8s
+                    // for another active provider (e.g. GPS/Fused) to refine a coarse Network fix indoors.
+                    if (loc.accuracy <= 65f || ((loc.provider == LocationManager.GPS_PROVIDER || loc.provider == LocationManager.FUSED_PROVIDER) && loc.accuracy <= 100f)) {
+                        finishWith(bestLiveNonMocked)
+                        return
+                    } else if (refinementRunnable == null) {
+                        val refine = Runnable { finishWith(bestLiveNonMocked ?: freshLastKnownOrNull()) }
+                        refinementRunnable = refine
+                        handler.postDelayed(refine, 1800L)
+                    }
+                }
+            }
+            if (remainingResponses == 0) {
+                finishWith(bestLiveNonMocked ?: freshLastKnownOrNull() ?: sawMockedFix)
+            }
+        }
+
+        val overallTimeout = Runnable {
+            finishWith(bestLiveNonMocked ?: freshLastKnownOrNull() ?: sawMockedFix)
+        }
+        timeoutRunnable = overallTimeout
+        handler.postDelayed(overallTimeout, 10_000L)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val cancelSignal = CancellationSignal()
-            handler.postDelayed({
-                if (!completed) {
-                    cancelSignal.cancel()
-                    finishWith(freshLastKnownOrNull(provider))
+            for (p in enabledProviders) {
+                val cancelSignal = CancellationSignal()
+                activeSignals.add(cancelSignal)
+                runCatching {
+                    lm.getCurrentLocation(p, cancelSignal, context.mainExecutor) { loc ->
+                        onProviderCandidate(loc)
+                    }
+                }.onFailure {
+                    onProviderCandidate(null)
                 }
-            }, 6000L)
-            runCatching {
-                lm.getCurrentLocation(provider, cancelSignal, context.mainExecutor) { loc ->
-                    finishWith(loc ?: freshLastKnownOrNull(provider))
-                }
-            }.onFailure {
-                finishWith(freshLastKnownOrNull(provider))
             }
         } else {
-            @Suppress("DEPRECATION")
-            val listener = object : LocationListener {
-                override fun onLocationChanged(location: Location) {
-                    runCatching { lm.removeUpdates(this) }
-                    finishWith(location)
-                }
-                override fun onStatusChanged(p: String?, status: Int, extras: Bundle?) {}
-                override fun onProviderEnabled(p: String) {}
-                override fun onProviderDisabled(p: String) {}
-            }
-            handler.postDelayed({
-                if (!completed) {
-                    runCatching { lm.removeUpdates(listener) }
-                    finishWith(freshLastKnownOrNull(provider))
-                }
-            }, 6000L)
-            runCatching {
+            for (p in enabledProviders) {
                 @Suppress("DEPRECATION")
-                lm.requestSingleUpdate(provider, listener, Looper.getMainLooper())
-            }.onFailure {
-                finishWith(freshLastKnownOrNull(provider))
+                val listener = object : LocationListener {
+                    override fun onLocationChanged(location: Location) {
+                        runCatching { lm.removeUpdates(this) }
+                        onProviderCandidate(location)
+                    }
+                    override fun onStatusChanged(pName: String?, status: Int, extras: Bundle?) {}
+                    override fun onProviderEnabled(pName: String) {}
+                    override fun onProviderDisabled(pName: String) {}
+                }
+                activeListeners.add(listener)
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    lm.requestSingleUpdate(p, listener, Looper.getMainLooper())
+                }.onFailure {
+                    onProviderCandidate(null)
+                }
             }
         }
     }

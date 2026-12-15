@@ -913,6 +913,23 @@ object DisciplineScoringRules {
             else db?.isGymModeMusicAllowed() ?: (context?.let { runCatching { StrictRecordsLocalDb.getInstance(it).isGymModeMusicAllowed() }.getOrDefault(false) } ?: false)
         } else false
 
+        // College Music Pass (120m daily playback-only allowance while verified at college):
+        val strictOrExamRestrictionActive = context != null && (
+            AndroidStrictMonitoringService.isServiceRunning ||
+                runCatching { (db ?: StrictRecordsLocalDb.getInstance(context)).isStrictSessionActive() }.getOrDefault(false) ||
+                runCatching { ExamProtectionManager.isSuspended(context) }.getOrDefault(false)
+            )
+        val collegePassCandidatePkgs = if (packageNameOrApp.contains('.')) listOf(packageNameOrApp) else target.patterns
+        val isCollegeMusicPassPermitted = if (context != null && musicTarget) {
+            collegePassCandidatePkgs.any {
+                CollegeMusicPassManager.isPackageUnlockedByCollegePass(
+                    context = context,
+                    packageName = it,
+                    higherPriorityRestrictionActive = strictOrExamRestrictionActive
+                )
+            }
+        } else false
+
         // Emergency Travel Mode:
         // Permits travel, cab, and navigation tools during active approved emergency travel
         val isTravelModePermitted = if (target.key in setOf("maps", "uber", "ola", "rapido", "navigation", "transport")) {
@@ -931,7 +948,7 @@ object DisciplineScoringRules {
         val independentLock = youtubeReward && if (context != null) {
             (db ?: StrictRecordsLocalDb.getInstance(context)).rewardIndependentRestriction(target.key, hasRemoteLock && requestedLockOn)
         } else hasRemoteLock && requestedLockOn
-        val isRestricted = if (independentLock) true else if (isGymModePermitted || isTravelModePermitted || youtubeReward || isEducationalVideoAllowed || marketplacePass.first || approvedTempPerm.first) false else isExplicitlyLocked
+        val isRestricted = if (independentLock) true else if (isGymModePermitted || isCollegeMusicPassPermitted || isTravelModePermitted || youtubeReward || isEducationalVideoAllowed || marketplacePass.first || approvedTempPerm.first) false else isExplicitlyLocked
         val action = if (isRestricted) "RESTRICTED" else "ALLOWED"
         val reason = if (independentLock) {
             "Independent app restriction remains enabled"
@@ -945,6 +962,13 @@ object DisciplineScoringRules {
             "Early Proof Entertainment Reward active; actual points: $score"
         } else if (isGymModePermitted) {
             "Unlocked by active GYM Mode music session"
+        } else if (isCollegeMusicPassPermitted) {
+            val remMin = runCatching {
+                val nowEl = android.os.SystemClock.elapsedRealtime()
+                CollegeMusicPassManager.getOrRolloverTodayPass(context!!, System.currentTimeMillis(), nowEl)
+                    .remainingSeconds(nowEl) / 60L
+            }.getOrDefault(0L)
+            "Unlocked by College Music Pass (${remMin}m remaining)"
         } else if (isTravelModePermitted) {
             "Unlocked by active Emergency Travel session"
         } else if (isRestricted) {
@@ -955,7 +979,7 @@ object DisciplineScoringRules {
             else if (scoreManaged) "Unlocked by earned score ($score/$targetThreshold)" else "Unlocked by PC Control Center or score threshold"
         }
 
-        val scoreEligibilityState = if (marketplacePass.first) "MARKETPLACE_PASS_ACTIVE" else if (approvedTempPerm.first) "TEMP_PERMISSION_APPROVED" else if (youtubeReward) "YOUTUBE_REWARD_ACTIVE" else if (isGymModePermitted) "GYM_MODE_UNLOCKED" else if (accessScore >= targetThreshold) "ELIGIBLE" else "BELOW_THRESHOLD"
+        val scoreEligibilityState = if (marketplacePass.first) "MARKETPLACE_PASS_ACTIVE" else if (approvedTempPerm.first) "TEMP_PERMISSION_APPROVED" else if (youtubeReward) "YOUTUBE_REWARD_ACTIVE" else if (isGymModePermitted) "GYM_MODE_UNLOCKED" else if (isCollegeMusicPassPermitted) "COLLEGE_MUSIC_PASS_ACTIVE" else if (accessScore >= targetThreshold) "ELIGIBLE" else "BELOW_THRESHOLD"
         val restrictionConfigState = if (requestedLockOn) "ON" else "OFF"
 
         val enforcementResult = when {

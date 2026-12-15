@@ -920,13 +920,7 @@ object DietAndHealthUi {
                         )
                     }
                     DietHealthDashboardState.HydrationDisplayStatus.SUBMITTED -> {
-                        slotPanel.addView(
-                            tv(
-                                "2/2 water photos submitted and awaiting backend/Gemma verification.",
-                                11.5f,
-                                WARNING
-                            )
-                        )
+                        renderSubmittedHydrationReviewPanel(slotPanel, activeSlot)
                     }
                     else -> {
                         // Hydration Method Selector: Transparent Bottle / Glass vs Live Drinking Capture (Opaque / Verified Place)
@@ -1455,21 +1449,294 @@ object DietAndHealthUi {
                     )
                     isHydrationSubmitting = false
                     res.onSuccess { decision ->
-                        if (decision.validationStatus.name == "ACCEPTED" || decision.validationStatus.name == "APPROVED") {
-                            pendingWaterVerifiedPulse = true
+                        val msg = if (decision.analysisState == WaterAnalysisState.AWAITING_CONFIRMATION) {
+                            "AI estimate ready: ${decision.estimatedGlasses} glass (${decision.estimatedMl} ml). Tap Confirm Result to save."
+                        } else {
+                            "Water intake could not be confidently estimated. Confirm quantity or retry analysis."
                         }
-                        Toast.makeText(
-                            activity,
-                            "Hydration ${decision.validationStatus.name}: ${decision.explanation}",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
                     }.onFailure { err ->
                         pendingWaterVerifiedPulse = false
-                        Toast.makeText(activity, err.message ?: "Hydration submission failed.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(activity, err.message ?: "Hydration analysis failed. Retry or confirm manually.", Toast.LENGTH_LONG).show()
                     }
                     loadDraft()
                     renderAll(animate = true)
                 }
+            }
+        }
+
+        private fun renderSubmittedHydrationReviewPanel(slotPanel: LinearLayout, activeSlot: HydrationSlot) {
+            val job = HydrationManager.getOrHydrateAnalysisJob(activity, activeSlot.slotId)
+            val isProcessing = isHydrationSubmitting || job?.state == WaterAnalysisState.PROCESSING
+
+            if (isProcessing) {
+                val progressText = hydrationProgressLog.lastOrNull()
+                    ?: job?.statusText
+                    ?: "Analyzing water photos with Gemma Vision..."
+                slotPanel.addView(
+                    tv(
+                        "Analyzing water intake…",
+                        12.5f,
+                        WATER_BLUE,
+                        bold = true
+                    ).apply { setPadding(0, 0, 0, dp(4)) }
+                )
+                slotPanel.addView(
+                    tv(
+                        progressText,
+                        11.5f,
+                        TEXT_SECONDARY
+                    ).apply { setPadding(0, 0, 0, dp(8)) }
+                )
+                return
+            }
+
+            val decision = job?.decision
+            val isUnclearOrFailed = decision == null ||
+                job?.state == WaterAnalysisState.UNCLEAR_NEEDS_MANUAL ||
+                job?.state == WaterAnalysisState.FAILED
+
+            if (isUnclearOrFailed) {
+                slotPanel.addView(
+                    tv(
+                        "Water intake could not be confidently estimated.",
+                        12.5f,
+                        WARNING,
+                        bold = true
+                    ).apply { setPadding(0, 0, 0, dp(4)) }
+                )
+                val detail = job?.errorMessage
+                    ?: decision?.errorMessage
+                    ?: decision?.explanation?.takeIf { it.isNotBlank() && it != "Water intake could not be confidently estimated." }
+                    ?: "Confirm the quantity you drank below or retry AI analysis."
+                slotPanel.addView(
+                    tv(
+                        detail,
+                        11f,
+                        TEXT_SECONDARY
+                    ).apply { setPadding(0, 0, 0, dp(10)) }
+                )
+            } else if (decision != null) {
+                val summaryCard = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = DietHealthDashboardState.cardDrawable(density, CARD_PRIMARY, ACCENT_GREEN, 10)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    layoutParams = matchWrap().apply { bottomMargin = dp(10) }
+                }
+                summaryCard.addView(
+                    tv(
+                        "AI Estimate Ready — Confirm to Save",
+                        12f,
+                        ACCENT_GREEN,
+                        bold = true
+                    )
+                )
+                val waterCheck = if (decision.isDrinkingWater) "Drinking water detected" else "Unclear"
+                summaryCard.addView(
+                    tv(
+                        "$waterCheck • Container: ${decision.containerType} • Est: ${decision.estimatedGlasses} glass (${decision.estimatedMl} ml)",
+                        11.5f,
+                        TEXT_PRIMARY
+                    ).apply { setPadding(0, dp(4), 0, dp(2)) }
+                )
+                summaryCard.addView(
+                    tv(
+                        "Confidence: ${decision.confidence} • Source: ${decision.provider}",
+                        10.5f,
+                        TEXT_SECONDARY
+                    )
+                )
+                if (decision.explanation.isNotBlank()) {
+                    summaryCard.addView(
+                        tv(
+                            decision.explanation,
+                            10.5f,
+                            TEXT_SECONDARY
+                        ).apply { setPadding(0, dp(4), 0, 0) }
+                    )
+                }
+                slotPanel.addView(summaryCard)
+            }
+
+            val defaultGlasses = decision?.estimatedGlasses?.coerceIn(1, 4) ?: 1
+            val defaultMl = decision?.estimatedMl?.coerceIn(50, 2000) ?: (defaultGlasses * 250)
+            val defaultContainer = decision?.containerType?.takeIf { it.isNotBlank() && it != "UNKNOWN" } ?: "GLASS"
+
+            // Primary action: Confirm Result
+            val confirmBtn = TextView(activity).apply {
+                text = if (isUnclearOrFailed) {
+                    "Confirm Result ($defaultGlasses glass · $defaultMl ml)"
+                } else {
+                    "Confirm Result ($defaultGlasses glass · $defaultMl ml · +1 pt)"
+                }
+                textSize = 12.5f
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                minHeight = dp(46)
+                setTextColor(Color.parseColor("#030907"))
+                tag = DietHealthDashboardState.PRESERVE_COLOR_TAG
+                background = DietHealthDashboardState.cardDrawable(density, ACCENT_GREEN, ACCENT_GREEN, 12)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = matchWrap().apply { bottomMargin = dp(8) }
+                setOnClickListener {
+                    confirmHydrationResult(
+                        activeSlot = activeSlot,
+                        submissionId = job?.submissionId ?: activeSlot.submissionId,
+                        glasses = defaultGlasses,
+                        ml = defaultMl,
+                        containerType = defaultContainer,
+                        manualOverride = isUnclearOrFailed
+                    )
+                }
+            }
+            slotPanel.addView(confirmBtn)
+
+            // Secondary row: Edit Quantity + Retry Analysis
+            val secondaryRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = matchWrap()
+            }
+            val editBtn = TextView(activity).apply {
+                text = "Edit Quantity"
+                textSize = 11.5f
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                minHeight = dp(42)
+                setTextColor(Color.parseColor(WATER_BLUE))
+                background = DietHealthDashboardState.cardDrawable(density, CARD_PRIMARY, WATER_BLUE, 10)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = dp(6)
+                }
+                setOnClickListener {
+                    showEditHydrationQuantityDialog(
+                        activeSlot = activeSlot,
+                        submissionId = job?.submissionId ?: activeSlot.submissionId,
+                        initialGlasses = defaultGlasses,
+                        initialContainer = defaultContainer
+                    )
+                }
+            }
+            val retryBtn = TextView(activity).apply {
+                text = "Retry Analysis"
+                textSize = 11.5f
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                minHeight = dp(42)
+                setTextColor(Color.parseColor(WARNING))
+                background = DietHealthDashboardState.cardDrawable(density, CARD_PRIMARY, WARNING, 10)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    retryHydrationAnalysisForSlot(activeSlot)
+                }
+            }
+            secondaryRow.addView(editBtn)
+            secondaryRow.addView(retryBtn)
+            slotPanel.addView(secondaryRow)
+        }
+
+        private fun confirmHydrationResult(
+            activeSlot: HydrationSlot,
+            submissionId: String?,
+            glasses: Int,
+            ml: Int,
+            containerType: String,
+            manualOverride: Boolean
+        ) {
+            CoroutineScope(Dispatchers.Main).launch {
+                val res = HydrationManager.confirmHydrationSubmission(
+                    context = activity,
+                    slotId = activeSlot.slotId,
+                    submissionId = submissionId,
+                    confirmedGlasses = glasses,
+                    confirmedMl = ml,
+                    containerType = containerType,
+                    manualOverride = manualOverride
+                )
+                res.onSuccess { logged ->
+                    if (logged > 0) {
+                        pendingWaterVerifiedPulse = true
+                        Toast.makeText(
+                            activity,
+                            "Saved: $glasses glass ($ml ml). Hydration updated!",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        Toast.makeText(activity, "Already confirmed for this slot.", Toast.LENGTH_SHORT).show()
+                    }
+                }.onFailure { err ->
+                    Toast.makeText(activity, err.message ?: "Failed to save hydration.", Toast.LENGTH_LONG).show()
+                }
+                loadDraft()
+                renderAll(animate = true)
+            }
+        }
+
+        private fun showEditHydrationQuantityDialog(
+            activeSlot: HydrationSlot,
+            submissionId: String?,
+            initialGlasses: Int,
+            initialContainer: String
+        ) {
+            val options = arrayOf(
+                "1 glass (250 ml)",
+                "2 glasses (500 ml)",
+                "3 glasses (750 ml)",
+                "4 glasses (1000 ml)"
+            )
+            var selectedIdx = (initialGlasses - 1).coerceIn(0, options.lastIndex)
+            AlertDialog.Builder(activity)
+                .setTitle("Confirm Water Quantity")
+                .setSingleChoiceItems(options, selectedIdx) { _, which ->
+                    selectedIdx = which
+                }
+                .setPositiveButton("Save & Confirm") { _, _ ->
+                    val chosenGlasses = selectedIdx + 1
+                    val chosenMl = chosenGlasses * 250
+                    confirmHydrationResult(
+                        activeSlot = activeSlot,
+                        submissionId = submissionId,
+                        glasses = chosenGlasses,
+                        ml = chosenMl,
+                        containerType = initialContainer,
+                        manualOverride = true
+                    )
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        private fun retryHydrationAnalysisForSlot(activeSlot: HydrationSlot) {
+            isHydrationSubmitting = true
+            hydrationProgressLog.clear()
+            hydrationProgressLog.add("Retrying water analysis...")
+            renderAll(animate = false)
+
+            CoroutineScope(Dispatchers.Main).launch {
+                val res = HydrationManager.retryHydrationAnalysis(
+                    context = activity,
+                    slotId = activeSlot.slotId,
+                    onProgress = { msg ->
+                        uiHandler.post {
+                            hydrationProgressLog.add(msg)
+                            renderAll(animate = false)
+                        }
+                    }
+                )
+                isHydrationSubmitting = false
+                res.onSuccess { decision ->
+                    val msg = if (decision.analysisState == WaterAnalysisState.AWAITING_CONFIRMATION) {
+                        "AI estimate ready: ${decision.estimatedGlasses} glass (${decision.estimatedMl} ml)."
+                    } else {
+                        "Water intake could not be confidently estimated. Confirm quantity manually."
+                    }
+                    Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    Toast.makeText(activity, err.message ?: "Retry failed.", Toast.LENGTH_LONG).show()
+                }
+                loadDraft()
+                renderAll(animate = true)
             }
         }
 
@@ -1684,28 +1951,37 @@ object DietAndHealthUi {
             }
 
             // Local Storage Disclosure, Step-by-Step Submission Guide, 4-Stage Lifecycle & Upload Evidence Button
+            val todayIso = HealthEyeCycleManager.localDateIso()
             val allCaptures = HealthCaptureUploadManager.getAllCaptures(activity)
             val healthCaptures = allCaptures.filter {
                 it.sourceApp.equals("MI_FITNESS", ignoreCase = true) || it.sourceApp.equals("SWEATCOIN", ignoreCase = true)
             }
-            val pendingMi = allCaptures.count { !it.isUploaded && it.sourceApp.equals("MI_FITNESS", ignoreCase = true) }
-            val pendingSweat = allCaptures.count { !it.isUploaded && it.sourceApp.equals("SWEATCOIN", ignoreCase = true) }
-            val pendingTotal = pendingMi + pendingSweat
+            val todayHealthCaptures = healthCaptures.filter { it.isCapturedOnDate(todayIso) }
+            val pendingMiToday = todayHealthCaptures.count { !it.isUploaded && it.sourceApp.equals("MI_FITNESS", ignoreCase = true) }
+            val pendingSweatToday = todayHealthCaptures.count { !it.isUploaded && it.sourceApp.equals("SWEATCOIN", ignoreCase = true) }
+            val pendingTodayTotal = pendingMiToday + pendingSweatToday
+
+            val prevDayPendingCaptures = healthCaptures.filter { !it.isUploaded && !it.isCapturedOnDate(todayIso) }
+            val pendingMiPrevDays = prevDayPendingCaptures.count { it.sourceApp.equals("MI_FITNESS", ignoreCase = true) }
+            val pendingSweatPrevDays = prevDayPendingCaptures.count { it.sourceApp.equals("SWEATCOIN", ignoreCase = true) }
+            val pendingPrevDaysTotal = pendingMiPrevDays + pendingSweatPrevDays
+            val pendingTotal = pendingTodayTotal + pendingPrevDaysTotal
+
             val storageDir = HealthCaptureUploadManager.getEvidenceStorageDirectory(activity)
-            val totalSavedBytes = healthCaptures.sumOf { it.fileSizeBytes }
+            val totalSavedBytes = todayHealthCaptures.sumOf { it.fileSizeBytes }
             val uploadSnap = HealthCaptureUploadManager.currentProgressSnapshot
 
-            val capturedCount = healthCaptures.size
-            val uploadedCount = healthCaptures.count {
+            val capturedCount = todayHealthCaptures.size
+            val uploadedCount = todayHealthCaptures.count {
                 it.lifecycleState == HealthCaptureUploadManager.EvidenceLifecycleState.UPLOADED ||
                     it.lifecycleState == HealthCaptureUploadManager.EvidenceLifecycleState.ANALYZED ||
                     it.lifecycleState == HealthCaptureUploadManager.EvidenceLifecycleState.SYNCHRONIZED
             }
-            val analyzedCount = healthCaptures.count {
+            val analyzedCount = todayHealthCaptures.count {
                 it.lifecycleState == HealthCaptureUploadManager.EvidenceLifecycleState.ANALYZED ||
                     it.lifecycleState == HealthCaptureUploadManager.EvidenceLifecycleState.SYNCHRONIZED
             }
-            val synchronizedCount = healthCaptures.count {
+            val synchronizedCount = todayHealthCaptures.count {
                 it.lifecycleState == HealthCaptureUploadManager.EvidenceLifecycleState.SYNCHRONIZED
             }
 
@@ -1716,20 +1992,27 @@ object DietAndHealthUi {
                 layoutParams = matchWrap().apply { bottomMargin = dp(12) }
                 tag = "health_evidence_storage_disclosure"
             }
-            storageCard.addView(tv("LOCAL STORAGE & SUBMISSION WORKFLOW", 10f, WATER_BLUE, bold = true).apply {
+            storageCard.addView(tv("TODAY'S COLLECTION ($todayIso) & PENDING UPLOAD QUEUE", 10f, WATER_BLUE, bold = true).apply {
                 letterSpacing = 0.06f
             })
+            val queueSummaryLine = buildString {
+                append("Captured today: $capturedCount (${totalSavedBytes / 1024L} KB) · Pending upload from today: $pendingTodayTotal")
+                append("\nPending upload from previous days: $pendingPrevDaysTotal")
+                if (pendingPrevDaysTotal > 0) {
+                    append(" (Mi Fitness: $pendingMiPrevDays · Sweatcoin: $pendingSweatPrevDays)")
+                }
+            }
             storageCard.addView(
                 tv(
-                    "Directory: ${storageDir.absolutePath}\nStored: ${healthCaptures.size} screenshot(s) (${totalSavedBytes / 1024L} KB) · Pending upload: $pendingTotal",
+                    queueSummaryLine,
                     10.5f,
                     TEXT_PRIMARY
                 ).apply { setPadding(0, dp(3), 0, dp(4)) }
             )
-            healthCaptures.lastOrNull()?.let { latest ->
+            todayHealthCaptures.lastOrNull()?.let { latest ->
                 storageCard.addView(
                     tv(
-                        "Latest file: ${latest.file.absolutePath}\nSHA-256: ${latest.sha256.take(16)}… · State: ${latest.lifecycleState.name}",
+                        "Latest today: ${latest.file.name} · SHA-256: ${latest.sha256.take(16)}… · State: ${latest.lifecycleState.name}",
                         10f,
                         TEXT_SECONDARY
                     ).apply { setPadding(0, 0, 0, dp(4)) }
@@ -1862,7 +2145,8 @@ object DietAndHealthUi {
                 miFitnessReport = miFitnessReport,
                 syncData = syncData,
                 overviewData = overviewData,
-                pendingLocalCaptures = pendingMi
+                pendingLocalCaptures = pendingMiToday,
+                pendingPreviousDaysCaptures = pendingMiPrevDays
             )
             container.addView(buildMiFitnessCard(miState))
 
@@ -1872,7 +2156,8 @@ object DietAndHealthUi {
                 installedVersion = HealthAppRegistry.getInstalledVersion(activity, HealthAppRegistry.SupportedHealthApp.SWEATCOIN),
                 sweatcoinReport = sweatcoinReport,
                 overviewData = overviewData,
-                pendingLocalCaptures = pendingSweat
+                pendingLocalCaptures = pendingSweatToday,
+                pendingPreviousDaysCaptures = pendingSweatPrevDays
             )
             container.addView(buildSweatcoinCard(sweatState))
 

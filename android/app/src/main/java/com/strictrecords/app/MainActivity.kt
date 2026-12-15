@@ -1815,6 +1815,12 @@ class MainActivity : Activity() {
                     canvas.drawCircle(cx, cy + r * 0.35f, r * 0.56f, strokePaint)
                     canvas.drawCircle(cx, cy + r * 0.35f, r * 0.22f, fillPaint)
                 }
+                "NAV_POINTS" -> {
+                    canvas.drawCircle(cx, cy, r * 0.86f, strokePaint)
+                    canvas.drawLine(cx, cy - r * 0.44f, cx, cy + r * 0.44f, strokePaint)
+                    canvas.drawLine(cx - r * 0.34f, cy - r * 0.18f, cx + r * 0.34f, cy - r * 0.18f, strokePaint)
+                    canvas.drawLine(cx - r * 0.34f, cy + r * 0.18f, cx + r * 0.34f, cy + r * 0.18f, strokePaint)
+                }
                 "NAV_DEVICES" -> {
                     rect.set(cx - r * 0.95f, cy - r * 0.68f, cx + r * 0.38f, cy + r * 0.38f)
                     canvas.drawRoundRect(rect, sw, sw, strokePaint)
@@ -2347,7 +2353,7 @@ class MainActivity : Activity() {
         navPillBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            val sidePad = getResponsiveSidePaddingDp()
+            val sidePad = if (isTablet) getResponsiveSidePaddingDp() else 4
             setPadding(dp(sidePad), dp(4), dp(sidePad), dp(4))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2358,7 +2364,11 @@ class MainActivity : Activity() {
 
         data class NavItem(val iconType: String, val label: String, val tab: String)
         val items = listOf(
-            NavItem("NAV_HOME", "Home", "HOME"),
+            NavItem("NAV_HOME", "Overview", "HOME"),
+            NavItem("NAV_TASKS", "Tasks", "CHALLENGES"),
+            NavItem("NAV_HEALTH", "Health", "HEALTH"),
+            NavItem("NAV_REWARDS", "Rewards", "REWARDS"),
+            NavItem("NAV_POINTS", "Points", "TRANSACTIONS"),
             NavItem("NAV_SETTINGS", "Settings", "PROFILE")
         )
 
@@ -2368,21 +2378,22 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 contentDescription = "${item.label} tab"
                 minimumHeight = dp(48)
-                setPadding(dp(2), dp(4), dp(2), dp(4))
+                setPadding(dp(1), dp(4), dp(1), dp(4))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
                 tag = false
             }
-            val iconSz = if (isTablet) 22 else 20
+            val iconSz = if (isTablet) 21 else 18
             val iconView = VectorIconView(this, item.iconType, p.navInactive, 1.8f).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(iconSz), dp(iconSz)).apply {
-                    bottomMargin = dp(3)
+                    bottomMargin = dp(2)
                 }
             }
             val labelTv = TextView(this).apply {
                 text = item.label
-                textSize = if (isTablet) 13f else 12.5f
+                textSize = if (isTablet) 11.5f else 10f
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor(p.navInactive))
+                includeFontPadding = false
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
@@ -2425,9 +2436,13 @@ class MainActivity : Activity() {
     }
 
     private fun updateNavStyle() {
-        val tabOrder = listOf("HOME", "PROFILE")
+        val tabOrder = listOf("HOME", "CHALLENGES", "HEALTH", "REWARDS", "TRANSACTIONS", "PROFILE")
         val effectiveTab = when (activeTab) {
-            "HOME", "CHALLENGES", "HEALTH", "DIET", "REWARDS", "TRANSACTIONS", "HISTORY", "TIMELINE" -> "HOME"
+            "HOME" -> "HOME"
+            "CHALLENGES", "TIMELINE" -> "CHALLENGES"
+            "HEALTH", "DIET" -> "HEALTH"
+            "REWARDS" -> "REWARDS"
+            "TRANSACTIONS", "HISTORY" -> "TRANSACTIONS"
             "PROFILE", "SETTINGS", "DEVICES", "ADMIN" -> "PROFILE"
             else -> "HOME"
         }
@@ -3400,13 +3415,13 @@ class MainActivity : Activity() {
 
         // Update top header title, subtitle, and live streak pill
         headerTitleLabel?.text = when (activeTab) {
-            "HOME" -> "Home · Overview"
-            "CHALLENGES", "TIMELINE" -> "Home · Schedule & Tasks"
-            "HEALTH", "DIET" -> "Home · Diet & Health"
-            "REWARDS" -> "Home · Rewards"
-            "TRANSACTIONS", "HISTORY" -> "Home · Points & History"
+            "HOME" -> "Overview"
+            "CHALLENGES", "TIMELINE" -> "Tasks & Routine"
+            "HEALTH", "DIET" -> "Diet & Health"
+            "REWARDS" -> "Rewards"
+            "TRANSACTIONS", "HISTORY" -> "Points & History"
             "PROFILE", "SETTINGS", "DEVICES", "ADMIN" -> "Settings"
-            else -> "Home · Overview"
+            else -> "Overview"
         }
         headerSubLabel?.text = if (isAdminMode) "ADMIN ACTIVE" else if (isDevMode) "DEV ACTIVE" else "STRICT ACTIVE"
         headerStreakLabel?.text = "${st.optInt("streak_days", 0)}D"
@@ -3434,7 +3449,7 @@ class MainActivity : Activity() {
             return
         }
 
-        contentContainer.addView(buildPrimarySectionSubNav())
+        buildPrimarySectionSubNav()?.let { contentContainer.addView(it) }
 
         when (activeTab) {
             "HOME"                -> renderHomeTab(st, score)
@@ -3555,41 +3570,28 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun buildPrimarySectionSubNav(): View {
+    private fun buildPrimarySectionSubNav(): View? {
+        val isSettings = activeTab in setOf("PROFILE", "SETTINGS", "DEVICES", "ADMIN")
+        if (!isSettings) return null
         val p = EverydayTropicalTheme.palette(this)
-        val primary = when (activeTab) {
-            "PROFILE", "SETTINGS", "DEVICES", "ADMIN" -> "PROFILE"
-            else -> "HOME"
-        }
-        val chips: List<Triple<String, String?, (() -> Unit)?>> = when (primary) {
-            "PROFILE" -> listOf(
-                Triple("Preferences & Lock", "PROFILE") {
-                    activeTab = "PROFILE"
-                    updateSettingsChipSelection("PROFILE")
-                    scrollToSettingsSection("PROFILE")
-                },
-                Triple("Connected Devices", "DEVICES") {
-                    activeTab = "DEVICES"
-                    updateSettingsChipSelection("DEVICES")
-                    scrollToSettingsSection("DEVICES")
-                },
-                Triple("Admin Portal", "ADMIN") {
-                    activeTab = "ADMIN"
-                    updateSettingsChipSelection("ADMIN")
-                    scrollToSettingsSection("ADMIN")
-                }
-            )
-            else -> listOf(
-                Triple("Overview", "HOME", null),
-                Triple("Tasks & Routine", "CHALLENGES", null),
-                Triple("Diet & Health", "HEALTH", null),
-                Triple("Rewards", "REWARDS", null),
-                Triple("Points & History", "TRANSACTIONS", null)
-            )
-        }
-        if (primary == "PROFILE") {
-            settingsSubNavChips.clear()
-        }
+        val chips: List<Triple<String, String?, (() -> Unit)?>> = listOf(
+            Triple("Preferences & Lock", "PROFILE") {
+                activeTab = "PROFILE"
+                updateSettingsChipSelection("PROFILE")
+                scrollToSettingsSection("PROFILE")
+            },
+            Triple("Connected Devices", "DEVICES") {
+                activeTab = "DEVICES"
+                updateSettingsChipSelection("DEVICES")
+                scrollToSettingsSection("DEVICES")
+            },
+            Triple("Admin Portal", "ADMIN") {
+                activeTab = "ADMIN"
+                updateSettingsChipSelection("ADMIN")
+                scrollToSettingsSection("ADMIN")
+            }
+        )
+        settingsSubNavChips.clear()
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -3598,8 +3600,6 @@ class MainActivity : Activity() {
         chips.forEach { (label, targetTab, action) ->
             val selected = (targetTab != null && (
                 activeTab == targetTab ||
-                (targetTab == "HEALTH" && activeTab == "DIET") ||
-                (targetTab == "TRANSACTIONS" && activeTab == "HISTORY") ||
                 (targetTab == "PROFILE" && activeTab == "SETTINGS")
             ))
             val chipView = TextView(this).apply {
@@ -3627,7 +3627,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            if (primary == "PROFILE" && targetTab != null) {
+            if (targetTab != null) {
                 settingsSubNavChips[targetTab] = chipView
             }
             row.addView(chipView)
@@ -8594,7 +8594,6 @@ class MainActivity : Activity() {
 
         val strictActive = AndroidStrictMonitoringService.isServiceRunning || db.isStrictSessionActive()
         val familyActive = runCatching { FamilyModeManager.isFamilyModeActive(this) }.getOrDefault(false)
-        val isDefaultPin = db.isDefaultAdminPin()
         val appMonitorStatus = TargetAppMonitoringPolicy.monitoringStatus(this)
 
         contentContainer.addView(
@@ -8628,14 +8627,6 @@ class MainActivity : Activity() {
                             StrictRecordsDesignSystem.StatusTone.WARNING
                         },
                         onClick = { DisciplinePermissionManager.showTargetAppMonitoringSettings(this@MainActivity) }
-                    ),
-                    StrictRecordsDesignSystem.srSettingsRow(
-                        context = this,
-                        title = "Admin Lock PIN",
-                        description = "Manage local unlock PIN for protected confirmation gates",
-                        statusLabel = if (isDefaultPin) "Default PIN" else "Custom PIN",
-                        statusTone = if (isDefaultPin) StrictRecordsDesignSystem.StatusTone.WARNING else StrictRecordsDesignSystem.StatusTone.SUCCESS,
-                        onClick = { promptChangeAdminPinDialog() }
                     ),
                     StrictRecordsDesignSystem.srSettingsRow(
                         context = this,
@@ -9451,7 +9442,6 @@ class MainActivity : Activity() {
             hoursCompleted = st.optInt("hourly_completed", 0),
             streakDays = st.optInt("streak_days", 0),
             isAdminMode = isAdminMode,
-            isDefaultAdminPin = db.isDefaultAdminPin(),
             isDeviceRegistered = db.isDeviceRegistered(),
             configuredEarbuds = db.getEarbudsConfig(),
             permissionsGranted = totalGrantedCount,
@@ -9487,7 +9477,6 @@ class MainActivity : Activity() {
                 updateSettingsChipSelection("ADMIN")
                 scrollToSettingsSection("ADMIN")
             },
-            onChangeAdminPin = { promptChangeAdminPinDialog() },
             onManageFaceRegistration = { showFaceBiometricSecurityDialog() },
             onOpenPermissionCenter = { DisciplinePermissionManager.showPermissionSetupSheet(this) { refreshUi() } },
             onOpenSelectedAppMonitoring = { DisciplinePermissionManager.showTargetAppMonitoringSettings(this) },

@@ -144,9 +144,18 @@ object HealthCaptureUploadManager {
         val lifecycleState: EvidenceLifecycleState = EvidenceLifecycleState.CAPTURED,
         val backendAckReceived: Boolean = false,
         val backendReceiptId: String = "",
-        val fileSizeBytes: Long = file.length()
+        val fileSizeBytes: Long = file.length(),
+        val captureDateIso: String? = HealthEyeCycleManager.resolveCaptureDateIso(null, timestamp)
     ) {
-        val displayDate: String get() = SimpleDateFormat("dd MMM, hh:mm:ss a", Locale.US).format(Date(timestamp))
+        val isDateReconciliationRequired: Boolean get() = captureDateIso.isNullOrBlank()
+        val captureDateDisplay: String get() = captureDateIso ?: HealthEyeCycleManager.DATE_RECONCILIATION_REQUIRED
+        fun isCapturedOnDate(dateIso: String): Boolean = !captureDateIso.isNullOrBlank() && captureDateIso == dateIso
+        val displayDate: String
+            get() = if (timestamp > 946684800000L) {
+                SimpleDateFormat("dd MMM, hh:mm:ss a", Locale.US).format(Date(timestamp))
+            } else {
+                HealthEyeCycleManager.DATE_RECONCILIATION_REQUIRED
+            }
         val sizeKb: Long get() = fileSizeBytes / 1024
     }
 
@@ -196,7 +205,11 @@ object HealthCaptureUploadManager {
                 } catch (_: Exception) { "" }
             }
 
+            val rawDateIso = meta.optString("capture_date_iso").takeIf { it.isNotBlank() }
+                ?: meta.optString("collection_date_iso").takeIf { it.isNotBlank() }
+                ?: meta.optString("date").takeIf { it.isNotBlank() }
             val ts = meta.optLong("captured_at_epoch_ms", file.lastModified())
+            val resolvedCaptureDateIso = HealthEyeCycleManager.resolveCaptureDateIso(rawDateIso, ts)
 
             CaptureItem(
                 file = file,
@@ -211,7 +224,8 @@ object HealthCaptureUploadManager {
                 lifecycleState = if (isUploaded && lifecycle == EvidenceLifecycleState.CAPTURED) EvidenceLifecycleState.UPLOADED else lifecycle,
                 backendAckReceived = acked,
                 backendReceiptId = receiptId,
-                fileSizeBytes = file.length()
+                fileSizeBytes = file.length(),
+                captureDateIso = resolvedCaptureDateIso
             )
         }
     }
@@ -385,9 +399,42 @@ object HealthCaptureUploadManager {
         return getAllCaptures(context).filter { !it.isUploaded && it.sourceApp != "OTHER" }
     }
 
+    fun getTodayCaptures(
+        context: Context,
+        todayIso: String = HealthEyeCycleManager.localDateIso()
+    ): List<CaptureItem> {
+        return getAllCaptures(context).filter {
+            it.sourceApp != "OTHER" && it.isCapturedOnDate(todayIso)
+        }
+    }
+
+    fun getUnsyncedCapturesForDate(
+        context: Context,
+        dateIso: String = HealthEyeCycleManager.localDateIso()
+    ): List<CaptureItem> {
+        return getUnsyncedCaptures(context).filter { it.isCapturedOnDate(dateIso) }
+    }
+
+    fun getUnsyncedCapturesFromPreviousDays(
+        context: Context,
+        todayIso: String = HealthEyeCycleManager.localDateIso()
+    ): List<CaptureItem> {
+        return getUnsyncedCaptures(context).filter { !it.isCapturedOnDate(todayIso) }
+    }
+
     fun getPendingCount(context: Context): Int {
         return getUnsyncedCaptures(context).size
     }
+
+    fun getPendingCountForToday(
+        context: Context,
+        todayIso: String = HealthEyeCycleManager.localDateIso()
+    ): Int = getUnsyncedCapturesForDate(context, todayIso).size
+
+    fun getPendingCountFromPreviousDays(
+        context: Context,
+        todayIso: String = HealthEyeCycleManager.localDateIso()
+    ): Int = getUnsyncedCapturesFromPreviousDays(context, todayIso).size
 
     /**
      * Marks a local capture sidecar file as uploaded after explicit backend acknowledgement.
@@ -413,6 +460,9 @@ object HealthCaptureUploadManager {
             meta.put("section_category", category)
             meta.put("uploaded_category", category)
             meta.put("uploaded_at_epoch_ms", System.currentTimeMillis())
+            if (!item.captureDateIso.isNullOrBlank() && meta.optString("capture_date_iso").isBlank()) {
+                meta.put("capture_date_iso", item.captureDateIso)
+            }
             meta.put("cloud_synced", viaCloud || meta.optBoolean("cloud_synced", false))
             meta.put("lan_sync_pending", viaCloud && backendResponse?.optBoolean("success", false) != true)
             if (receiptId.isNotBlank()) {
@@ -455,7 +505,8 @@ object HealthCaptureUploadManager {
     fun markAppCapturesFromReportResponse(
         context: Context,
         targetApp: String,
-        reportResponse: JSONObject
+        reportResponse: JSONObject,
+        captureDateIso: String? = null
     ) {
         val gemmaStatus = reportResponse.optString("gemma_status", "")
         val analyzed = reportResponse.optBoolean("analyzed", false) ||
@@ -469,7 +520,10 @@ object HealthCaptureUploadManager {
         if (!analyzed && !synchronized) return
 
         val captures = getAllCaptures(context).filter {
-            it.sourceApp.equals(targetApp, ignoreCase = true) && it.isUploaded && it.backendAckReceived
+            it.sourceApp.equals(targetApp, ignoreCase = true) &&
+                it.isUploaded &&
+                it.backendAckReceived &&
+                (captureDateIso.isNullOrBlank() || it.isCapturedOnDate(captureDateIso))
         }
         for (cap in captures) {
             try {
@@ -555,7 +609,8 @@ object HealthCaptureUploadManager {
             val shaHex = item.sha256.ifBlank {
                 MessageDigest.getInstance("SHA-256").digest(photoBytes).joinToString("") { "%02x".format(it) }
             }
-            val date = db.nowDate()
+            // Preserve the capture's original local calendar date; never re-date previous-day files to today.
+            val date = item.captureDateIso?.takeIf { it.isNotBlank() } ?: db.nowDate()
             val subId = "${appNorm.lowercase(Locale.US)}_${date.replace("-", "")}_${normCat.lowercase(Locale.US)}_${shaHex.take(8).ifBlank { item.timestamp.toString() }}"
 
             val latch = CountDownLatch(1)
@@ -810,8 +865,8 @@ object HealthCaptureUploadManager {
             var completedRawBytes = 0L
             var successCount = 0
             var failCount = 0
-            var miUploadedAny = false
-            var sweatUploadedAny = false
+            val miUploadedDates = linkedSetOf<String>()
+            val sweatUploadedDates = linkedSetOf<String>()
             var lastReceiptId = ""
             var lastErr: String? = null
 
@@ -916,7 +971,8 @@ object HealthCaptureUploadManager {
                     successCount++
                     completedRawBytes += itemRawSize
                     if (outcome.receiptId.isNotBlank()) lastReceiptId = outcome.receiptId
-                    if (isSweat) sweatUploadedAny = true else miUploadedAny = true
+                    val itemDate = entry.item.captureDateIso?.takeIf { it.isNotBlank() } ?: date
+                    if (isSweat) sweatUploadedDates.add(itemDate) else miUploadedDates.add(itemDate)
                 } else {
                     failCount++
                     lastErr = outcome.error
@@ -924,32 +980,32 @@ object HealthCaptureUploadManager {
                 }
             }
 
-            // Trigger report submission & Gemma / OCR extraction for uploaded apps
-            val submitCount = (if (miUploadedAny) 1 else 0) + (if (sweatUploadedAny) 1 else 0)
+            // Trigger report submission & Gemma / OCR extraction per original capture date (never re-dating to today)
+            val submitCount = miUploadedDates.size + sweatUploadedDates.size
             var processedReports = 0
             if (submitCount > 0) {
                 val submitLatch = CountDownLatch(submitCount)
-                if (miUploadedAny) {
-                    HealthMaintenanceClient.submitMiFitnessDailyReport(db, date) { res ->
+                for (miDate in miUploadedDates) {
+                    HealthMaintenanceClient.submitMiFitnessDailyReport(db, miDate) { res ->
                         if (res.optBoolean("success", false)) {
-                            markAppCapturesFromReportResponse(activity, "MI_FITNESS", res)
+                            markAppCapturesFromReportResponse(activity, "MI_FITNESS", res, captureDateIso = miDate)
                             if (res.optBoolean("analyzed", false) || res.optString("gemma_status").equals("COMPLETED", ignoreCase = true)) {
                                 processedReports++
                             }
                         }
-                        Log.i(TAG, "Mi Fitness daily report submitted after batch upload: ${res.optBoolean("success")}")
+                        Log.i(TAG, "Mi Fitness daily report ($miDate) submitted after batch upload: ${res.optBoolean("success")}")
                         submitLatch.countDown()
                     }
                 }
-                if (sweatUploadedAny) {
-                    HealthMaintenanceClient.submitSweatcoinDailyReport(db, date) { res ->
+                for (swDate in sweatUploadedDates) {
+                    HealthMaintenanceClient.submitSweatcoinDailyReport(db, swDate) { res ->
                         if (res.optBoolean("success", false)) {
-                            markAppCapturesFromReportResponse(activity, "SWEATCOIN", res)
+                            markAppCapturesFromReportResponse(activity, "SWEATCOIN", res, captureDateIso = swDate)
                             if (res.optBoolean("analyzed", false) || res.optString("gemma_status").equals("COMPLETED", ignoreCase = true)) {
                                 processedReports++
                             }
                         }
-                        Log.i(TAG, "Sweatcoin daily report submitted after batch upload: ${res.optBoolean("success")}")
+                        Log.i(TAG, "Sweatcoin daily report ($swDate) submitted after batch upload: ${res.optBoolean("success")}")
                         submitLatch.countDown()
                     }
                 }
