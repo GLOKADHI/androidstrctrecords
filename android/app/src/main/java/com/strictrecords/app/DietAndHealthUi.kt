@@ -2136,6 +2136,52 @@ object DietAndHealthUi {
                 }
             }
             storageCard.addView(btnUploadEvidence)
+
+            // Reset Today's Navigation Button (resets only navigation cursor/in-memory state; never deletes evidence)
+            val btnResetNavigation = TextView(activity).apply {
+                text = "Reset Today's Navigation"
+                textSize = 11.5f
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                minHeight = dp(40)
+                tag = "btn_reset_today_navigation"
+                setTextColor(Color.parseColor(WARNING))
+                background = DietHealthDashboardState.cardDrawable(
+                    density,
+                    WARNING_SOFT,
+                    WARNING,
+                    10,
+                    1
+                )
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+                setOnClickListener {
+                    AlertDialog.Builder(activity)
+                        .setTitle("Reset today's navigation session?")
+                        .setMessage("This will restart the Mi Fitness and Sweatcoin collection navigation. Previously captured screenshots and pending uploads will remain safe.")
+                        .setPositiveButton("Reset Navigation") { _, _ ->
+                            val resolvedUid = db.getConfigValue("child_uid", "")
+                                .ifBlank { db.getConfigValue("user_id", "") }
+                            val result = HealthEyeCycleManager.resetTodayNavigationSession(
+                                context = activity,
+                                userId = resolvedUid
+                            )
+                            val msg = if (result.inProgressUploadProtected) {
+                                "Today's navigation session reset. Active upload remains protected."
+                            } else {
+                                "Today's navigation session reset. Captured screenshots & pending uploads preserved."
+                            }
+                            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                            renderAll(animate = false)
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+            }
+            storageCard.addView(btnResetNavigation)
             container.addView(storageCard)
 
             // Card 1: Mi Fitness Integration Card

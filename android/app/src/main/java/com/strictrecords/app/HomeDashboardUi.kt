@@ -34,6 +34,14 @@ import java.util.Locale
  */
 object HomeDashboardUi {
 
+    data class HeroWindowStatus(
+        val headline: String,
+        val timeRange: String = "",
+        val detailLine: String = "",
+        val isOpenNow: Boolean = false,
+        val hasWindow: Boolean = false
+    )
+
     data class HeroData(
         val dateDisplay: String,
         val timeDisplay: String,
@@ -42,7 +50,8 @@ object HomeDashboardUi {
         val routineStatusLabel: String,
         val routineStatusTone: TropicalDesignComponents.BadgeTone,
         val botStateText: String,
-        val isSynced: Boolean
+        val isSynced: Boolean,
+        val windowStatus: HeroWindowStatus? = null
     )
 
     data class HeroHandles(
@@ -308,22 +317,87 @@ object HomeDashboardUi {
         }
         card.addView(liveClockTv)
 
-        // Short calm motivational / guidance line
-        card.addView(TextView(context).apply {
-            text = data.motivationalLine
-            textSize = 13f
-            typeface = EverydayTropicalTheme.sansRegular(context)
-            setTextColor(Color.parseColor(p.textSecondary))
-            setLineSpacing(dp(context, 2.5f).toFloat(), 1f)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(context, 12f)
+        // Dynamic schedule-status banner (replaces static Wake-Up hint when provided)
+        val ws = data.windowStatus
+        if (ws != null) {
+            val bannerFill = if (ws.isOpenNow) p.greenSoft else p.surfaceAlt
+            val bannerStroke = if (ws.isOpenNow) p.green else p.border
+            val banner = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(context, 12f), dp(context, 9f), dp(context, 12f), dp(context, 9f))
+                background = TropicalDesignComponents.cardDrawable(
+                    context = context,
+                    fillHex = bannerFill,
+                    strokeHex = bannerStroke,
+                    cornerDp = 12f,
+                    strokeWidthDp = 1f
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(context, 12f)
+                }
             }
-        })
+            banner.addView(TextView(context).apply {
+                text = ws.headline
+                textSize = 13f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(if (ws.isOpenNow) p.green else p.textPrimary))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            if (ws.timeRange.isNotBlank()) {
+                banner.addView(TextView(context).apply {
+                    text = ws.timeRange
+                    textSize = 12f
+                    typeface = EverydayTropicalTheme.monoBold(context)
+                    setTextColor(Color.parseColor(p.textSecondary))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        topMargin = dp(context, 2f)
+                    }
+                })
+            }
+            if (ws.detailLine.isNotBlank()) {
+                banner.addView(TextView(context).apply {
+                    text = ws.detailLine
+                    textSize = 12f
+                    typeface = EverydayTropicalTheme.sansRegular(context)
+                    setTextColor(Color.parseColor(if (ws.isOpenNow) p.accentGoldText else p.textSecondary))
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        topMargin = dp(context, 2f)
+                    }
+                })
+            }
+            card.addView(banner)
+        } else {
+            // Short calm motivational / guidance line
+            card.addView(TextView(context).apply {
+                text = data.motivationalLine
+                textSize = 13f
+                typeface = EverydayTropicalTheme.sansRegular(context)
+                setTextColor(Color.parseColor(p.textSecondary))
+                setLineSpacing(dp(context, 2.5f).toFloat(), 1f)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(context, 12f)
+                }
+            })
+        }
 
         // Subtle footer links row (no bulky competing buttons)
         val footerRow = LinearLayout(context).apply {

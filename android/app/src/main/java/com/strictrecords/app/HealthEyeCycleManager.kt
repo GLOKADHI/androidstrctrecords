@@ -9,6 +9,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 
 /**
  * Persistent Health Eye Daily Collection Cycle & Auto-Upload Queue Manager.
@@ -22,6 +23,7 @@ object HealthEyeCycleManager {
     private const val PREFS_NAME = "health_eye_cycle_manager_v1"
     private const val KEY_CYCLES_JSON = "cycles_json"
     private const val KEY_QUEUE_JSON = "evidence_queue_json"
+    private const val KEY_RESET_AUDIT_EVENTS_JSON = "navigation_reset_audit_events_json"
     const val DATE_RECONCILIATION_REQUIRED = "Date reconciliation required"
     private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
 
@@ -426,6 +428,146 @@ object HealthEyeCycleManager {
         getAllQueuedEvidence(context).filter {
             it.uploadStatus in setOf(UploadStatus.CAPTURED, UploadStatus.QUEUED, UploadStatus.UPLOAD_FAILED)
         }
+
+    data class NavigationResetAuditEvent(
+        val eventId: String,
+        val userId: String,
+        val collectionId: String,
+        val collectionDateIso: String,
+        val timestampMs: Long,
+        val inProgressUploadProtected: Boolean,
+        val resetSectionsCount: Int
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("event_id", eventId)
+            put("user_id", userId)
+            put("collection_id", collectionId)
+            put("collection_date_iso", collectionDateIso)
+            put("timestamp_ms", timestampMs)
+            put("in_progress_upload_protected", inProgressUploadProtected)
+            put("reset_sections_count", resetSectionsCount)
+        }
+
+        companion object {
+            fun fromJson(obj: JSONObject): NavigationResetAuditEvent? {
+                val eventId = obj.optString("event_id").trim()
+                if (eventId.isBlank()) return null
+                return NavigationResetAuditEvent(
+                    eventId = eventId,
+                    userId = obj.optString("user_id", ""),
+                    collectionId = obj.optString("collection_id", ""),
+                    collectionDateIso = obj.optString("collection_date_iso", ""),
+                    timestampMs = obj.optLong("timestamp_ms", 0L),
+                    inProgressUploadProtected = obj.optBoolean("in_progress_upload_protected", false),
+                    resetSectionsCount = obj.optInt("reset_sections_count", 0)
+                )
+            }
+        }
+    }
+
+    data class NavigationResetResult(
+        val cycle: DailyCollectionCycle,
+        val auditEvent: NavigationResetAuditEvent,
+        val inProgressUploadProtected: Boolean,
+        val resetSectionsCount: Int
+    )
+
+    private val PRESERVED_CAPTURED_SECTION_STATUSES = setOf(
+        SectionStatus.QUEUED,
+        SectionStatus.UPLOADING,
+        SectionStatus.UPLOADED,
+        SectionStatus.ANALYZING,
+        SectionStatus.COMPLETED
+    )
+
+    fun getNavigationResetAuditEvents(context: Context): List<NavigationResetAuditEvent> {
+        val raw = prefs(context).getString(KEY_RESET_AUDIT_EVENTS_JSON, "[]").orEmpty()
+        val arr = runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
+        val out = mutableListOf<NavigationResetAuditEvent>()
+        for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let { NavigationResetAuditEvent.fromJson(it) }?.let(out::add)
+        }
+        return out
+    }
+
+    private fun appendNavigationResetAuditEvent(context: Context, event: NavigationResetAuditEvent) {
+        val existing = getNavigationResetAuditEvents(context)
+        val arr = JSONArray()
+        (existing + event).takeLast(100).forEach { arr.put(it.toJson()) }
+        prefs(context).edit().putString(KEY_RESET_AUDIT_EVENTS_JSON, arr.toString()).apply()
+    }
+
+    /**
+     * Resets ONLY today's navigation automation cursor, incomplete section steps, and in-memory
+     * navigation state while recording an immutable reset audit event.
+     *
+     * Guarantees:
+     * - Protects any in-progress upload (never cancels or clears active uploads).
+     * - NEVER deletes captured screenshots, SHA-256 checksums, upload records, or previous-day pending uploads.
+     * - NEVER falsifies today's capture/upload counts to zero (preserves QUEUED/UPLOADING/UPLOADED/ANALYZED/COMPLETED).
+     */
+    fun resetTodayNavigationSession(
+        context: Context,
+        userId: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+        todayIso: String = localDateIso(nowMs)
+    ): NavigationResetResult {
+        val uploadInProgress = runCatching {
+            HealthCaptureUploadManager.currentProgressSnapshot.isUploading
+        }.getOrDefault(false) || getAllQueuedEvidence(context).any { it.uploadStatus == UploadStatus.UPLOADING }
+
+        val allCycles = getAllCycles(context).toMutableList()
+        val idx = allCycles.indexOfFirst { it.collectionDateIso == todayIso }
+        val baseCycle = if (idx >= 0) allCycles[idx] else DailyCollectionCycle.createFresh(todayIso, nowMs)
+
+        var resetCount = 0
+        val resetMi = baseCycle.miFitnessSections.mapValues { (_, status) ->
+            if (status in PRESERVED_CAPTURED_SECTION_STATUSES || status == SectionStatus.PENDING) {
+                status
+            } else {
+                resetCount++
+                SectionStatus.PENDING
+            }
+        }
+        val resetSw = baseCycle.sweatcoinSections.mapValues { (_, status) ->
+            if (status in PRESERVED_CAPTURED_SECTION_STATUSES || status == SectionStatus.PENDING) {
+                status
+            } else {
+                resetCount++
+                SectionStatus.PENDING
+            }
+        }
+        val updatedCycle = baseCycle.copy(
+            miFitnessSections = resetMi,
+            sweatcoinSections = resetSw
+        )
+        if (idx >= 0) allCycles[idx] = updatedCycle else allCycles.add(updatedCycle)
+        saveCycles(context, allCycles)
+
+        // Reset ONLY in-memory navigation cursor & incomplete step state (never uploads or captured evidence)
+        runCatching {
+            HealthCaptureAutomationEngine.resetNavigationSession()
+        }
+
+        val resolvedUserId = userId.trim().ifBlank { "local_user" }
+        val auditEvent = NavigationResetAuditEvent(
+            eventId = "nav_reset_${todayIso.replace("-", "")}_${nowMs}_${UUID.randomUUID().toString().take(8)}",
+            userId = resolvedUserId,
+            collectionId = "health_collection_$todayIso",
+            collectionDateIso = todayIso,
+            timestampMs = nowMs,
+            inProgressUploadProtected = uploadInProgress,
+            resetSectionsCount = resetCount
+        )
+        appendNavigationResetAuditEvent(context, auditEvent)
+
+        return NavigationResetResult(
+            cycle = updatedCycle,
+            auditEvent = auditEvent,
+            inProgressUploadProtected = uploadInProgress,
+            resetSectionsCount = resetCount
+        )
+    }
 
     internal fun resetForTesting(context: Context) {
         prefs(context).edit().clear().commit()

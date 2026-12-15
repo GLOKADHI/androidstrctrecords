@@ -60,10 +60,12 @@ class TravelAndCollegeMusicPassTest {
         val session = active.session!!
         assertEquals(t0 + 30 * 60_000L, session.expiresAtMs)
 
-        // Music unlocked for Spotify, NOT for Instagram, and blocked if Strict Session active
+        // Music unlocked for Spotify & Samsung Music, NOT for Instagram, and blocked if Strict Session active
         assertTrue(TravelModeManager.isPackageUnlockedByTravelMode(context, "com.spotify.music", false, t0 + 10_000L))
+        assertTrue(TravelModeManager.isPackageUnlockedByTravelMode(context, "com.sec.android.app.music", false, t0 + 10_000L))
         assertFalse(TravelModeManager.isPackageUnlockedByTravelMode(context, "com.instagram.android", false, t0 + 10_000L))
         assertFalse(TravelModeManager.isPackageUnlockedByTravelMode(context, "com.spotify.music", true, t0 + 10_000L))
+        assertFalse(TravelModeManager.isPackageUnlockedByTravelMode(context, "com.sec.android.app.music", true, t0 + 10_000L))
 
         // Duplicate geofence EXIT does NOT reset expiry
         val dup = TravelModeManager.activateVerifiedTravel(
@@ -115,9 +117,11 @@ class TravelAndCollegeMusicPassTest {
         val eAfter75m = e0 + 75L * 60L * 1000L
         assertEquals(2700L, pPlaying.remainingSeconds(eAfter75m))
         assertTrue(CollegeMusicPassManager.isPackageUnlockedByCollegePass(context, "com.spotify.music", false, day1Wall, eAfter75m))
+        assertTrue(CollegeMusicPassManager.isPackageUnlockedByCollegePass(context, "com.sec.android.app.music", false, day1Wall, eAfter75m))
         assertTrue(CollegeMusicPassManager.isPackageUnlockedByCollegePass(context, "com.google.android.apps.youtube.music", false, day1Wall, eAfter75m))
         // Higher-priority Strict Session blocks it
         assertFalse(CollegeMusicPassManager.isPackageUnlockedByCollegePass(context, "com.spotify.music", true, day1Wall, eAfter75m))
+        assertFalse(CollegeMusicPassManager.isPackageUnlockedByCollegePass(context, "com.sec.android.app.music", true, day1Wall, eAfter75m))
 
         // User leaves college -> pauses & locks, preserving 45 min (2700s)
         val left = CollegeMusicPassManager.pausePass(
@@ -291,5 +295,89 @@ class TravelAndCollegeMusicPassTest {
         )
         assertFalse(reVerified.isAudioActivelyPlaying)
         assertEquals(7180L, reVerified.remainingSeconds(eAfter15s + 135_000L))
+    }
+
+    @Test
+    fun samsungMusicAndSpotifyAllowedInCollegeAndTravelModeWithoutDoubleCounting() {
+        val db = StrictRecordsLocalDb.getInstance(context)
+
+        // Outside College Mode and Travel Mode, Samsung Music is NOT globally whitelisted
+        assertTrue(
+            DisciplineScoringRules.evaluateRestrictionDecision(
+                score = 0,
+                packageNameOrApp = "com.sec.android.app.music",
+                context = context,
+                db = db
+            ).isRestricted
+        )
+        assertTrue(
+            MediaRestrictionPolicyEngine.evaluateLivePackage(context, "com.sec.android.app.music", "PLAYING").isBlockedOrExpired
+        )
+
+        // 1. Travel Mode unlocks both Spotify and Samsung Music in both policy engines
+        TravelModeManager.saveConfig(
+            context,
+            TravelModeManager.TravelModeConfig(enabled = true, unlockDurationMinutes = 30)
+        )
+        val travelRes = TravelModeManager.activateVerifiedTravel(
+            context = context,
+            source = TravelModeManager.ActivationSource.HOME_DEPARTURE,
+            locationVerified = true,
+            higherPriorityRestrictionActive = false
+        )
+        assertTrue(travelRes.activated)
+
+        val travelSamsungRule = DisciplineScoringRules.evaluateRestrictionDecision(
+            score = 0,
+            packageNameOrApp = "com.sec.android.app.music",
+            context = context,
+            db = db
+        )
+        assertFalse(travelSamsungRule.isRestricted)
+        assertEquals("TRAVEL_MODE_ACTIVE", travelSamsungRule.scoreEligibility)
+
+        val travelSpotifyRule = DisciplineScoringRules.evaluateRestrictionDecision(
+            score = 0,
+            packageNameOrApp = "com.spotify.music",
+            context = context,
+            db = db
+        )
+        assertFalse(travelSpotifyRule.isRestricted)
+        assertEquals("TRAVEL_MODE_ACTIVE", travelSpotifyRule.scoreEligibility)
+
+        val travelSamsungMedia = MediaRestrictionPolicyEngine.evaluateLivePackage(context, "com.sec.android.app.music", "PLAYING")
+        assertTrue(travelSamsungMedia.isPermitted)
+        assertEquals("TRAVEL_MODE_MUSIC", travelSamsungMedia.authorizationSource)
+
+        // Ending Travel Mode re-locks Samsung Music
+        TravelModeManager.endSessionByUser(context)
+        assertTrue(
+            DisciplineScoringRules.evaluateRestrictionDecision(
+                score = 0,
+                packageNameOrApp = "com.sec.android.app.music",
+                context = context,
+                db = db
+            ).isRestricted
+        )
+
+        // 2. College Mode unlocks Samsung Music + Spotify and switching between them does NOT double-count
+        val wall0 = 1797220000000L
+        val e0 = 800_000L
+        CollegeMusicPassManager.onCollegeLocationVerified(
+            context = context,
+            collegePlaceId = "sathyabama_college",
+            childUid = "child_1",
+            nowWallMs = wall0,
+            nowElapsedMs = e0
+        )
+
+        // Play Spotify for 10s, then switch directly to Samsung Music for 10s -> exactly 20s used
+        CollegeMusicPassManager.tickPlayback(context, true, "com.spotify.music", wall0, e0)
+        CollegeMusicPassManager.tickPlayback(context, true, "com.spotify.music", wall0 + 10_000L, e0 + 10_000L)
+        CollegeMusicPassManager.tickPlayback(context, true, "com.sec.android.app.music", wall0 + 10_500L, e0 + 10_500L)
+        val afterSwitch = CollegeMusicPassManager.tickPlayback(context, true, "com.sec.android.app.music", wall0 + 20_000L, e0 + 20_000L)
+        assertEquals(20L, afterSwitch.usedSeconds)
+        assertEquals(7180L, afterSwitch.remainingSeconds(e0 + 20_000L))
+        assertEquals("com.sec.android.app.music", afterSwitch.activePlaybackPackage)
     }
 }

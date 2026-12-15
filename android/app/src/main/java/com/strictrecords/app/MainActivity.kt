@@ -312,6 +312,7 @@ class MainActivity : Activity() {
     private var lastHomeWalletRefreshMs: Long = 0L
     private var headerBellBtn: FrameLayout? = null
     private var headerBellIcon: StrictRoutinesSetupUi.SetupVectorIconView? = null
+    private var headerBellBadge: TextView? = null
     private var selectedKineticsMode: String = "IDLE"
     private var currentMascotView: View? = null
     private var currentBotStatusLabel: TextView? = null
@@ -2255,6 +2256,29 @@ class MainActivity : Activity() {
             layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
         }
         headerBellIcon = bellIcon
+        val bellBadge = TextView(this@MainActivity).apply {
+            textSize = 9f
+            typeface = EverydayTropicalTheme.sansBold(this@MainActivity)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            minWidth = dp(15)
+            setPadding(dp(3), 0, dp(3), 0)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#D94A4A"))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(15),
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(2)
+                rightMargin = dp(2)
+            }
+            visibility = View.GONE
+        }
+        headerBellBadge = bellBadge
         val bellBtn = FrameLayout(this@MainActivity).apply {
             contentDescription = "Notifications and daily alerts"
             layoutParams = LinearLayout.LayoutParams(dp(iconCtrlSizeDp), dp(iconCtrlSizeDp)).apply {
@@ -2262,28 +2286,20 @@ class MainActivity : Activity() {
             }
             background = surfaceBg(p.surfaceAlt, 10, p.border, 1)
             addView(bellIcon)
+            addView(bellBadge)
             applySpringTouch {
-                val notifStatus = DisciplinePermissionManager.evaluateCapabilityStatus(
-                    this@MainActivity,
-                    PermissionCapability.NOTIFICATIONS
-                )
-                if (notifStatus != CapabilityStatus.GRANTED) {
-                    DisciplinePermissionManager.requestCapabilityFromSystem(
-                        this@MainActivity,
-                        PermissionCapability.NOTIFICATIONS,
-                        onGranted = { refreshUi() }
-                    )
-                } else {
-                    showTodaysSummaryDialog()
+                HeaderNotificationsAndProfileUi.showNotificationsDialog(this@MainActivity) {
+                    refreshHeaderNotificationBadge()
                 }
             }
         }
         headerBellBtn = bellBtn
+        refreshHeaderNotificationBadge()
         primaryRow.addView(bellBtn)
 
-        // Profile Avatar with restrained gold accent ring (opens Settings)
+        // Profile Avatar with restrained gold accent ring (opens compact account menu)
         val avatarRing = FrameLayout(this@MainActivity).apply {
-            contentDescription = "Profile and settings"
+            contentDescription = "Profile and account menu"
             layoutParams = LinearLayout.LayoutParams(dp(iconCtrlSizeDp), dp(iconCtrlSizeDp))
             background = surfaceBg(p.surfaceSolid, 10, p.accentGold, 1)
             setPadding(dp(2f), dp(2f), dp(2f), dp(2f))
@@ -2297,8 +2313,7 @@ class MainActivity : Activity() {
         }
         avatarRing.addView(avatarImg)
         avatarRing.applySpringTouch {
-            activeTab = "PROFILE"
-            refreshUi()
+            showProfileAvatarAccountMenu()
         }
         primaryRow.addView(avatarRing)
         addView(primaryRow)
@@ -2551,6 +2566,11 @@ class MainActivity : Activity() {
             }
             headerBellIcon = refreshedBell
             btn.addView(refreshedBell)
+            headerBellBadge?.let { badge ->
+                (badge.parent as? ViewGroup)?.removeView(badge)
+                btn.addView(badge)
+            }
+            refreshHeaderNotificationBadge()
         }
         headerThemeBtn?.apply {
             text = if (p.isLight) "☀" else "🌧"
@@ -2558,6 +2578,45 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor(p.accentGoldText))
             background = surfaceBg(p.surfaceAlt, 10, p.border, 1)
         }
+    }
+
+    private fun refreshHeaderNotificationBadge() {
+        val badge = headerBellBadge ?: return
+        val unreadCount = InAppNotificationStore.getUnreadCount(this)
+        if (unreadCount <= 0) {
+            badge.visibility = View.GONE
+            badge.text = ""
+        } else {
+            badge.visibility = View.VISIBLE
+            badge.text = if (unreadCount > 99) "99+" else unreadCount.toString()
+        }
+    }
+
+    private fun showProfileAvatarAccountMenu() {
+        HeaderNotificationsAndProfileUi.showAccountMenuDialog(
+            activity = this@MainActivity,
+            isAdminMode = isAdminMode,
+            onOpenAccountSettings = {
+                activeTab = "PROFILE"
+                refreshUi()
+            },
+            onSignedOut = {
+                liveSnapshotAt = 0L
+                isAdminMode = false
+                isDevMode = false
+                lastSyncedHash = ""
+                activeTab = "HOME"
+                refreshHeaderNotificationBadge()
+                refreshUi()
+                if (!FirebaseAuthManager.isSignedIn(this@MainActivity)) {
+                    FirebaseCloudSettingsUi.showConfigDialog(this@MainActivity) {
+                        liveSnapshotAt = 0L
+                        refreshHeaderNotificationBadge()
+                        refreshUi()
+                    }
+                }
+            }
+        )
     }
 
     fun applyThemeModeLive(mode: EverydayTropicalTheme.ThemeMode) {
@@ -4481,6 +4540,8 @@ class MainActivity : Activity() {
             else -> "Routine Active" to TropicalDesignComponents.BadgeTone.SUCCESS
         }
 
+        val heroWindowStatus = computeHeroWindowStatus(todayDateStr, db.authoritativeNowMs())
+
         val heroHandles = HomeDashboardUi.buildHeroSection(
             context = this,
             data = HomeDashboardUi.HeroData(
@@ -4491,7 +4552,8 @@ class MainActivity : Activity() {
                 routineStatusLabel = routineStatusLabel,
                 routineStatusTone = routineStatusTone,
                 botStateText = "StrictBot · ${if (isSynced) "Synced" else "Local mode"}",
-                isSynced = isSynced
+                isSynced = isSynced,
+                windowStatus = heroWindowStatus
             ),
             isTablet = isTablet,
             onOpenStrictBot = {
@@ -5502,6 +5564,99 @@ class MainActivity : Activity() {
         contentContainer.addView(HomeDashboardUi.buildUpNextCard(this, upNextData))
 
         updateCountdownViews()
+    }
+
+    private fun computeHeroWindowStatus(todayDateStr: String, nowMs: Long): HomeDashboardUi.HeroWindowStatus {
+        val excludedStatuses = setOf(
+            "VERIFIED", "APPROVED", "COMPLETED", "SKIPPED",
+            "MISSED", "EXPIRED", "CLOSED", "REJECTED", "FAILED"
+        )
+        data class WindowCandidate(
+            val title: String,
+            val startStr: String,
+            val endStr: String,
+            val startMs: Long,
+            val endMs: Long
+        )
+
+        val candidates = mutableListOf<WindowCandidate>()
+
+        // 1. Primary source: authoritative Daily Timeline from db.getScheduledActivitiesForDate(...)
+        val scheduledRows = runCatching { db.getScheduledActivitiesForDate(todayDateStr) }.getOrDefault(emptyList())
+        for (obj in scheduledRows) {
+            val status = obj.optString("validation_status", "PENDING").trim().uppercase(Locale.US)
+            if (status in excludedStatuses) continue
+            val startStr = obj.optString("start_time", "").trim()
+            val endStr = obj.optString("end_time", "").trim()
+            val startMs = runCatching { db.parseIsoToMs(startStr) }.getOrDefault(0L)
+            val endMs = runCatching { db.parseIsoToMs(endStr) }.getOrDefault(0L)
+            if (startMs <= 0L || endMs <= startMs) continue
+            // Never display a missed/past event as Currently Open or Next Upcoming
+            if (endMs <= nowMs) continue
+            val rawTitle = obj.optString("title", "").trim()
+            val taskType = obj.optString("task_type", "").trim()
+            val displayTitle = rawTitle.ifBlank { taskType.replace("_", " ").ifBlank { "Scheduled Activity" } }
+            candidates.add(WindowCandidate(displayTitle, startStr, endStr, startMs, endMs))
+        }
+
+        // 2. Fallback to active countdown state if scheduled_activities yielded no future/open candidates
+        if (candidates.isEmpty()) {
+            val countdown = runCatching { db.getCurrentCountdownState(todayDateStr, null) }.getOrNull()
+            if (countdown != null && countdown.state.trim().uppercase(Locale.US) !in excludedStatuses) {
+                val startStr = countdown.windowStart?.trim().orEmpty()
+                val endStr = countdown.windowEnd?.trim().orEmpty()
+                val startMs = runCatching { db.parseIsoToMs(startStr) }.getOrDefault(0L)
+                val endMs = runCatching { db.parseIsoToMs(endStr) }.getOrDefault(0L)
+                if (startMs > 0L && endMs > startMs && endMs > nowMs) {
+                    val displayTitle = countdown.title?.takeIf { it.isNotBlank() }
+                        ?: countdown.type?.replace("_", " ")?.ifBlank { "Scheduled Activity" }
+                        ?: "Scheduled Activity"
+                    candidates.add(WindowCandidate(displayTitle, startStr, endStr, startMs, endMs))
+                }
+            }
+        }
+
+        val openNow = candidates
+            .filter { nowMs in it.startMs until it.endMs }
+            .minByOrNull { it.endMs }
+        if (openNow != null) {
+            val startLbl = windowClock12h(openNow.startStr)
+            val endLbl = windowClock12h(openNow.endStr)
+            val remMin = ((openNow.endMs - nowMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+            val minWord = if (remMin == 1L) "minute" else "minutes"
+            return HomeDashboardUi.HeroWindowStatus(
+                headline = "Currently Open · ${openNow.title}",
+                timeRange = "$startLbl – $endLbl",
+                detailLine = "Submission closes in $remMin $minWord.",
+                isOpenNow = true,
+                hasWindow = true
+            )
+        }
+
+        val nextUpcoming = candidates
+            .filter { it.startMs > nowMs }
+            .minByOrNull { it.startMs }
+        if (nextUpcoming != null) {
+            val startLbl = windowClock12h(nextUpcoming.startStr)
+            val endLbl = windowClock12h(nextUpcoming.endStr)
+            val openMin = ((nextUpcoming.startMs - nowMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+            val minWord = if (openMin == 1L) "minute" else "minutes"
+            return HomeDashboardUi.HeroWindowStatus(
+                headline = "Next Upcoming · ${nextUpcoming.title}",
+                timeRange = "$startLbl – $endLbl",
+                detailLine = "Opens in $openMin $minWord.",
+                isOpenNow = false,
+                hasWindow = true
+            )
+        }
+
+        return HomeDashboardUi.HeroWindowStatus(
+            headline = "No upcoming windows today.",
+            timeRange = "",
+            detailLine = "",
+            isOpenNow = false,
+            hasWindow = false
+        )
     }
 
     private fun buildStrictBotContextLine(
@@ -9187,23 +9342,12 @@ class MainActivity : Activity() {
             isDevMode = isDevMode,
             callbacks = RewardsDashboardUi.Callbacks(
                 onOpenNotifications = {
-                    val notifStatus = DisciplinePermissionManager.evaluateCapabilityStatus(
-                        this@MainActivity,
-                        PermissionCapability.NOTIFICATIONS
-                    )
-                    if (notifStatus != CapabilityStatus.GRANTED) {
-                        DisciplinePermissionManager.requestCapabilityFromSystem(
-                            this@MainActivity,
-                            PermissionCapability.NOTIFICATIONS,
-                            onGranted = { refreshUi() }
-                        )
-                    } else {
-                        showTodaysSummaryDialog()
+                    HeaderNotificationsAndProfileUi.showNotificationsDialog(this@MainActivity) {
+                        refreshHeaderNotificationBadge()
                     }
                 },
                 onOpenProfile = {
-                    activeTab = "PROFILE"
-                    refreshUi()
+                    showProfileAvatarAccountMenu()
                 },
                 onOpenFullPointsHistory = {
                     activeTab = "TRANSACTIONS"

@@ -37,6 +37,7 @@ object TravelModeManager {
 
     val DEFAULT_MUSIC_PACKAGES = setOf(
         "com.spotify.music",
+        "com.sec.android.app.music",
         "com.google.android.apps.youtube.music"
     )
 
@@ -120,7 +121,7 @@ object TravelModeManager {
                     homePlaceId = obj.optString("home_place_id", ""),
                     approvedDestinationIds = dests,
                     unlockDurationMinutes = obj.optInt("unlock_duration_minutes", 30).coerceIn(5, 180),
-                    allowedMusicPackages = if (pkgs.isEmpty()) DEFAULT_MUSIC_PACKAGES else pkgs,
+                    allowedMusicPackages = if (pkgs.isEmpty()) DEFAULT_MUSIC_PACKAGES else (pkgs + DEFAULT_MUSIC_PACKAGES),
                     autoHomeDepartureEnabled = obj.optBoolean("auto_home_departure", true),
                     manualCollegeConfirmEnabled = obj.optBoolean("manual_college_confirm", true),
                     manualWorkConfirmEnabled = obj.optBoolean("manual_work_confirm", true),

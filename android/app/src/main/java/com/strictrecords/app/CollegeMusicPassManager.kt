@@ -37,6 +37,7 @@ object CollegeMusicPassManager {
 
     val DEFAULT_MUSIC_PACKAGES = setOf(
         "com.spotify.music",
+        "com.sec.android.app.music",
         "com.google.android.apps.youtube.music"
     )
 
@@ -125,7 +126,7 @@ object CollegeMusicPassManager {
                     latestVerifiedAtMs = obj.optLong("latest_verified_at_ms", 0L),
                     gpsUncertainSinceElapsedMs = obj.optLong("gps_uncertain_since_elapsed_ms", 0L),
                     pauseReason = obj.optString("pause_reason", ""),
-                    allowedMusicPackages = if (pkgs.isEmpty()) DEFAULT_MUSIC_PACKAGES else pkgs
+                    allowedMusicPackages = if (pkgs.isEmpty()) DEFAULT_MUSIC_PACKAGES else (pkgs + DEFAULT_MUSIC_PACKAGES)
                 )
             }
         }
@@ -464,7 +465,7 @@ object CollegeMusicPassManager {
             PassState.MUSIC_UNLOCKED -> Triple(
                 "COLLEGE VERIFIED",
                 StrictRecordsDesignSystem.StatusTone.SUCCESS,
-                "$remStr remaining\nUsed today: ${usedMin}m · Daily allowance: 120m\nAllowed: Spotify · YouTube Music"
+                "$remStr remaining\nUsed today: ${usedMin}m · Daily allowance: 120m\nAllowed: Spotify · Samsung Music · YouTube Music"
             )
             PassState.LOCATION_UNCERTAIN, PassState.MUSIC_PAUSED, PassState.OUTSIDE_COLLEGE -> Triple(
                 "MUSIC PAUSED",

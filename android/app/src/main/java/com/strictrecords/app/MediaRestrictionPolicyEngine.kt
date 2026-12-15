@@ -212,6 +212,8 @@ object MediaRestrictionPolicyEngine {
         isGymMusicAllowed: Boolean = false,
         isCollegeMusicPassAllowed: Boolean = false,
         collegeMusicPassRemainingSec: Long = 0L,
+        isTravelModeMusicAllowed: Boolean = false,
+        travelModeRemainingSec: Long = 0L,
         isEducationalVideoAllowed: Boolean = false,
         educationalRemainingSec: Int = 0,
         isRemoteExplicitlyLocked: Boolean = false,
@@ -414,6 +416,27 @@ object MediaRestrictionPolicyEngine {
             )
         }
 
+        // 3C. Check active GPS-Verified Travel Mode Music allowance
+        if (isTravelModeMusicAllowed && category == "MUSIC" && travelModeRemainingSec > 0L) {
+            val expMs = nowMs + (travelModeRemainingSec * 1000L)
+            lastActiveEntitlementByPkg[cleanPkg] = expMs
+            return MediaPermissionEvaluation(
+                decision = DECISION_TEMPORARILY_ALLOWED,
+                packageName = cleanPkg,
+                mediaCategory = category,
+                mediaState = mediaState,
+                sessionPhase = normPhase,
+                pointsBalance = pointsBalance,
+                requiredPoints = requiredPointsThreshold,
+                activeReward = true,
+                authorizationSource = "TRAVEL_MODE_MUSIC",
+                policyVersion = POLICY_VERSION,
+                expiryTimestampMs = expMs,
+                reason = "Allowed by active Travel Mode (${travelModeRemainingSec / 60L}m remaining).",
+                eventCode = EVENT_AUTHORIZED_MEDIA_ALLOWED
+            )
+        }
+
         // 4. Check approved Educational Video entitlement (YouTube)
         if (isEducationalVideoAllowed && cleanPkg in VIDEO_AND_OTT_PACKAGES && educationalRemainingSec > 0) {
             val expMs = nowMs + (educationalRemainingSec * 1000L)
@@ -581,6 +604,7 @@ object MediaRestrictionPolicyEngine {
             baseDecision.reason.contains("PC Control Center", ignoreCase = true)
         val collegePassHigherLock = strictActive ||
             runCatching { ExamProtectionManager.isSuspended(app) }.getOrDefault(false) ||
+            runCatching { FamilyModeManager.isFamilyModeActive(app) }.getOrDefault(false) ||
             isRemoteExplicitlyLocked
         val nowElapsedMs = android.os.SystemClock.elapsedRealtime()
         val collegePassAllowed = CollegeMusicPassManager.isPackageUnlockedByCollegePass(
@@ -592,6 +616,17 @@ object MediaRestrictionPolicyEngine {
         )
         val collegePassRemainingSec = if (collegePassAllowed) {
             CollegeMusicPassManager.getOrRolloverTodayPass(app, nowMs, nowElapsedMs).remainingSeconds(nowElapsedMs)
+        } else {
+            0L
+        }
+        val travelModeAllowed = TravelModeManager.isPackageUnlockedByTravelMode(
+            context = app,
+            packageName = packageName,
+            higherPriorityRestrictionActive = collegePassHigherLock,
+            nowMs = nowMs
+        )
+        val travelModeRemainingSec = if (travelModeAllowed) {
+            TravelModeManager.getActiveSession(app, nowMs)?.remainingSeconds(nowMs) ?: 0L
         } else {
             0L
         }
@@ -607,6 +642,7 @@ object MediaRestrictionPolicyEngine {
             eduAllowed && packageName in VIDEO_AND_OTT_PACKAGES -> "EDUCATIONAL_VIDEO"
             gymMusicAllowed && packageName in GYM_ALLOWED_MUSIC_PACKAGES -> "GYM_MODE_MUSIC"
             collegePassAllowed -> "COLLEGE_MUSIC_PASS"
+            travelModeAllowed -> "TRAVEL_MODE_MUSIC"
             ytActive -> "YOUTUBE_REWARD"
             effectiveRequiredThreshold > 0 && score >= effectiveRequiredThreshold -> "EARNED_SCORE_THRESHOLD"
             else -> "NONE"
@@ -623,6 +659,8 @@ object MediaRestrictionPolicyEngine {
             isGymMusicAllowed = gymMusicAllowed,
             isCollegeMusicPassAllowed = collegePassAllowed,
             collegeMusicPassRemainingSec = collegePassRemainingSec,
+            isTravelModeMusicAllowed = travelModeAllowed,
+            travelModeRemainingSec = travelModeRemainingSec,
             isEducationalVideoAllowed = eduAllowed,
             educationalRemainingSec = eduRemainingSec,
             isRemoteExplicitlyLocked = isRemoteExplicitlyLocked,

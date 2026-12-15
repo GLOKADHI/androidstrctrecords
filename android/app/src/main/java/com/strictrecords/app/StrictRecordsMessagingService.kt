@@ -49,11 +49,25 @@ class StrictRecordsMessagingService : FirebaseMessagingService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val title = data["title"]?.take(80)?.ifBlank { null } ?: "StrictRecords alert"
+        val body = data["body"]?.take(240)?.ifBlank { null }
+            ?: data["message"]?.take(240)?.ifBlank { null }
+            ?: "Open StrictRecords to review this update."
+        val category = data["category"]?.take(40)?.ifBlank { null }
+            ?: data["type"]?.take(40)?.ifBlank { null }
+            ?: "Alert"
+        InAppNotificationStore.recordNotification(
+            context = this,
+            id = notificationId,
+            title = title,
+            message = body,
+            category = category,
+            timestampMs = System.currentTimeMillis()
+        )
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_strictrecords_notification)
             .setContentTitle(title)
-            .setContentText("Open StrictRecords to review this update.")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("Open StrictRecords to review this update."))
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(pending)
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)

@@ -423,6 +423,26 @@ object HealthCaptureAutomationEngine {
         Log.i(TAG, "Health capture stopped")
     }
 
+    /**
+     * Resets ONLY the in-memory navigation automation cursor and incomplete step state.
+     * Preserves all in-flight uploads, byte/upload counters, receipts, and captured evidence.
+     */
+    fun resetNavigationSession() {
+        mainHandler.removeCallbacksAndMessages(null)
+        currentState = EngineState.IDLE
+        activeApp = null
+        currentStepIndex = 0
+        retryCount = 0
+        foregroundWaitCount = 0
+        foregroundWaitStartedAtMs = 0L
+        navigationStatus = "Idle"
+        lastGateResult = null
+        alreadyCollectedCategories.clear()
+        capturedFrameKeys.clear()
+        notifyStateChanged("Today's navigation session reset")
+        Log.i(TAG, "Health navigation session reset (uploads & captured evidence preserved)")
+    }
+
     private fun notifyStateChanged(desc: String) {
         mainHandler.post {
             listeners.forEach {
