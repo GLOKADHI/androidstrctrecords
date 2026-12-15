@@ -446,3 +446,25 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - **Observation, not a conclusion:** the 13 Dec (11 files) and 14 Dec (11 files) Mi Fitness groups both have sidecars last modified at capture time, so file timestamps alone cannot identify which group is the pending 11.
 - **Tests run:** none for this task (no code changed).
 - **Next steps:** reconnect the phone, dump every sidecar JSON, compare against `getAllCaptures()` logic in `HealthCaptureUploadManager.kt` (a record counts as uploaded only when `uploaded && (backend_ack_received || receipt_id/backend_capture_id || cloud_synced)`), then query the backend for `20261214_verified_steps_3f6fdabe` before changing any local state. The audit script is saved at `brain/<conversation>/scratch/audit_health.ps1`.
+
+### Session 2026-12-15 22:14 — Home Laptop — Asia/Kolkata — 12 Pending Health Evidence Investigation COMPLETE
+
+- **Status:** `Tested` / `Pushed` (read-only audit complete; zero files deleted or modified)
+- **Device:** Galaxy A55 (`RZCY40Q8QKB`)
+- **Findings:**
+  1. **Today (2026-12-15)**: 0 captures, 0 pending uploads.
+  2. **All 14 Dec captures (11 Mi Fitness + 2 Sweatcoin)**: Already `uploaded=True`, `backend_ack_received=True` with receipts.
+  3. **Sweatcoin receipt `20261214_verified_steps_3f6fdabe`**: Belongs to `sweatcoin_1797232564115_b580ea` (`2026-12-14 12:46 IST`, `28,700 bytes`), which is already `uploaded=True, ack=True` and is **NOT** one of the 12 pending records.
+  4. **Exact 12 pending records (all genuine `2026-12-13 20:33–20:34 IST` files awaiting upload, 0 duplicates, 0 missing files)**:
+     - `mi_fitness_1797174202101_9860d7` (39,826 B, sha `768f7b264c21`)
+     - `mi_fitness_1797174204270_b532a7` (41,416 B, sha `a39cdc8cd62b`)
+     - `mi_fitness_1797174206661_33ff53` (29,300 B, sha `6a5265a23e3f`)
+     - `mi_fitness_1797174209770_abf031` (30,762 B, sha `9464b6efbae1`)
+     - `mi_fitness_1797174212342_6d13dd` (10,420 B, sha `d89905eb0b1a`)
+     - `mi_fitness_1797174215156_94a511` (11,998 B, sha `457f3d29a0b2`)
+     - `mi_fitness_1797174216301_53607a` (24,158 B, sha `094ab0fa8c78`)
+     - `mi_fitness_1797174218973_8ec758` (42,058 B, sha `0269adf1f9cf`)
+     - `mi_fitness_1797174222381_54e537` (18,066 B, sha `2777dffe5ed4`)
+     - `mi_fitness_1797174224999_9e902e` (29,892 B, sha `e1088c747d11`)
+     - `mi_fitness_1797174228161_3ab851` (35,122 B, sha `1637cf10354c`)
+     - `sweatcoin_1797174263497_f9b1c2` (36,518 B, sha `c3aa93dbb809`)
