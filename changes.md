@@ -200,6 +200,25 @@ This is the current development direction. It is **context and backlog**, not a 
   - `android/app/src/main/java/com/strictrecords/app/HomeDashboardUi.kt`
   - `changes.md`
 
+### Session 2026-12-15 13:03 — Home Laptop — Asia/Kolkata
+
+- **Status:** `Implemented` / `Tested` / `Pushed`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `babda3c7dbcdfa2fa476f7ae9452eaef7cc710dc`
+- **Crash root cause (from `adb logcat -b crash` & `dumpsys activity exit-info` on Galaxy A55 `RZCY40Q8QKB`):**
+  - `FATAL EXCEPTION: main` — `java.lang.NullPointerException: Attempt to invoke virtual method 'android.view.WindowInsetsController com.android.internal.policy.DecorView.getWindowInsetsController()' on a null object reference` at `PhoneWindow.getInsetsController(PhoneWindow.java:4536)` called from `PrebookingImportActivity.applySystemBars(PrebookingImportActivity.kt:259)` during `onCreate` before `DecorView` was initialized.
+  - Confirmed 6 `APP CRASH(EXCEPTION)` entries in `ApplicationExitInfo` between `12:21` and `12:49`.
+- **Fix implemented:**
+  - Posted `window.insetsController?.setSystemBarsAppearance(...)` safely inside `window.decorView.post { runCatching { ... } }` in `PrebookingImportActivity.kt` and preventively in `FamilyModeActivity.kt`.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/PrebookingImportActivity.kt`
+  - `android/app/src/main/java/com/strictrecords/app/FamilyModeActivity.kt`
+  - `changes.md`
+- **Tests actually run:**
+  - Command: `.\gradlew.bat :app:assembleDebug --offline --no-daemon` → `BUILD SUCCESSFUL in 7m 6s`.
+
 ---
 
 ## Reusable college work-session entry

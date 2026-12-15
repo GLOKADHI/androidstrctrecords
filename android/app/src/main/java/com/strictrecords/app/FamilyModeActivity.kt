@@ -95,7 +95,11 @@ class FamilyModeActivity : Activity() {
             window.setDecorFitsSystemWindows(false)
             val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.insetsController?.setSystemBarsAppearance(if (isLight) mask else 0, mask)
+            window.decorView.post {
+                runCatching {
+                    window.insetsController?.setSystemBarsAppearance(if (isLight) mask else 0, mask)
+                }
+            }
         } else {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = (
