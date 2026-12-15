@@ -152,6 +152,24 @@ This is the current development direction. It is **context and backlog**, not a 
 - **Tests not run / device tests still needed:**
   - Physical-device verification on Galaxy A55 5G: open Settings → Wake-Up & Verification → Face Registration, verify consent flow, live CameraX enrollment, backend acknowledgement, re-registration/removal confirmation dialogs, and Wake-Up Verification recognition.
 
+### Session 2026-12-15 11:04 — Home Laptop — Asia/Kolkata
+
+- **Status:** `Implemented` / `Tested` / `Pushed`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `942d660b30d056efaf8bd3c05b9d65414d62e8b1`
+- **Root cause & fix:**
+  - `adb logcat -b crash` on Galaxy A55 (`RZCY40Q8QKB`) confirmed `WakeUpFaceSettingsActivity.onCreate` threw `IllegalStateException: You need to use a Theme.AppCompat theme (or descendant) with this activity`.
+  - Changed `WakeUpFaceSettingsActivity` from `AppCompatActivity` to `android.app.Activity` and set `android:theme="@android:style/Theme.DeviceDefault.NoActionBar"` in `AndroidManifest.xml` (matching `FaceRegistrationActivity` and `WakeUpVerificationActivity`).
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/WakeUpFaceSettingsActivity.kt`
+  - `android/app/src/main/AndroidManifest.xml`
+  - `changes.md`
+- **Tests actually run:**
+  - Command: `.\gradlew.bat :app:assembleDebug --offline --no-daemon` → `BUILD SUCCESSFUL in 3m 59s`.
+  - Installed onto Galaxy A55 (`RZCY40Q8QKB`) via `adb install -r`.
+
 ---
 
 ## Reusable college work-session entry

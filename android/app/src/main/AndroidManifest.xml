@@ -119,7 +119,9 @@
         <activity android:name=".WakeUpVerificationActivity" android:exported="false"
             android:screenOrientation="portrait"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
-        <activity android:name=".WakeUpFaceSettingsActivity" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".WakeUpFaceSettingsActivity" android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <activity android:name=".FaceRegistrationActivity" android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:screenOrientation="unspecified"

@@ -3,6 +3,7 @@
 package com.strictrecords.app
 
 import android.Manifest
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,7 +18,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
@@ -25,7 +25,7 @@ import androidx.core.content.ContextCompat
  * Uses the StrictRecords forest-green, mint, and gold design system with a clean back header
  * and no duplicate bottom navigation bar.
  */
-class WakeUpFaceSettingsActivity : AppCompatActivity() {
+class WakeUpFaceSettingsActivity : Activity() {
 
     private lateinit var contentContainer: LinearLayout
     private var privacyExpanded = false
