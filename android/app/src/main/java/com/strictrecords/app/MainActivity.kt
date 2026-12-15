@@ -4471,7 +4471,7 @@ class MainActivity : Activity() {
         // ════════════════════════════════════════════════════════
         // 1. HERO SECTION — TROPICAL ENTRANCE
         // ════════════════════════════════════════════════════════
-        val wakeWindowOpenNow = db.isWakeUpWindowOpen(date = today)
+        val wakeWindowOpenNow = db.isWakeUpWindowOpen()
         val (routineStatusLabel, routineStatusTone) = when {
             isStrictSessionActive -> "Strict Active" to TropicalDesignComponents.BadgeTone.GOLD
             FamilyModeManager.isFamilyModeActive(this) -> "Family Time" to TropicalDesignComponents.BadgeTone.SUCCESS

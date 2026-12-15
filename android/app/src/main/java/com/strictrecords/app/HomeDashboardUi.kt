@@ -1947,7 +1947,7 @@ object HomeDashboardUi {
             data.collegePlace.isConfirmed() -> "Registered"
             else -> "Pending confirmation"
         }
-        val prevVerificationStatus = if (data.lastFix?.matchedPlaceId != null || isVerifiedToday) {
+        val prevVerificationStatus = if (data.lastFix != null || isVerifiedToday) {
             "Available"
         } else {
             "None today"
@@ -1958,7 +1958,7 @@ object HomeDashboardUi {
             fixStatus == VerifiedPlacesManager.GlobalLocationStatus.VERIFIED -> "Live fix ready"
             else -> "Unavailable"
         }
-        val cloudSyncStatus = if (data.syncPending) "Pending" else "Synced"
+        val cloudSyncStatus = if (data.pendingSyncCount > 0) "Pending (${data.pendingSyncCount})" else "Synced"
         card.addView(TextView(context).apply {
             text = "College registration: $collegeRegStatus  ·  Previous verification: $prevVerificationStatus\n" +
                 "Current GPS: $currentGpsStatus  ·  Cloud sync: $cloudSyncStatus"
