@@ -260,6 +260,119 @@ class MainActivity : Activity() {
     private var updateListener: AppUpdateManager.UpdateListener? = null
     private var proofEvaluationListener: ((ProofSubmissionRules.EvaluationEvent) -> Unit)? = null
     private var accessibilityReminderListener: AccessibilityPermissionReminderManager.StateChangeListener? = null
+    private var accessibilityThresholdDialog: android.app.Dialog? = null
+
+    private fun maybeShowAccessibilityThresholdPopup() {
+        val snap = runCatching { AccessibilityOffCounter.getSnapshot(this) }.getOrNull() ?: return
+        if (snap.isActive) {
+            accessibilityThresholdDialog?.let { dlg ->
+                if (dlg.isShowing) {
+                    dlg.dismiss()
+                }
+            }
+            accessibilityThresholdDialog = null
+            return
+        }
+        if (!snap.thresholdReached) return
+        if (accessibilityThresholdDialog?.isShowing == true) return
+
+        val dlg = android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar).apply {
+            setCancelable(false)
+            setCanceledOnTouchOutside(false)
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#07180E"))
+            val p = dp(24)
+            setPadding(p, p, p, p)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = dp(20)
+            setPadding(p, p, p, p)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.parseColor("#0F291C"))
+                setStroke(dp(1), Color.parseColor("#D9B56D"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        card.addView(
+            StrictRecordsDesignSystem.srStatusBadge(
+                this,
+                "Threshold Reached · ${snap.disabledToday}/${AccessibilityOffCounter.DAILY_ESCALATION_THRESHOLD}",
+                StrictRecordsDesignSystem.StatusTone.ERROR
+            )
+        )
+        card.addView(TextView(this).apply {
+            text = "Accessibility Required"
+            textSize = 20f
+            typeface = EverydayTropicalTheme.serifBold(this@MainActivity)
+            setTextColor(Color.parseColor("#E4EDE4"))
+            setPadding(0, dp(10), 0, dp(6))
+        })
+        card.addView(TextView(this).apply {
+            text = "Enable StrictRecords Accessibility to restore the required application functionality.\n\n" +
+                "Disabled today: ${snap.disabledToday}/${AccessibilityOffCounter.DAILY_ESCALATION_THRESHOLD}\n" +
+                "Lifetime disabled count: ${snap.lifetimeDisabled}\n" +
+                "Last disabled: ${snap.lastDisabledLabel}\n\n" +
+                "App controls and Dismiss remain disabled until Accessibility is actually enabled. No negative points or penalties are applied."
+            textSize = 13f
+            setTextColor(Color.parseColor("#91A99A"))
+            setPadding(0, 0, 0, dp(16))
+        })
+        card.addView(
+            TropicalDesignComponents.primaryButton(this, "Open Accessibility Settings", useGold = true) {
+                AccessibilityPermissionReminderManager.onEnableAccessibilityClicked(this)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+        )
+        val dismissBtn = TropicalDesignComponents.secondaryButton(this, "Dismiss (Enable Accessibility First)") {
+            val fresh = AccessibilityOffCounter.getSnapshot(this)
+            if (fresh.isActive) {
+                dlg.dismiss()
+                accessibilityThresholdDialog = null
+            }
+        }.apply {
+            isEnabled = false
+            alpha = 0.4f
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        card.addView(dismissBtn)
+        root.addView(card)
+        dlg.setContentView(root)
+        dlg.window?.apply {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                decorView.post {
+                    runCatching {
+                        insetsController?.let { ctrl ->
+                            ctrl.hide(android.view.WindowInsets.Type.navigationBars())
+                            ctrl.systemBarsBehavior =
+                                android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        }
+                    }
+                }
+            }
+        }
+        accessibilityThresholdDialog = dlg
+        dlg.show()
+    }
 
     // ─── Root views ──────────────────────────────────────────
     internal lateinit var rootFrame: FrameLayout
@@ -4764,6 +4877,7 @@ class MainActivity : Activity() {
                 ).apply { bottomMargin = dp(12) }
             }
         )
+        maybeShowAccessibilityThresholdPopup()
 
         if (!FirebaseAuthManager.isSignedIn(this)) {
             contentContainer.addView(
