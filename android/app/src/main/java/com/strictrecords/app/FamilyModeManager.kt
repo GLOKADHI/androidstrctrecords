@@ -385,7 +385,7 @@ object FamilyModeManager {
         // Immediately clear local active session and record pending end sync so UI terminates right away
         clearSession(app)
         if (sessionId.isNotBlank()) {
-            app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            app.getSharedPreferences("strictrecords_family_mode_prefs", Context.MODE_PRIVATE).edit()
                 .putString("pending_end_session_id", sessionId)
                 .putString("pending_end_idempotency_key", idempotencyKey)
                 .apply()
@@ -415,7 +415,7 @@ object FamilyModeManager {
                 }
 
                 if (conn.responseCode in 200..299) {
-                    app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                    app.getSharedPreferences("strictrecords_family_mode_prefs", Context.MODE_PRIVATE).edit()
                         .remove("pending_end_session_id")
                         .remove("pending_end_idempotency_key")
                         .apply()

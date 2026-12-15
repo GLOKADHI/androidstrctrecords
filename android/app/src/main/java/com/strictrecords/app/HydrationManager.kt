@@ -1557,11 +1557,11 @@ object HydrationManager {
                 pointsAwarded = if (mappedStatus == HydrationValidationStatus.APPROVED) 1 else 0,
                 isDrinkingWater = respJson.optBoolean("person_visible", personDetected),
                 containerType = containerType,
-                estimatedGlasses = if (mappedStatus == HydrationValidationStatus.APPROVED) 1 else null,
+                estimatedGlasses = if (mappedStatus == HydrationValidationStatus.APPROVED) 1 else 0,
                 analysisState = when (mappedStatus) {
                     HydrationValidationStatus.APPROVED -> WaterAnalysisState.CONFIRMED
                     HydrationValidationStatus.REJECTED -> WaterAnalysisState.FAILED
-                    else -> WaterAnalysisState.NEEDS_CONFIRMATION
+                    else -> WaterAnalysisState.AWAITING_CONFIRMATION
                 },
                 provider = "Gemma_Vision",
                 errorMessage = if (mappedStatus == HydrationValidationStatus.NEEDS_REVIEW) explanation else ""
@@ -1570,6 +1570,7 @@ object HydrationManager {
                 slotId = slotId,
                 submissionId = submissionId,
                 state = liveDecision.analysisState,
+                statusText = explanation.ifBlank { "Live drinking analysis complete." },
                 decision = liveDecision,
                 updatedAtMs = System.currentTimeMillis(),
                 errorMessage = liveDecision.errorMessage
