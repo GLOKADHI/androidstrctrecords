@@ -1481,7 +1481,7 @@ object PersistentUploadQueueManager {
 
     private fun tryFirestoreInlineFallback(
         context: Context,
-        record: UploadRecord,
+        record: QueuedUploadRecord,
         file: File
     ): Boolean {
         val inlineB64 = runCatching {
