@@ -1024,6 +1024,67 @@ object PersistentUploadQueueManager {
                             }
                         }
                         else -> {
+                            // Spark-plan fallback: when Firebase Cloud Storage bucket is unavailable,
+                            // sync evidence metadata + compact inline preview directly to Firestore
+                            // and mark uploaded ONLY after confirmed Firestore commit acknowledgement.
+                            val inlineB64 = runCatching {
+                                if (file.length() <= 240_000L) {
+                                    android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP)
+                                } else {
+                                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+                                    val bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+                                    if (bmp != null) {
+                                        val baos = java.io.ByteArrayOutputStream()
+                                        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, baos)
+                                        bmp.recycle()
+                                        android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+                                    } else ""
+                                }
+                            }.getOrDefault("")
+                            if (inlineB64.isNotBlank() && inlineB64.length <= 350_000) {
+                                val stableEvidenceId = record.evidenceId.ifBlank { "ev_${record.submissionId}" }
+                                val evidenceMeta = JSONObject().apply {
+                                    put("evidence_id", stableEvidenceId)
+                                    put("batch_id", record.batchId.ifBlank { record.submissionId })
+                                    put("activity_id", record.activityId)
+                                    put("session_id", record.sessionId)
+                                    put("task_category", record.category.ifBlank { record.taskType })
+                                    put("evidence_date", record.date)
+                                    put("storage_path", "firestore_inline/${record.date}/$stableEvidenceId")
+                                    put("storage_mode", "firestore_inline_spark")
+                                    put("inline_preview_b64", inlineB64)
+                                    put("file_name", record.fileName)
+                                    put("mime_type", record.mimeType.ifBlank { "image/jpeg" })
+                                    put("file_size_bytes", file.length())
+                                    put("sha256_checksum", record.sha256Checksum)
+                                    put("validation_status", "SUBMITTED_PENDING_EVALUATION")
+                                }
+                                FirebaseFirestoreSyncEngine.enqueueEvidenceMetadata(context, record.submissionId, evidenceMeta)
+                                val fsSync = FirebaseFirestoreSyncEngine.syncNowBlocking(context, "evidence_upload_firestore_fallback")
+                                if (fsSync) {
+                                    updateRecordFields(
+                                        context,
+                                        record.submissionId,
+                                        state = States.AI_VALIDATION_PENDING,
+                                        uploadOffset = file.length(),
+                                        serverAck = "firestore_inline:${record.submissionId}",
+                                        aiValidationStatus = "AI_VALIDATION_PENDING",
+                                        lastError = "",
+                                        lastProgressAtMs = System.currentTimeMillis(),
+                                        analysisStage = AnalysisStage.GEMMA_GEMINI_ANALYSIS.name
+                                    )
+                                    EvidenceProcessingManager.notifyProgress(
+                                        record.submissionId,
+                                        EvidenceProcessingManager.Stages.STAGE_4_START_AI_VALIDATION,
+                                        States.AI_VALIDATION_PENDING,
+                                        file.length(),
+                                        file.length(),
+                                        "Uploaded via Firestore · starting Gemma/Gemini analysis"
+                                    )
+                                    ProofNotificationHelper.notifyUploaded(context, record.submissionId, "Firestore")
+                                    return true
+                                }
+                            }
                             if (!SupabaseConfig.isLegacyFallbackEnabled(context)) {
                                 val nextRetry = record.retryCount + 1
                                 val prefix = if (nextRetry >= ImageUploadTelemetry.MAX_AUTO_RETRIES_BEFORE_FAILED) "FAILED: " else "STALLED_RETRYING: "
