@@ -201,17 +201,27 @@ object HydrationManager {
                     val subId = cursor.getString(cursor.getColumnIndexOrThrow("submission_id"))
 
                     var status = HydrationSlotStatus.fromString(rawStatus)
-                    // Update state if UPCOMING and time arrived
-                    if (status == HydrationSlotStatus.UPCOMING) {
-                        if (isHourExempt(context, hour)) {
-                            status = HydrationSlotStatus.EXEMPT
-                            sdb.execSQL("UPDATE hydration_hourly_slots SET status = 'EXEMPT' WHERE slot_id = ?", arrayOf(slotId))
-                        } else if (hour == currentHour) {
-                            status = HydrationSlotStatus.OPEN
-                            sdb.execSQL("UPDATE hydration_hourly_slots SET status = 'OPEN' WHERE slot_id = ?", arrayOf(slotId))
-                        } else if (hour < currentHour) {
-                            status = HydrationSlotStatus.MISSED
-                            sdb.execSQL("UPDATE hydration_hourly_slots SET status = 'MISSED' WHERE slot_id = ?", arrayOf(slotId))
+                    // Keep unsubmitted/unresolved slots aligned with current IST hour & exemptions
+                    val isSubmittedOrResolved =
+                        !subId.isNullOrBlank() ||
+                        points > 0 ||
+                        status == HydrationSlotStatus.ACCEPTED ||
+                        status == HydrationSlotStatus.PENDING_VALIDATION ||
+                        status == HydrationSlotStatus.REJECTED ||
+                        status == HydrationSlotStatus.EXEMPT
+                    if (!isSubmittedOrResolved) {
+                        val expectedStatus = when {
+                            isHourExempt(context, hour) -> HydrationSlotStatus.EXEMPT
+                            hour == currentHour -> HydrationSlotStatus.OPEN
+                            hour < currentHour -> HydrationSlotStatus.MISSED
+                            else -> HydrationSlotStatus.UPCOMING
+                        }
+                        if (expectedStatus != status) {
+                            status = expectedStatus
+                            sdb.execSQL(
+                                "UPDATE hydration_hourly_slots SET status = ? WHERE slot_id = ?",
+                                arrayOf(status.name, slotId)
+                            )
                         }
                     }
 
@@ -287,8 +297,7 @@ object HydrationManager {
         val points = slots.sumOf { it.pointsAwarded }
 
         val currentSlot = slots.firstOrNull { it.hour == currentHour }
-        val nextSlot = slots.firstOrNull { it.hour >= currentHour && (it.status == HydrationSlotStatus.OPEN || it.status == HydrationSlotStatus.UPCOMING) }
-        val nextReminder = nextSlot?.timeLabel ?: "Tomorrow 8:00 AM"
+        val nextReminder = resolveNextReminderLabel(slots, currentHour)
 
         return DailyHydrationSummary(
             date = date,
@@ -301,6 +310,36 @@ object HydrationManager {
             currentSlot = currentSlot,
             slots = slots
         )
+    }
+
+    /**
+     * Pure slot classification helpers:
+     * - A slot is missed ONLY when its window has expired (`hour < currentHour`, i.e. `end <= now`)
+     *   and it has not been submitted, accepted, rejected, or exempted.
+     * - The next reminder slot MUST be strictly in the future (`hour > currentHour`, i.e. `start > now`)
+     *   so the currently active (`NOW`) slot is never simultaneously shown as `Next`.
+     */
+    fun isSlotMissed(slot: HydrationSlot, currentHour: Int): Boolean {
+        if (slot.hour >= currentHour) return false
+        if (slot.pointsAwarded > 0) return false
+        if (!slot.submissionId.isNullOrBlank()) return false
+        return slot.status !in setOf(
+            HydrationSlotStatus.ACCEPTED,
+            HydrationSlotStatus.PENDING_VALIDATION,
+            HydrationSlotStatus.EXEMPT,
+            HydrationSlotStatus.REJECTED
+        )
+    }
+
+    fun findNextUpcomingSlot(slots: List<HydrationSlot>, currentHour: Int): HydrationSlot? {
+        return slots.firstOrNull {
+            it.hour > currentHour &&
+                (it.status == HydrationSlotStatus.UPCOMING || it.status == HydrationSlotStatus.OPEN)
+        }
+    }
+
+    fun resolveNextReminderLabel(slots: List<HydrationSlot>, currentHour: Int): String {
+        return findNextUpcomingSlot(slots, currentHour)?.timeLabel ?: "Tomorrow 8:00 AM"
     }
 
     /**
@@ -1311,7 +1350,7 @@ object HydrationManager {
                 arrayOf(submissionId, nowMs, slotId)
             )
 
-            onProgress("Encoding ${validFiles.size} sampled frames cleanly…")
+            onProgress("Saved locally — ${validFiles.size} frames persisted ($submissionId).")
             val b64Arr = org.json.JSONArray()
             validFiles.take(5).forEach { f ->
                 b64Arr.put(Base64.encodeToString(f.readBytes(), Base64.NO_WRAP))
@@ -1349,8 +1388,9 @@ object HydrationManager {
 
             var respJson: JSONObject? = null
             var uploadedOk = false
+            var serverUnreachableReason: String? = null
             if (endpoint.isNotBlank()) {
-                onProgress("Uploading sequence & running Gemma vision check…")
+                onProgress("Uploading — sending live drinking sequence to PC server…")
                 try {
                     val conn = (URL("$endpoint/api/hydration/submit_live_drinking").openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
@@ -1369,13 +1409,20 @@ object HydrationManager {
                     if (code in 200..299 && txt.isNotBlank()) {
                         uploadedOk = true
                         ProofNotificationHelper.notifyUploaded(context, submissionId, "Gemma")
+                        onProgress("Server acknowledged — running AI analysis…")
                         respJson = JSONObject(txt)
                     } else if (txt.isNotBlank()) {
+                        serverUnreachableReason = "PC server returned HTTP $code"
                         respJson = runCatching { JSONObject(txt) }.getOrNull()
+                    } else {
+                        serverUnreachableReason = "PC server returned HTTP $code with empty body"
                     }
                 } catch (netEx: Exception) {
+                    serverUnreachableReason = netEx.message ?: netEx.javaClass.simpleName
                     Log.w(TAG, "Live drinking upload/validation error: ${netEx.message}")
                 }
+            } else {
+                serverUnreachableReason = "PC server endpoint not configured"
             }
 
             val liveLocMissing = locationContext != null &&
@@ -1405,7 +1452,7 @@ object HydrationManager {
                     "UPDATE hydration_submissions SET status = 'LOCATION_REQUIRED', location_status = 'UNAVAILABLE', upload_status = ?, points_awarded = 0, updated_at = ? WHERE submission_id = ?",
                     arrayOf(if (uploadedOk) "COMPLETED" else "SAVED_OFFLINE", System.currentTimeMillis().toString(), submissionId)
                 )
-                onProgress("LOCATION_REQUIRED: Real GPS unavailable — capture saved without awarding points.")
+                onProgress("Database saved — LOCATION_REQUIRED (GPS unavailable). Points processed — 0 pts.")
                 return@withContext Result.success(
                     GemmaHydrationDecision(
                         submissionId = submissionId,
@@ -1417,7 +1464,9 @@ object HydrationManager {
                         sequenceConsistency = "PENDING",
                         confidence = "LOW",
                         explanation = "LOCATION_REQUIRED: GPS Unavailable — live capture preserved without awarding points until location verification completes.",
-                        pointsAwarded = 0
+                        pointsAwarded = 0,
+                        estimatedMl = 0,
+                        estimatedGlasses = 0
                     )
                 )
             }
@@ -1427,7 +1476,7 @@ object HydrationManager {
                     val errTxt = respJson.optString("error", "Location confirmation required after 4:00 PM IST.")
                     return@withContext Result.failure(IllegalStateException(errTxt))
                 }
-                // Enqueue for durable offline sync — NEVER pretend backend/AI evaluation occurred offline
+                // Enqueue for durable offline sync — NEVER pretend PC server received it
                 runCatching {
                     db.enqueueSyncEvent(
                         "HYDRATION_LIVE_DRINKING_PENDING",
@@ -1446,13 +1495,31 @@ object HydrationManager {
                         idempotencyKey = "evt_live_pending_$submissionId"
                     )
                 }
-                sdb.execSQL(
-                    "UPDATE hydration_submissions SET status = 'NEEDS_REVIEW', upload_status = 'SAVED_OFFLINE', points_awarded = 0, updated_at = ? WHERE submission_id = ?",
-                    arrayOf(System.currentTimeMillis().toString(), submissionId)
-                )
-                ProofNotificationHelper.notifyRetryableFailure(context, submissionId)
-                onProgress("SAVED OFFLINE — AWAITING SYNC ($submissionId)")
-                return@withContext Result.success(
+                onProgress("Waiting for PC server — ${serverUnreachableReason ?: "unreachable"}. Running on-device Gemma AI analysis…")
+                val offlineJson = runCatching {
+                    OnDeviceAiFallback.validateHydrationPhotosOffline(
+                        context = context,
+                        submissionId = submissionId,
+                        slotId = slotId,
+                        beforeFile = validFiles.first(),
+                        afterFile = validFiles.last()
+                    )
+                }.getOrNull()
+
+                val fallbackDecision = if (offlineJson != null) {
+                    val parsed = GemmaHydrationDecision.fromJsonObject(offlineJson)
+                    onProgress("AI analysis — on-device Gemma complete. Confirm water quantity to save.")
+                    parsed.copy(
+                        submissionId = submissionId,
+                        hourlySlotId = slotId,
+                        validationStatus = HydrationValidationStatus.NEEDS_REVIEW,
+                        pointsAwarded = 0,
+                        containerType = parsed.containerType.ifBlank { containerType },
+                        analysisState = WaterAnalysisState.AWAITING_CONFIRMATION,
+                        provider = "ON_DEVICE_GEMMA"
+                    )
+                } else {
+                    onProgress("AI analysis — on-device Gemma unavailable; user quantity confirmation required.")
                     GemmaHydrationDecision(
                         submissionId = submissionId,
                         hourlySlotId = slotId,
@@ -1462,12 +1529,38 @@ object HydrationManager {
                         sameGlassConsistency = "PENDING",
                         sequenceConsistency = "PENDING",
                         confidence = "LOW",
-                        explanation = "SAVED OFFLINE — AWAITING SYNC. Live drinking sequence and real location metadata preserved locally; evaluation waits for backend sync.",
-                        pointsAwarded = 0
+                        explanation = "Waiting for PC server (${serverUnreachableReason ?: "unreachable"}). Saved locally — confirm water quantity manually without inventing volume.",
+                        pointsAwarded = 0,
+                        isDrinkingWater = personDetected,
+                        containerType = containerType,
+                        estimatedMl = 0,
+                        estimatedGlasses = 0,
+                        analysisState = WaterAnalysisState.UNCLEAR_NEEDS_MANUAL,
+                        provider = "ON_DEVICE_FALLBACK",
+                        errorMessage = "PC server unreachable; confirm water quantity manually."
                     )
+                }
+
+                sdb.execSQL(
+                    "UPDATE hydration_submissions SET status = 'NEEDS_REVIEW', gemma_response_json = ?, upload_status = 'SAVED_OFFLINE', points_awarded = 0, updated_at = ? WHERE submission_id = ?",
+                    arrayOf(offlineJson?.toString().orEmpty(), System.currentTimeMillis().toString(), submissionId)
                 )
+                onProgress("Database saved — queued for PC server sync ($submissionId).")
+                onProgress("Points processed — 0 pts (awaiting quantity confirmation).")
+                ProofNotificationHelper.notifyRetryableFailure(context, submissionId)
+                analysisJobs[slotId] = WaterAnalysisJob(
+                    slotId = slotId,
+                    submissionId = submissionId,
+                    state = fallbackDecision.analysisState,
+                    statusText = fallbackDecision.explanation,
+                    decision = fallbackDecision,
+                    updatedAtMs = System.currentTimeMillis(),
+                    errorMessage = fallbackDecision.errorMessage
+                )
+                return@withContext Result.success(fallbackDecision)
             }
 
+            onProgress("AI analysis — verdict received.")
             val rawStatus = respJson.optString("validation_status", "NEEDS_RETRY").uppercase(Locale.US)
             val mappedStatus = when (rawStatus) {
                 "APPROVED" -> HydrationValidationStatus.APPROVED
@@ -1504,8 +1597,9 @@ object HydrationManager {
                     "UPDATE hydration_hourly_slots SET status = 'ACCEPTED', points_awarded = 1, submission_id = ?, updated_at = ? WHERE slot_id = ?",
                     arrayOf(submissionId, System.currentTimeMillis().toString(), slotId)
                 )
+                onProgress("Database saved — live hydration approved ($submissionId).")
                 ProofNotificationHelper.notifyApproved(context, db, submissionId, date, slotId, submissionId, 1)
-                onProgress("+1 point credited to verified score.")
+                onProgress("Points processed — +1 point credited to verified score.")
             } else if (mappedStatus == HydrationValidationStatus.REJECTED) {
                 sdb.execSQL(
                     "UPDATE hydration_submissions SET status = 'REJECTED', gemma_response_json = ?, points_awarded = 0, upload_status = 'COMPLETED', updated_at = ? WHERE submission_id = ?",
@@ -1515,15 +1609,17 @@ object HydrationManager {
                     "UPDATE hydration_hourly_slots SET status = 'REJECTED', points_awarded = 0, updated_at = ? WHERE slot_id = ?",
                     arrayOf(System.currentTimeMillis().toString(), slotId)
                 )
+                onProgress("Database saved — rejected ($submissionId).")
                 ProofNotificationHelper.notifyRejected(context, submissionId, explanation)
-                onProgress("Rejected: $explanation")
+                onProgress("Points processed — 0 pts (Rejected: $explanation).")
             } else {
                 sdb.execSQL(
                     "UPDATE hydration_submissions SET status = 'NEEDS_REVIEW', gemma_response_json = ?, points_awarded = 0, upload_status = 'COMPLETED', updated_at = ? WHERE submission_id = ?",
                     arrayOf(respJson.toString(), System.currentTimeMillis().toString(), submissionId)
                 )
+                onProgress("Database saved — needs review ($submissionId).")
                 ProofNotificationHelper.notifyManualReview(context, submissionId, explanation)
-                onProgress("Retry or review needed: $explanation")
+                onProgress("Points processed — 0 pts (Retry or review needed: $explanation).")
             }
 
             runCatching {

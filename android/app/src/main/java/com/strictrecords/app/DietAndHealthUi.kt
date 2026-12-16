@@ -151,6 +151,7 @@ object DietAndHealthUi {
         private val hydrationProgressLog = mutableListOf<String>()
         private var selectedSlotForCapture: HydrationSlot? = null
         private var hydrationMode: String = "TWO_PHOTO" // TWO_PHOTO or LIVE_DRINKING
+        private var liveClipSlotId: String? = null
         private var liveClipPaths: List<String> = emptyList()
         private var liveClipHashes: List<String> = emptyList()
         private var liveContainerType: String = "OPAQUE_BOTTLE"
@@ -277,6 +278,7 @@ object DietAndHealthUi {
             motionDetected: Boolean
         ) {
             hydrationMode = "LIVE_DRINKING"
+            liveClipSlotId = slotId.ifBlank { selectedSlotForCapture?.slotId }
             liveContainerType = containerType.ifBlank { "OPAQUE_BOTTLE" }
             liveClipPaths = framePaths
             liveClipHashes = frameHashes
@@ -888,9 +890,13 @@ object DietAndHealthUi {
                         bold = true
                     )
                 )
+                val evidenceStatusText = resolveEvidenceStatusLabel(
+                    mapped = mapped,
+                    isLiveModeForSlot = hydrationMode == "LIVE_DRINKING"
+                )
                 slotLeft.addView(
                     tv(
-                        "Deadline: ${mapped.deadlineLabel} • ${mapped.evidenceStatusLabel} • ${mapped.pointsLabel}",
+                        "Deadline: ${mapped.deadlineLabel} • $evidenceStatusText • ${mapped.pointsLabel}",
                         11f,
                         TEXT_SECONDARY
                     ).apply { setPadding(0, dp(2), 0, 0) }
@@ -1294,6 +1300,31 @@ object DietAndHealthUi {
             NavigationTransitions.startActivityWithTransition(activity, intent, 517)
         }
 
+        private fun resolveEvidenceStatusLabel(
+            mapped: DietHealthDashboardState.HydrationSlotDisplay,
+            isLiveModeForSlot: Boolean
+        ): String {
+            val validLiveFrames = if (liveClipSlotId.isNullOrBlank() || liveClipSlotId == mapped.slot.slotId) {
+                liveClipPaths.count { File(it).exists() && File(it).length() > 0L }
+            } else {
+                0
+            }
+            if (!isLiveModeForSlot && validLiveFrames == 0) {
+                return mapped.evidenceStatusLabel
+            }
+            return when (mapped.displayStatus) {
+                DietHealthDashboardState.HydrationDisplayStatus.APPROVED -> "Verified"
+                DietHealthDashboardState.HydrationDisplayStatus.SUBMITTED -> "Live Clip Awaiting AI"
+                DietHealthDashboardState.HydrationDisplayStatus.OPEN,
+                DietHealthDashboardState.HydrationDisplayStatus.UPCOMING -> when {
+                    validLiveFrames >= 3 -> "Live Clip Ready ($validLiveFrames frames)"
+                    validLiveFrames > 0 -> "Live Clip ($validLiveFrames/4 frames)"
+                    else -> "Live Capture Ready"
+                }
+                else -> mapped.evidenceStatusLabel
+            }
+        }
+
         private fun launchLiveDrinkingCamera(activeSlot: HydrationSlot) {
             selectedSlotForCapture = activeSlot
             val intent = Intent(activity, LiveDrinkingCameraActivity::class.java).apply {
@@ -1375,7 +1406,7 @@ object DietAndHealthUi {
             confirmLocationAndAction(activeSlot, defaultCollege = false) { locContext ->
                 isHydrationSubmitting = true
                 hydrationProgressLog.clear()
-                hydrationProgressLog.add("Uploading live drinking clip for vision analysis…")
+                hydrationProgressLog.add("Saved locally — preparing live drinking clip for validation…")
                 renderAll(animate = false)
 
                 CoroutineScope(Dispatchers.Main).launch {
@@ -1400,14 +1431,19 @@ object DietAndHealthUi {
                     res.onSuccess { decision ->
                         if (decision.validationStatus == HydrationValidationStatus.APPROVED) {
                             pendingWaterVerifiedPulse = true
+                            liveClipSlotId = null
                             liveClipPaths = emptyList()
                             liveClipHashes = emptyList()
                         }
-                        Toast.makeText(
-                            activity,
-                            "Live Drinking ${decision.validationStatus.name}: ${decision.explanation}",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        val toastMsg = when (decision.analysisState) {
+                            WaterAnalysisState.AWAITING_CONFIRMATION ->
+                                "On-device AI analysis ready (${decision.estimatedGlasses} glass / ${decision.estimatedMl} ml). Confirm water quantity to save."
+                            WaterAnalysisState.UNCLEAR_NEEDS_MANUAL ->
+                                "Saved locally — waiting for PC server. Confirm water quantity manually to complete."
+                            else ->
+                                "Live Drinking ${decision.validationStatus.name}: ${decision.explanation}"
+                        }
+                        Toast.makeText(activity, toastMsg, Toast.LENGTH_LONG).show()
                     }.onFailure { err ->
                         pendingWaterVerifiedPulse = false
                         Toast.makeText(activity, err.message ?: "Live drinking submission failed.", Toast.LENGTH_LONG).show()
@@ -1746,7 +1782,7 @@ object DietAndHealthUi {
             currentHour: Int,
             draft: HydrationDraft
         ) {
-            val missedCount = summary.slots.count { it.status == HydrationSlotStatus.MISSED }
+            val missedCount = summary.slots.count { HydrationManager.isSlotMissed(it, currentHour) }
             val toggleRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1817,9 +1853,13 @@ object DietAndHealthUi {
                         bold = true
                     )
                 )
+                val rowEvidenceText = resolveEvidenceStatusLabel(
+                    mapped = mapped,
+                    isLiveModeForSlot = hydrationMode == "LIVE_DRINKING" && slot.slotId == (liveClipSlotId ?: selectedSlotForCapture?.slotId)
+                )
                 leftCol.addView(
                     tv(
-                        "Due ${mapped.deadlineLabel} · ${mapped.evidenceStatusLabel}",
+                        "Due ${mapped.deadlineLabel} · $rowEvidenceText",
                         10.5f,
                         TEXT_SECONDARY
                     )

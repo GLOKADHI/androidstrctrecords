@@ -468,3 +468,65 @@ Never fabricate test results, deployment status, file uploads or successful sync
      - `mi_fitness_1797174224999_9e902e` (29,892 B, sha `e1088c747d11`)
      - `mi_fitness_1797174228161_3ab851` (35,122 B, sha `1637cf10354c`)
      - `sweatcoin_1797174263497_f9b1c2` (36,518 B, sha `c3aa93dbb809`)
+
+### Entry `MIG-20261215-2228` — Shared GitHub Split-Repository Migration (Preparation & Local Verification)
+
+- **Date and time (Asia/Kolkata):** 2026-12-15 22:28 IST
+- **Project:** Shared (`StrictRecords-Android` + `StrictRecords-PC`)
+- **Status:** `Implemented` / `Tested`
+- **Feature/module:** Independent private repository split, security audit, documentation, and shared contract separation
+- **Original issue:** Android client source (`android/`) and Windows PC desktop/backend/admin/extension sources previously resided in a single mixed monorepo (`StrictRecords`) with public remotes (`androidstrctrecords`, `Strict-Routines-An-App-for-Productivity-and-Time`) and historical commit `fb14021` containing `core/firebase_client_config.json`.
+- **Change implemented:**
+  1. Created two independent **PRIVATE** GitHub repositories under owner `GLOKADHI`: `https://github.com/GLOKADHI/StrictRecords-Android.git` and `https://github.com/GLOKADHI/StrictRecords-PC.git`.
+  2. Extracted clean tracked source trees (`603` Android + contract files into `StrictRecords-Android`; `1071` PC/backend/admin/extension/test files into `StrictRecords-PC`), leaving the original local monorepo untouched and excluding `.source_preview_8766_temp.py`, `google-services.json`, `local.properties`, `core/firebase_client_config.json`, `.env`, SQLite `.db` files, `.apk`/`.exe`/`.dll` binaries, and personal screenshots (`app/src/test/resources/fixtures/`).
+  3. Updated `app/build.gradle` `sourceSets.test.resources.srcDir` to `../shared` inside `StrictRecords-Android` and included `tests/fixtures/ledger_zero_four_fifteen.json` so Android shared contract/ledger tests run standalone.
+  4. Added standalone setup, build, architecture, security templates, `.gitignore`, `AGENTS.md`, `GEMINI.md`, and `.agents/environment.json` to both repositories.
+- **Exact files modified / added:**
+  - `StrictRecords-Android`: `README.md`, `DEVELOPMENT_SETUP.md`, `PROJECT_STRUCTURE.md`, `ANDROID_BUILD.md`, `AGENTS.md`, `GEMINI.md`, `.gitignore`, `.agents/environment.json`, `app/google-services.example.json`, `local.properties.example`, `app/build.gradle` (line 103 resource path), `changes.md`
+  - `StrictRecords-PC`: `README.md`, `DEVELOPMENT_SETUP.md`, `PROJECT_STRUCTURE.md`, `WINDOWS_BUILD.md`, `AGENTS.md`, `GEMINI.md`, `.gitignore`, `.agents/environment.json`, `changes.md`
+- **Backend/API changes:** None.
+- **Tests executed:**
+  - `StrictRecords-Android`: `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.PlanningContractTest" --tests "com.strictrecords.app.SharedPointsLedgerFixtureTest" --offline` → `BUILD SUCCESSFUL in 5m 57s` (`3` tests passed, `0` failed, `0` ignored).
+  - `StrictRecords-PC`: `python -m pytest tests/test_health_maintenance.py tests/test_firebase_login_data_proof_points_sync.py -q` → `51 passed in 68.02s`.
+  - `StrictRecords-PC` Admin Portal: `npm --prefix admin ci && npm --prefix admin run build` → `tsc -b && vite build` succeeded (`dist/` built in `8.04s`).
+- **Build result:** Standalone verification builds & tests passed in both separated directories; full APK & Windows EXE assembly already documented in respective `ANDROID_BUILD.md` / `WINDOWS_BUILD.md` guides.
+- **Verification status:** Verified locally before commit/push; remote push and commit verification pending immediately after this step.
+- **Outstanding issues / Security advisory:**
+  - Historical commit `fb14021` in the legacy monorepo contained a Firebase Web API key (`core/firebase_client_config.json`); clean extraction keeps that historical commit out of `StrictRecords-Android` and `StrictRecords-PC`, and key rotation is recommended if any legacy key remains active.
+  - Legacy local default bootstrap PIN `"1234"` checks remain in local desktop database initialization (`core/database.py`, `core/ui_dashboard.py`) and should be rotated via authenticated admin setup on deployed devices.
+- **Related commit ID:** `429192c53b953f9ca17201d392bd515c53a8bda9` (`StrictRecords-Android`), `a7b8b315d464eb5b906e656b1c2c639aa056c5fb` (`StrictRecords-PC`)
+
+### Entry `MIG-20261215-2245` — Shared GitHub Split-Repository Push & Journal Synchronization
+
+- **Date and time (Asia/Kolkata):** 2026-12-15 22:45 IST
+- **Project:** Shared (`StrictRecords-Android` + `StrictRecords-PC`)
+- **Status:** `Implemented` / `Tested` (pushing journal sync commit next)
+- **Feature/module:** Independent private repository pushes and identical root `changes.md` synchronization
+- **Original issue:** Initial split migration commits must record their exact commit hashes and verify byte-identical `changes.md` synchronization across both private GitHub repositories.
+- **Change implemented:** Recorded verified initial migration commits (`429192c53b953f9ca17201d392bd515c53a8bda9` on `https://github.com/GLOKADHI/StrictRecords-Android.git`, 618 files; `a7b8b315d464eb5b906e656b1c2c639aa056c5fb` on `https://github.com/GLOKADHI/StrictRecords-PC.git`, 1074 files) and synchronized `changes.md` identically at the root of both repositories and the preserved local monorepo.
+- **Exact files modified:** `changes.md` (synchronized identically in `StrictRecords-Android`, `StrictRecords-PC`, and local `StrictRecords`)
+- **Backend/API changes:** None.
+- **Tests executed:** Verified staged filename/secret gates cleanly across all 618 Android + 1074 PC committed files plus previously executed Android Gradle (`3 passed, 0 failed`), Python (`51 passed`), and Admin (`tsc -b && vite build`) verification suites.
+- **Build result:** Clean commits pushed to `main` on both private remotes.
+- **Verification status:** Pushed initial code trees; pushing final synchronized journal commit (`docs: synchronize StrictRecords development journal`) next.
+- **Outstanding issues:** Rotate any legacy Firebase Web API key from historical monorepo commit `fb14021` in Firebase Console if still active.
+- **Related commit ID:** Base commits `429192c53b953f9ca17201d392bd515c53a8bda9` (Android), `a7b8b315d464eb5b906e656b1c2c639aa056c5fb` (PC).
+
+### Session 2026-12-16 18:13 — Home Laptop (Swarm) — Asia/Kolkata
+
+- **Status:** `Implemented` / `Tested` / `Pushed` / `Needs Device Test`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `e9b83d2bcb619d40c45b848b9452b3216df9daa7`
+- **Root causes & fixes:**
+  1. **Issues A & B — Live Drinking Capture Routing & Upload Stall (`EvidenceActivityRequestCodes.kt`, `MainActivity.kt`, `HydrationManager.kt`, `DietAndHealthUi.kt`, `EvidenceRoutingAndGpsConfidenceTest.kt`)**:
+     - Root cause: `EvidenceActivityRequestCodes.DISH_GALLERY_PICK` (`521`) collided with `LiveDrinkingCameraActivity.REQUEST_CODE` (`521`). In `MainActivity.onActivityResult`, `REQ_DISH_GALLERY` ran first, toasted `"No dish image selected; no meal evidence was submitted."`, reset `pendingPhotoPurpose = "WAKEUP"`, and never reached `DietAndHealthUi.onLiveDrinkingCaptured(...)`.
+     - Fix: Changed `DISH_GALLERY_PICK` to `524` (and enforced distinctness in `areDistinct()` + regression test), moved `LiveDrinkingCameraActivity.REQUEST_CODE` ahead of `REQ_DISH_GALLERY`, and added honest stage labels (`Saved locally`, `Waiting for PC server`, `Uploading`, `Server acknowledged`, `AI analysis`, `Database saved`, `Points processed`) + on-device Gemma Vision fallback + user quantity confirmation (never inventing water volume).
+  2. **Issues C & D — Live Drinking Camera UI & MediaProjection Independence (`LiveDrinkingCameraActivity.kt`, `DietAndHealthUi.kt`)**:
+     - Switched `PreviewView` to `ImplementationMode.PERFORMANCE` + `ScaleType.FILL_CENTER`, removed rigid `setTargetResolution(Size(480, 640))` to fix black initial preview, fixed clipped Submit button (`maxLines = 2`, `50dp` minHeight) and frame-strip spacing, confirmed zero dependency on `MediaProjection`, and added `liveClipSlotId` / `resolveEvidenceStatusLabel(...)` so Live Drinking Capture displays `Live Clip Ready (4 frames)` / `Live Clip Awaiting AI` instead of `0/2 Photos`.
+  3. **Issue E — Hydration Slot NOW vs Next & Missed Classification (`HydrationManager.kt`, `DietAndHealthUi.kt`)**:
+     - Fixed `getDailySummary()` (`findNextUpcomingSlot` now requires strictly `hour > currentHour` so an active `NOW` slot is never simultaneously `Next`), and unified `isSlotMissed(slot, currentHour)` so only genuinely expired (`hour < currentHour`), unsubmitted, non-exempt slots count as missed.
+- **Tests actually run:**
+  - Command: `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.EvidenceRoutingAndGpsConfidenceTest" --tests "com.strictrecords.app.WakeUpRewardPolicyTest" --tests "com.strictrecords.app.PositivePointsLedgerPolicyTest" :app:assembleDebug --offline --no-daemon`
+  - Result: `BUILD SUCCESSFUL in 8m 52s` (unit tests passed; debug APK assembled at `C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk`).

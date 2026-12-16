@@ -14,7 +14,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Size
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -264,13 +263,14 @@ class LiveDrinkingCameraActivity : Activity(), LifecycleOwner {
 
         val cameraBox = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320)).apply {
-                bottomMargin = dp(10)
+                bottomMargin = dp(14)
             }
             background = TropicalDesignComponents.cardDrawable(this@LiveDrinkingCameraActivity, p.surfaceSolid, p.border, 18f)
             clipToOutline = true
         }
         previewView = PreviewView(this).apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
         cameraBox.addView(previewView)
@@ -278,7 +278,7 @@ class LiveDrinkingCameraActivity : Activity(), LifecycleOwner {
 
         val infoCard = TropicalDesignComponents.standardCard(this, accentGoldBorder = false).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
+                bottomMargin = dp(14)
             }
         }
         instructionTitle = TextView(this).apply {
@@ -314,7 +314,7 @@ class LiveDrinkingCameraActivity : Activity(), LifecycleOwner {
             orientation = LinearLayout.HORIZONTAL
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
+                bottomMargin = dp(14)
             }
         }
         root.addView(reviewStrip)
@@ -334,8 +334,9 @@ class LiveDrinkingCameraActivity : Activity(), LifecycleOwner {
 
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
+                topMargin = dp(12)
             }
         }
         btnRetry = TextView(this).apply {
@@ -345,9 +346,10 @@ class LiveDrinkingCameraActivity : Activity(), LifecycleOwner {
             typeface = EverydayTropicalTheme.sansBold(this@LiveDrinkingCameraActivity)
             setTextColor(Color.parseColor(p.textPrimary))
             gravity = Gravity.CENTER
-            minimumHeight = dp(48)
+            minimumHeight = dp(50)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             background = TropicalDesignComponents.cardDrawable(this@LiveDrinkingCameraActivity, p.surfaceAlt, p.border, 12f)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(10) }
             setOnClickListener {
                 cleanupCapturedFiles()
                 reviewStrip.visibility = View.GONE
@@ -359,13 +361,16 @@ class LiveDrinkingCameraActivity : Activity(), LifecycleOwner {
             }
         }
         btnUseClip = TextView(this).apply {
-            text = "Submit Live Evidence (+1 pt on AI approval)"
+            text = "Submit Live Clip (+1 pt)"
             visibility = View.GONE
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = EverydayTropicalTheme.sansBold(this@LiveDrinkingCameraActivity)
             setTextColor(Color.parseColor("#030907"))
             gravity = Gravity.CENTER
-            minimumHeight = dp(48)
+            minimumHeight = dp(50)
+            maxLines = 2
+            isSingleLine = false
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             background = TropicalDesignComponents.cardDrawable(this@LiveDrinkingCameraActivity, "#10B981", "#10B981", 12f)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f)
             setOnClickListener { returnCapturedSequence() }
@@ -401,10 +406,9 @@ class LiveDrinkingCameraActivity : Activity(), LifecycleOwner {
                 val provider = future.get()
                 cameraProvider = provider
                 provider.unbindAll()
-                val preview = Preview.Builder().setTargetResolution(Size(480, 640)).build()
+                val preview = Preview.Builder().build()
                     .also { it.setSurfaceProvider(previewView.surfaceProvider) }
                 val analysis = ImageAnalysis.Builder()
-                    .setTargetResolution(Size(480, 640))
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 val exec = analysisExecutor ?: return@addListener
@@ -492,13 +496,15 @@ class LiveDrinkingCameraActivity : Activity(), LifecycleOwner {
         uiHandler.post {
             val p = EverydayTropicalTheme.palette(this)
             reviewStrip.removeAllViews()
-            capturedPaths.forEach { path ->
+            capturedPaths.forEachIndexed { idx, path ->
                 val bmp = BitmapFactory.decodeFile(path)
                 if (bmp != null) {
                     reviewStrip.addView(ImageView(this).apply {
                         setImageBitmap(bmp)
                         scaleType = ImageView.ScaleType.CENTER_CROP
-                        layoutParams = LinearLayout.LayoutParams(0, dp(72), 1f).apply { rightMargin = dp(6) }
+                        layoutParams = LinearLayout.LayoutParams(0, dp(80), 1f).apply {
+                            if (idx < capturedPaths.lastIndex) rightMargin = dp(6)
+                        }
                         background = TropicalDesignComponents.cardDrawable(this@LiveDrinkingCameraActivity, p.surfaceSolid, p.border, 8f)
                         clipToOutline = true
                     })

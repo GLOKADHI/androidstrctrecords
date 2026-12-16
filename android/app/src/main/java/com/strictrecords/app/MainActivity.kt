@@ -11962,6 +11962,27 @@ class MainActivity : Activity() {
             pendingPhotoPurpose = "WAKEUP"
             return
         }
+        if (requestCode == LiveDrinkingCameraActivity.REQUEST_CODE) {
+            if (resultCode == RESULT_OK && data != null) {
+                val slotId = data.getStringExtra(LiveDrinkingCameraActivity.EXTRA_SLOT_ID).orEmpty()
+                val containerType = data.getStringExtra(LiveDrinkingCameraActivity.EXTRA_CONTAINER_TYPE).orEmpty()
+                val paths = data.getStringArrayListExtra(LiveDrinkingCameraActivity.EXTRA_CLIP_FRAME_PATHS).orEmpty()
+                val hashes = data.getStringArrayListExtra(LiveDrinkingCameraActivity.EXTRA_CLIP_FRAME_HASHES).orEmpty()
+                val capturedAt = data.getStringExtra(LiveDrinkingCameraActivity.EXTRA_CAPTURED_AT).orEmpty()
+                val personDetected = data.getBooleanExtra(LiveDrinkingCameraActivity.EXTRA_PERSON_DETECTED, false)
+                val motionDetected = data.getBooleanExtra(LiveDrinkingCameraActivity.EXTRA_MOTION_DETECTED, false)
+                DietAndHealthUi.onLiveDrinkingCaptured(
+                    slotId = slotId,
+                    containerType = containerType,
+                    framePaths = paths,
+                    frameHashes = hashes,
+                    capturedAt = capturedAt,
+                    personDetected = personDetected,
+                    motionDetected = motionDetected
+                )
+            }
+            return
+        }
         if (requestCode == REQ_DISH_GALLERY) {
             val uri = if (resultCode == RESULT_OK) data?.data else null
             if (uri == null) {
@@ -12001,27 +12022,6 @@ class MainActivity : Activity() {
                 val capturedAt = data.getStringExtra(HydrationCameraActivity.EXTRA_CAPTURED_AT).orEmpty()
                 HydrationManager.saveDraftPhoto(this, step, slotId, path, sha256, capturedAt)
                 DietAndHealthUi.onHydrationPhotoCaptured(step, slotId, path, sha256, capturedAt)
-            }
-            return
-        }
-        if (requestCode == LiveDrinkingCameraActivity.REQUEST_CODE) {
-            if (resultCode == RESULT_OK && data != null) {
-                val slotId = data.getStringExtra(LiveDrinkingCameraActivity.EXTRA_SLOT_ID).orEmpty()
-                val containerType = data.getStringExtra(LiveDrinkingCameraActivity.EXTRA_CONTAINER_TYPE).orEmpty()
-                val paths = data.getStringArrayListExtra(LiveDrinkingCameraActivity.EXTRA_CLIP_FRAME_PATHS).orEmpty()
-                val hashes = data.getStringArrayListExtra(LiveDrinkingCameraActivity.EXTRA_CLIP_FRAME_HASHES).orEmpty()
-                val capturedAt = data.getStringExtra(LiveDrinkingCameraActivity.EXTRA_CAPTURED_AT).orEmpty()
-                val personDetected = data.getBooleanExtra(LiveDrinkingCameraActivity.EXTRA_PERSON_DETECTED, false)
-                val motionDetected = data.getBooleanExtra(LiveDrinkingCameraActivity.EXTRA_MOTION_DETECTED, false)
-                DietAndHealthUi.onLiveDrinkingCaptured(
-                    slotId = slotId,
-                    containerType = containerType,
-                    framePaths = paths,
-                    frameHashes = hashes,
-                    capturedAt = capturedAt,
-                    personDetected = personDetected,
-                    motionDetected = motionDetected
-                )
             }
             return
         }

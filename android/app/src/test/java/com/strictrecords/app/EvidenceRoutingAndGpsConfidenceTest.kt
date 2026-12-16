@@ -12,6 +12,7 @@ class EvidenceRoutingAndGpsConfidenceTest {
         assertFalse(EvidenceActivityRequestCodes.HOURLY_EVIDENCE_PICK == EvidenceActivityRequestCodes.DISH_CAMERA_CAPTURE)
         assertFalse(EvidenceActivityRequestCodes.HOURLY_EVIDENCE_PICK == EvidenceActivityRequestCodes.DISH_GALLERY_PICK)
         assertFalse(EvidenceActivityRequestCodes.COLLEGE_ANNOUNCEMENT_PICK == EvidenceActivityRequestCodes.COLLEGE_RETROSPECTIVE_PHOTO_PICK)
+        assertFalse(EvidenceActivityRequestCodes.DISH_GALLERY_PICK == LiveDrinkingCameraActivity.REQUEST_CODE)
     }
 
     @Test
