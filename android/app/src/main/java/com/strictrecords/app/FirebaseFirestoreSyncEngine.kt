@@ -631,7 +631,7 @@ object FirebaseFirestoreSyncEngine {
             val deviceId = resolveDeviceId(db)
             FirebaseNotificationPushManager.registerCurrentDevice(app, workspaceId, deviceId)
 
-            val pushOk = pushOutboxBatches(db, firestore, workspaceId, deviceId)
+            val pushOk = pushOutboxBatches(app, db, firestore, workspaceId, deviceId)
             val extOk = runCatching {
                 AndroidExtendedChildSync.syncExtendedCategories(app, db, firestore, workspaceId, deviceId)
                 val token = runCatching {
@@ -765,6 +765,7 @@ object FirebaseFirestoreSyncEngine {
     }
 
     private fun pushOutboxBatches(
+        app: Context,
         db: StrictRecordsLocalDb,
         firestore: FirebaseFirestore,
         workspaceId: String,
@@ -829,6 +830,14 @@ object FirebaseFirestoreSyncEngine {
                 Tasks.await(writeBatch.commit(), 25, TimeUnit.SECONDS)
                 for (item in batchItems) {
                     SupabaseOutboxStore.markApplied(db, item.operationId)
+                    if (item.entityTable == "verified_places") {
+                        VerifiedPlacesManager.onCloudPlaceSyncAcknowledged(
+                            context = app,
+                            placeId = item.entityKey,
+                            isDelete = item.action.equals("DELETE", ignoreCase = true),
+                            operationId = item.operationId
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 val batchMsg = e.cause?.message ?: e.message ?: "Firestore writeBatch failed"
@@ -882,6 +891,14 @@ object FirebaseFirestoreSyncEngine {
                     try {
                         Tasks.await(ref.set(docData, SetOptions.merge()), 15, TimeUnit.SECONDS)
                         SupabaseOutboxStore.markApplied(db, item.operationId)
+                        if (item.entityTable == "verified_places") {
+                            VerifiedPlacesManager.onCloudPlaceSyncAcknowledged(
+                                context = app,
+                                placeId = item.entityKey,
+                                isDelete = item.action.equals("DELETE", ignoreCase = true),
+                                operationId = item.operationId
+                            )
+                        }
                         anySucceeded = true
                     } catch (itemErr: Exception) {
                         val itemMsg = itemErr.cause?.message ?: itemErr.message ?: batchMsg

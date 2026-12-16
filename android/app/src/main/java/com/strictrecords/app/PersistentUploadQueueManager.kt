@@ -22,10 +22,15 @@ import androidx.core.app.NotificationCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.io.OutputStreamWriter
 import java.io.RandomAccessFile
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -218,17 +223,19 @@ object PersistentUploadQueueManager {
         val ext = fileName.substringAfterLast('.', "jpg").lowercase(Locale.US)
         val durableFile = File(durableDir, "$submissionId.$ext")
 
-        if (fileBytes.isNotEmpty()) {
-            val tmpFile = File(durableDir, "$submissionId.$ext.tmp")
-            tmpFile.writeBytes(fileBytes)
-            if (!tmpFile.renameTo(durableFile)) {
-                durableFile.writeBytes(fileBytes)
-                tmpFile.delete()
-            }
-        } else if (!existingFilePath.isNullOrBlank()) {
-            val src = File(existingFilePath)
-            if (src.exists() && src.length() > 0L && src.absolutePath != durableFile.absolutePath) {
-                src.copyTo(durableFile, overwrite = true)
+        if (!durableFile.exists() || durableFile.length() <= 0L) {
+            if (fileBytes.isNotEmpty()) {
+                val tmpFile = File(durableDir, "$submissionId.$ext.tmp")
+                tmpFile.writeBytes(fileBytes)
+                if (!tmpFile.renameTo(durableFile)) {
+                    durableFile.writeBytes(fileBytes)
+                    tmpFile.delete()
+                }
+            } else if (!existingFilePath.isNullOrBlank()) {
+                val src = File(existingFilePath)
+                if (src.exists() && src.length() > 0L && src.absolutePath != durableFile.absolutePath) {
+                    src.copyTo(durableFile, overwrite = true)
+                }
             }
         }
 
@@ -449,14 +456,54 @@ object PersistentUploadQueueManager {
     }
 
     /**
+     * Returns true ONLY when the upload has received confirmed storage/server receipt acknowledgement
+     * and is eligible for AI processing or final reconciliation.
+     */
+    fun isUploadConfirmed(record: QueuedUploadRecord): Boolean {
+        return (record.state in States.NEEDS_RECONCILE_STATES || record.state in States.TERMINAL_STATES) &&
+            record.serverAcknowledgement.isNotBlank()
+    }
+
+    /**
+     * Returns true when a pending record should be retried automatically in the background.
+     * Missing local files and authentication errors require explicit user action / reconciliation
+     * and must never spin background workers indefinitely.
+     */
+    fun shouldAutoRetryInBackground(record: QueuedUploadRecord): Boolean {
+        if (record.state !in States.NEEDS_UPLOAD_STATES) return false
+        val kind = ImageUploadTelemetry.classifyUploadError(record.lastUploadError)
+        if (kind == UploadFailureKind.MISSING_LOCAL_FILE || kind == UploadFailureKind.AUTH_ERROR) {
+            return false
+        }
+        if (record.state == States.UPLOAD_RETRY_PENDING &&
+            record.retryCount >= ImageUploadTelemetry.MAX_AUTO_RETRIES_BEFORE_FAILED
+        ) {
+            return false
+        }
+        return true
+    }
+
+    /**
      * Retries ONLY a single failed/stalled/paused image without touching or re-uploading
      * any sibling images in the same batch that have already uploaded.
+     * Never deletes or recreates the original local image; reuses the exact same evidenceId.
      */
     fun retrySingleImage(context: Context, submissionId: String): QueuedUploadRecord? {
         val app = context.applicationContext
         val existing = getSubmissionRecord(app, submissionId) ?: return null
         if (existing.state in States.NEEDS_RECONCILE_STATES || existing.state in States.TERMINAL_STATES) {
             return existing
+        }
+        val localFile = File(existing.evidenceFileReference)
+        if (existing.evidenceFileReference.isNotBlank() && (!localFile.exists() || localFile.length() <= 0L)) {
+            return updateRecordFields(
+                context = app,
+                submissionId = submissionId,
+                state = States.UPLOAD_RETRY_PENDING,
+                lastError = "FAILED: ${ImageUploadTelemetry.MSG_MISSING_LOCAL_FILE}",
+                lastProgressAtMs = System.currentTimeMillis(),
+                analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+            )
         }
         val updated = updateRecordFields(
             context = app,
@@ -474,6 +521,7 @@ object PersistentUploadQueueManager {
 
     /**
      * Retries only failed/stalled/offline images in a batch, preserving already-uploaded siblings.
+     * Never deletes or recreates original local images; reuses the same evidenceId across retries.
      */
     fun retryFailedImagesInBatch(context: Context, batchOrSubmissionId: String): Int {
         val app = context.applicationContext
@@ -481,6 +529,18 @@ object PersistentUploadQueueManager {
         var retried = 0
         for (rec in records) {
             if (rec.state in States.NEEDS_UPLOAD_STATES) {
+                val localFile = File(rec.evidenceFileReference)
+                if (rec.evidenceFileReference.isNotBlank() && (!localFile.exists() || localFile.length() <= 0L)) {
+                    updateRecordFields(
+                        context = app,
+                        submissionId = rec.submissionId,
+                        state = States.UPLOAD_RETRY_PENDING,
+                        lastError = "FAILED: ${ImageUploadTelemetry.MSG_MISSING_LOCAL_FILE}",
+                        lastProgressAtMs = System.currentTimeMillis(),
+                        analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+                    )
+                    continue
+                }
                 val updated = updateRecordFields(
                     context = app,
                     submissionId = rec.submissionId,
@@ -754,7 +814,8 @@ object PersistentUploadQueueManager {
                 context,
                 record.submissionId,
                 state = States.UPLOAD_RETRY_PENDING,
-                lastError = "FAILED: Local evidence file missing at ${record.evidenceFileReference}",
+                lastError = "FAILED: ${ImageUploadTelemetry.MSG_MISSING_LOCAL_FILE}",
+                lastProgressAtMs = System.currentTimeMillis(),
                 analysisStage = AnalysisStage.UPLOADING_IMAGES.name
             )
             return false
@@ -806,178 +867,274 @@ object PersistentUploadQueueManager {
                 context,
                 record.submissionId,
                 state = States.UPLOAD_PAUSED,
-                lastError = "QUEUED_OFFLINE: Waiting for network connection",
+                lastError = "QUEUED_OFFLINE: ${ImageUploadTelemetry.MSG_SERVER_UNREACHABLE}",
+                lastProgressAtMs = System.currentTimeMillis(),
                 analysisStage = AnalysisStage.UPLOADING_IMAGES.name
             )
             postUploadStatusNotification(
                 context,
                 record.submissionId,
-                "UPLOAD QUEUED – WAITING FOR BACKGROUND NETWORK ACCESS",
-                "Proof is safely stored on your phone and will upload automatically when network is available."
+                "UPLOAD PAUSED – WAITING FOR SERVER CONNECTION",
+                "Proof is safely stored on your phone and will upload automatically when connection returns."
             )
             return false
         }
 
-        if (FirebaseConfig.isCloudSyncEnabled(context) && FirebaseAuthManager.isSignedIn(context)) {
-            // Persist an explicit active-transfer state before Firebase starts connecting.
-            // This keeps the tracker truthful while the first byte is still in flight.
-            updateRecordFields(
-                context,
-                record.submissionId,
-                state = States.UPLOADING,
-                uploadOffset = 0L,
-                lastError = "CONNECTING: Connecting to secure evidence storage",
-                lastProgressAtMs = System.currentTimeMillis(),
-                analysisStage = AnalysisStage.UPLOADING_IMAGES.name
-            )
-            var lastPersistedOffset = -1L
-            var lastPersistedAtMs = 0L
-            val storageRes = FirebaseStorageClient.uploadEvidenceFile(
-                context = context,
-                localFile = file,
-                date = record.date,
-                submissionId = record.submissionId,
-                mimeType = record.mimeType,
-                onProgress = { bytesTransferred, totalBytes ->
-                    val safeTotal = totalBytes.takeIf { it > 0L } ?: file.length()
-                    val safeOffset = bytesTransferred.coerceIn(0L, safeTotal.coerceAtLeast(0L))
-                    val now = System.currentTimeMillis()
-                    val percentChanged = safeTotal > 0L &&
-                        (safeOffset * 100L / safeTotal) != (lastPersistedOffset.coerceAtLeast(0L) * 100L / safeTotal)
-                    if (safeOffset == safeTotal || percentChanged || now - lastPersistedAtMs >= 750L) {
-                        updateRecordFields(
-                            context,
-                            record.submissionId,
-                            state = States.UPLOADING,
-                            uploadOffset = safeOffset,
-                            lastError = "",
-                            lastProgressAtMs = now,
-                            analysisStage = AnalysisStage.UPLOADING_IMAGES.name
-                        )
-                        EvidenceProcessingManager.notifyProgress(
-                            record.submissionId,
-                            EvidenceProcessingManager.Stages.STAGE_1_PERSIST_EVIDENCE,
-                            States.UPLOADING,
-                            safeOffset,
-                            safeTotal,
-                            "Uploading evidence securely"
-                        )
-                        lastPersistedOffset = safeOffset
-                        lastPersistedAtMs = now
-                    }
+        if (FirebaseConfig.isCloudSyncEnabled(context)) {
+            if (!FirebaseAuthManager.isSignedIn(context)) {
+                if (!SupabaseConfig.isLegacyFallbackEnabled(context)) {
+                    updateRecordFields(
+                        context,
+                        record.submissionId,
+                        state = States.UPLOAD_RETRY_PENDING,
+                        lastError = "FAILED: AUTH_ERROR: Firebase sign-in required — please sign in to upload evidence.",
+                        lastProgressAtMs = System.currentTimeMillis(),
+                        analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+                    )
+                    return false
                 }
-            )
-            if (storageRes.success) {
-                val evidenceMeta = JSONObject().apply {
-                    put("evidence_id", record.evidenceId.ifBlank { record.submissionId })
-                    put("batch_id", record.batchId.ifBlank { record.submissionId })
-                    put("activity_id", record.activityId)
-                    put("session_id", record.sessionId)
-                    put("task_category", record.category.ifBlank { record.taskType })
-                    put("evidence_date", record.date)
-                    put("storage_path", storageRes.storagePath)
-                    if (storageRes.downloadUrl.isNotBlank()) put("download_url", storageRes.downloadUrl)
-                    put("file_name", record.fileName)
-                    put("mime_type", record.mimeType)
-                    put("file_size_bytes", file.length())
-                    put("sha256_checksum", record.sha256Checksum)
-                    put("validation_status", "SUBMITTED_PENDING_EVALUATION")
-                }
-                FirebaseFirestoreSyncEngine.enqueueEvidenceMetadata(context, record.submissionId, evidenceMeta)
-                FirebaseFirestoreSyncEngine.syncNowBlocking(context, "evidence_upload")
+            } else {
+                // Persist an explicit active-transfer state before Firebase starts connecting,
+                // preserving any previously confirmed byte offset and never deleting/recreating the file.
                 updateRecordFields(
                     context,
                     record.submissionId,
-                    state = States.AI_VALIDATION_PENDING,
-                    uploadOffset = file.length(),
-                    serverAck = "supabase:${storageRes.storagePath}",
-                    aiValidationStatus = "AI_VALIDATION_PENDING",
-                    lastError = "",
-                    lastProgressAtMs = System.currentTimeMillis(),
-                    analysisStage = AnalysisStage.GEMMA_GEMINI_ANALYSIS.name
-                )
-                EvidenceProcessingManager.notifyProgress(
-                    record.submissionId,
-                    EvidenceProcessingManager.Stages.STAGE_4_START_AI_VALIDATION,
-                    States.AI_VALIDATION_PENDING,
-                    file.length(),
-                    file.length(),
-                    "Uploaded · starting Gemma/Gemini analysis"
-                )
-                ProofNotificationHelper.notifyUploaded(context, record.submissionId, "Gemini")
-                return true
-            } else if (!SupabaseConfig.isLegacyFallbackEnabled(context)) {
-                val nextRetry = record.retryCount + 1
-                val prefix = if (nextRetry >= ImageUploadTelemetry.MAX_AUTO_RETRIES_BEFORE_FAILED) "FAILED: " else "STALLED_RETRYING: "
-                updateRecordFields(
-                    context,
-                    record.submissionId,
-                    state = States.UPLOAD_RETRY_PENDING,
-                    uploadOffset = 0L,
-                    retryCount = nextRetry,
-                    lastError = "$prefix${storageRes.error}",
+                    state = States.UPLOADING,
+                    uploadOffset = record.uploadOffset.coerceIn(0L, file.length()),
+                    lastError = "CONNECTING: Connecting to secure evidence storage",
                     lastProgressAtMs = System.currentTimeMillis(),
                     analysisStage = AnalysisStage.UPLOADING_IMAGES.name
                 )
-                ProofNotificationHelper.notifyRetryableFailure(context, record.submissionId)
-                return false
+                var lastPersistedOffset = -1L
+                var lastPersistedAtMs = 0L
+                val storageRes = FirebaseStorageClient.uploadEvidenceFile(
+                    context = context,
+                    localFile = file,
+                    date = record.date,
+                    submissionId = record.submissionId,
+                    mimeType = record.mimeType,
+                    onProgress = { bytesTransferred, totalBytes ->
+                        val safeTotal = totalBytes.takeIf { it > 0L } ?: file.length()
+                        val safeOffset = bytesTransferred.coerceIn(0L, safeTotal.coerceAtLeast(0L))
+                        val now = System.currentTimeMillis()
+                        val percentChanged = safeTotal > 0L &&
+                            (safeOffset * 100L / safeTotal) != (lastPersistedOffset.coerceAtLeast(0L) * 100L / safeTotal)
+                        if (safeOffset == safeTotal || percentChanged || now - lastPersistedAtMs >= 750L) {
+                            updateRecordFields(
+                                context,
+                                record.submissionId,
+                                state = States.UPLOADING,
+                                uploadOffset = safeOffset,
+                                lastError = if (safeOffset > 0L) "" else "CONNECTING: Connecting to secure evidence storage",
+                                lastProgressAtMs = now,
+                                analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+                            )
+                            EvidenceProcessingManager.notifyProgress(
+                                record.submissionId,
+                                EvidenceProcessingManager.Stages.STAGE_1_PERSIST_EVIDENCE,
+                                States.UPLOADING,
+                                safeOffset,
+                                safeTotal,
+                                "Uploading evidence securely"
+                            )
+                            lastPersistedOffset = safeOffset
+                            lastPersistedAtMs = now
+                        }
+                    }
+                )
+                if (storageRes.success && storageRes.storagePath.isNotBlank()) {
+                    val stableEvidenceId = record.evidenceId.ifBlank { "ev_${record.submissionId}" }
+                    val evidenceMeta = JSONObject().apply {
+                        put("evidence_id", stableEvidenceId)
+                        put("batch_id", record.batchId.ifBlank { record.submissionId })
+                        put("activity_id", record.activityId)
+                        put("session_id", record.sessionId)
+                        put("task_category", record.category.ifBlank { record.taskType })
+                        put("evidence_date", record.date)
+                        put("storage_path", storageRes.storagePath)
+                        if (storageRes.downloadUrl.isNotBlank()) put("download_url", storageRes.downloadUrl)
+                        put("file_name", record.fileName)
+                        put("mime_type", record.mimeType)
+                        put("file_size_bytes", file.length())
+                        put("sha256_checksum", record.sha256Checksum)
+                        put("validation_status", "SUBMITTED_PENDING_EVALUATION")
+                    }
+                    FirebaseFirestoreSyncEngine.enqueueEvidenceMetadata(context, record.submissionId, evidenceMeta)
+                    FirebaseFirestoreSyncEngine.syncNowBlocking(context, "evidence_upload")
+                    // Update queue ONLY after confirmed storage receipt/acknowledgement.
+                    updateRecordFields(
+                        context,
+                        record.submissionId,
+                        state = States.AI_VALIDATION_PENDING,
+                        uploadOffset = file.length(),
+                        serverAck = "firebase:${storageRes.storagePath}",
+                        aiValidationStatus = "AI_VALIDATION_PENDING",
+                        lastError = "",
+                        lastProgressAtMs = System.currentTimeMillis(),
+                        analysisStage = AnalysisStage.GEMMA_GEMINI_ANALYSIS.name
+                    )
+                    EvidenceProcessingManager.notifyProgress(
+                        record.submissionId,
+                        EvidenceProcessingManager.Stages.STAGE_4_START_AI_VALIDATION,
+                        States.AI_VALIDATION_PENDING,
+                        file.length(),
+                        file.length(),
+                        "Uploaded · starting Gemma/Gemini analysis"
+                    )
+                    ProofNotificationHelper.notifyUploaded(context, record.submissionId, "Gemini")
+                    return true
+                } else {
+                    val rawErr = if (storageRes.success) "Storage receipt missing storage path" else storageRes.error
+                    val failureKind = ImageUploadTelemetry.classifyUploadError(rawErr)
+                    val userFacingErr = ImageUploadTelemetry.formatUserFacingError(rawErr)
+                    when (failureKind) {
+                        UploadFailureKind.MISSING_LOCAL_FILE -> {
+                            updateRecordFields(
+                                context,
+                                record.submissionId,
+                                state = States.UPLOAD_RETRY_PENDING,
+                                lastError = "FAILED: ${ImageUploadTelemetry.MSG_MISSING_LOCAL_FILE}",
+                                lastProgressAtMs = System.currentTimeMillis(),
+                                analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+                            )
+                            return false
+                        }
+                        UploadFailureKind.AUTH_ERROR -> {
+                            updateRecordFields(
+                                context,
+                                record.submissionId,
+                                state = States.UPLOAD_RETRY_PENDING,
+                                lastError = "FAILED: AUTH_ERROR: $userFacingErr",
+                                lastProgressAtMs = System.currentTimeMillis(),
+                                analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+                            )
+                            return false
+                        }
+                        UploadFailureKind.SERVER_UNREACHABLE -> {
+                            if (!SupabaseConfig.isLegacyFallbackEnabled(context)) {
+                                updateRecordFields(
+                                    context,
+                                    record.submissionId,
+                                    state = States.UPLOAD_PAUSED,
+                                    lastError = "SERVER_UNREACHABLE: ${ImageUploadTelemetry.MSG_SERVER_UNREACHABLE}",
+                                    lastProgressAtMs = System.currentTimeMillis(),
+                                    analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+                                )
+                                return false
+                            }
+                        }
+                        else -> {
+                            if (!SupabaseConfig.isLegacyFallbackEnabled(context)) {
+                                val nextRetry = record.retryCount + 1
+                                val prefix = if (nextRetry >= ImageUploadTelemetry.MAX_AUTO_RETRIES_BEFORE_FAILED) "FAILED: " else "STALLED_RETRYING: "
+                                updateRecordFields(
+                                    context,
+                                    record.submissionId,
+                                    state = States.UPLOAD_RETRY_PENDING,
+                                    retryCount = nextRetry,
+                                    lastError = "$prefix$userFacingErr",
+                                    lastProgressAtMs = System.currentTimeMillis(),
+                                    analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+                                )
+                                ProofNotificationHelper.notifyRetryableFailure(context, record.submissionId)
+                                return false
+                            }
+                        }
+                    }
+                }
             }
         }
 
         val endpoints = TaufaPcBridge.getCandidateEndpoints(context)
         var workingEndpoint: String? = null
         var serverOffset = record.uploadOffset
-        var lastErr = "PC server unreachable"
+        var lastErr = ImageUploadTelemetry.MSG_SERVER_UNREACHABLE
+        var authErr: String? = null
+        var anyConnectionError = endpoints.isEmpty()
 
         // Step 1: Initialize or resume upload session (`/api/proof_upload/init`)
         for (ep in endpoints) {
-            try {
-                val initPayload = JSONObject().apply {
-                    put("submission_id", record.submissionId)
-                    put("batch_id", record.batchId.ifBlank { record.submissionId })
-                    put("evidence_id", record.evidenceId.ifBlank { "ev_${record.submissionId}" })
-                    put("image_index", record.imageIndex)
-                    put("total_images", record.totalImages)
-                    put("session_id", record.sessionId)
-                    put("activity_id", record.activityId)
-                    put("task_type", record.taskType)
-                    put("date", record.date)
-                    put("category", record.category)
-                    put("description", record.description)
-                    put("filename", record.fileName)
-                    put("mime_type", record.mimeType)
-                    put("file_size", file.length())
-                    put("sha256_checksum", record.sha256Checksum)
+            val initPayload = JSONObject().apply {
+                put("submission_id", record.submissionId)
+                put("batch_id", record.batchId.ifBlank { record.submissionId })
+                put("evidence_id", record.evidenceId.ifBlank { "ev_${record.submissionId}" })
+                put("image_index", record.imageIndex)
+                put("total_images", record.totalImages)
+                put("session_id", record.sessionId)
+                put("activity_id", record.activityId)
+                put("task_type", record.taskType)
+                put("date", record.date)
+                put("category", record.category)
+                put("description", record.description)
+                put("filename", record.fileName)
+                put("mime_type", record.mimeType)
+                put("file_size", file.length())
+                put("sha256_checksum", record.sha256Checksum)
+            }
+            val res = postJsonDetailed("$ep/api/proof_upload/init", initPayload, timeoutMs = 8_000)
+            if (res.httpCode == 401 || res.httpCode == 403 ||
+                ImageUploadTelemetry.classifyUploadError(res.errorMessage, res.httpCode) == UploadFailureKind.AUTH_ERROR
+            ) {
+                authErr = ImageUploadTelemetry.formatUserFacingError(res.errorMessage, res.httpCode)
+                break
+            }
+            if (res.isConnectionError) {
+                anyConnectionError = true
+                lastErr = res.errorMessage.ifBlank { ImageUploadTelemetry.MSG_SERVER_UNREACHABLE }
+                continue
+            }
+            val resp = res.body
+            if (resp != null && resp.optBoolean("success", false)) {
+                workingEndpoint = ep
+                TaufaPcBridge.lastWorkingEndpoint = ep
+                serverOffset = resp.optLong("upload_offset", 0L).coerceIn(0L, file.length())
+                val serverState = resp.optString("state", States.UPLOADING)
+                val ack = resp.optString("server_acknowledgement", "")
+                val stage = resp.optString("analysis_stage", AnalysisStage.UPLOADING_IMAGES.name)
+                val confirmedByServer = (serverState in States.NEEDS_RECONCILE_STATES || serverState in States.TERMINAL_STATES) && ack.isNotBlank()
+                updateRecordFields(
+                    context,
+                    record.submissionId,
+                    state = if (confirmedByServer) serverState else States.UPLOADING,
+                    uploadOffset = serverOffset,
+                    serverAck = ack.ifBlank { null },
+                    lastError = "",
+                    lastProgressAtMs = System.currentTimeMillis(),
+                    analysisStage = if (confirmedByServer) stage else AnalysisStage.UPLOADING_IMAGES.name
+                )
+                if (confirmedByServer) {
+                    return true
                 }
-                val resp = postJson("$ep/api/proof_upload/init", initPayload, timeoutMs = 8_000)
-                if (resp != null && resp.optBoolean("success", false)) {
-                    workingEndpoint = ep
-                    TaufaPcBridge.lastWorkingEndpoint = ep
-                    serverOffset = resp.optLong("upload_offset", 0L).coerceIn(0L, file.length())
-                    val serverState = resp.optString("state", States.UPLOADING)
-                    val ack = resp.optString("server_acknowledgement", "")
-                    val stage = resp.optString("analysis_stage", AnalysisStage.UPLOADING_IMAGES.name)
-                    updateRecordFields(
-                        context,
-                        record.submissionId,
-                        state = serverState,
-                        uploadOffset = serverOffset,
-                        serverAck = ack.ifBlank { null },
-                        lastError = "",
-                        lastProgressAtMs = System.currentTimeMillis(),
-                        analysisStage = stage
-                    )
-                    if (serverState in States.NEEDS_RECONCILE_STATES || serverState in States.TERMINAL_STATES) {
-                        return true
-                    }
-                    break
-                }
-            } catch (e: Exception) {
-                lastErr = e.message ?: "Init connection failed"
+                break
+            } else {
+                lastErr = resp?.optString("error")?.ifBlank { null } ?: res.errorMessage.ifBlank { "Init rejected by server" }
             }
         }
 
+        if (authErr != null) {
+            updateRecordFields(
+                context,
+                record.submissionId,
+                state = States.UPLOAD_RETRY_PENDING,
+                lastError = "FAILED: AUTH_ERROR: $authErr",
+                lastProgressAtMs = System.currentTimeMillis(),
+                analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+            )
+            return false
+        }
+
         if (workingEndpoint == null) {
+            if (anyConnectionError || ImageUploadTelemetry.classifyUploadError(lastErr) == UploadFailureKind.SERVER_UNREACHABLE) {
+                updateRecordFields(
+                    context,
+                    record.submissionId,
+                    state = States.UPLOAD_PAUSED,
+                    lastError = "SERVER_UNREACHABLE: ${ImageUploadTelemetry.MSG_SERVER_UNREACHABLE}",
+                    lastProgressAtMs = System.currentTimeMillis(),
+                    analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+                )
+                return false
+            }
             val nextRetry = record.retryCount + 1
             val prefix = if (nextRetry >= ImageUploadTelemetry.MAX_AUTO_RETRIES_BEFORE_FAILED) "FAILED: " else "STALLED_RETRYING: "
             updateRecordFields(
@@ -985,7 +1142,8 @@ object PersistentUploadQueueManager {
                 record.submissionId,
                 state = States.UPLOAD_RETRY_PENDING,
                 retryCount = nextRetry,
-                lastError = "${prefix}Upload retry #$nextRetry pending: $lastErr",
+                lastError = "${prefix}${ImageUploadTelemetry.formatUserFacingError(lastErr)}",
+                lastProgressAtMs = System.currentTimeMillis(),
                 analysisStage = AnalysisStage.UPLOADING_IMAGES.name
             )
             ProofNotificationHelper.notifyRetryableFailure(context, record.submissionId)
@@ -1008,13 +1166,43 @@ object PersistentUploadQueueManager {
 
                     val chunkPayload = JSONObject().apply {
                         put("submission_id", record.submissionId)
+                        put("evidence_id", record.evidenceId.ifBlank { "ev_${record.submissionId}" })
                         put("offset", offset)
                         put("chunk_base64", chunkB64)
                     }
-                    val chunkResp = postJson("$workingEndpoint/api/proof_upload/chunk", chunkPayload, timeoutMs = 15_000)
+                    val chunkRes = postJsonDetailed("$workingEndpoint/api/proof_upload/chunk", chunkPayload, timeoutMs = 15_000)
+                    val chunkResp = chunkRes.body
+                    if (chunkRes.httpCode == 401 || chunkRes.httpCode == 403 ||
+                        ImageUploadTelemetry.classifyUploadError(chunkRes.errorMessage, chunkRes.httpCode) == UploadFailureKind.AUTH_ERROR
+                    ) {
+                        val authMsg = ImageUploadTelemetry.formatUserFacingError(chunkRes.errorMessage, chunkRes.httpCode)
+                        updateRecordFields(
+                            context,
+                            record.submissionId,
+                            state = States.UPLOAD_RETRY_PENDING,
+                            uploadOffset = offset,
+                            lastError = "FAILED: AUTH_ERROR: $authMsg",
+                            lastProgressAtMs = System.currentTimeMillis(),
+                            analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+                        )
+                        return false
+                    }
+                    if (chunkRes.isConnectionError) {
+                        updateRecordFields(
+                            context,
+                            record.submissionId,
+                            state = States.UPLOAD_PAUSED,
+                            uploadOffset = offset,
+                            lastError = "SERVER_UNREACHABLE: ${ImageUploadTelemetry.MSG_SERVER_UNREACHABLE}",
+                            lastProgressAtMs = System.currentTimeMillis(),
+                            analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+                        )
+                        return false
+                    }
                     if (chunkResp == null || !chunkResp.optBoolean("success", false)) {
                         val confirmedOffset = chunkResp?.optLong("upload_offset", offset) ?: offset
-                        val errMsg = chunkResp?.optString("error", "Chunk upload interrupted") ?: "Chunk upload interrupted"
+                        val errMsg = chunkResp?.optString("error", "Chunk upload interrupted")?.ifBlank { null }
+                            ?: chunkRes.errorMessage.ifBlank { "Chunk upload interrupted" }
                         val nextRetry = record.retryCount + 1
                         val prefix = if (nextRetry >= ImageUploadTelemetry.MAX_AUTO_RETRIES_BEFORE_FAILED) "FAILED: " else "STALLED_RETRYING: "
                         updateRecordFields(
@@ -1024,6 +1212,7 @@ object PersistentUploadQueueManager {
                             uploadOffset = confirmedOffset,
                             retryCount = nextRetry,
                             lastError = "$prefix$errMsg",
+                            lastProgressAtMs = System.currentTimeMillis(),
                             analysisStage = AnalysisStage.UPLOADING_IMAGES.name
                         )
                         return false
@@ -1057,6 +1246,29 @@ object PersistentUploadQueueManager {
                 }
             }
         } catch (e: Exception) {
+            val failureKind = ImageUploadTelemetry.classifyUploadError(e.message.orEmpty())
+            if (failureKind == UploadFailureKind.MISSING_LOCAL_FILE) {
+                updateRecordFields(
+                    context,
+                    record.submissionId,
+                    state = States.UPLOAD_RETRY_PENDING,
+                    lastError = "FAILED: ${ImageUploadTelemetry.MSG_MISSING_LOCAL_FILE}",
+                    lastProgressAtMs = System.currentTimeMillis(),
+                    analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+                )
+                return false
+            }
+            if (failureKind == UploadFailureKind.SERVER_UNREACHABLE) {
+                updateRecordFields(
+                    context,
+                    record.submissionId,
+                    state = States.UPLOAD_PAUSED,
+                    lastError = "SERVER_UNREACHABLE: ${ImageUploadTelemetry.MSG_SERVER_UNREACHABLE}",
+                    lastProgressAtMs = System.currentTimeMillis(),
+                    analysisStage = AnalysisStage.UPLOADING_IMAGES.name
+                )
+                return false
+            }
             val nextRetry = record.retryCount + 1
             val prefix = if (nextRetry >= ImageUploadTelemetry.MAX_AUTO_RETRIES_BEFORE_FAILED) "FAILED: " else "STALLED_RETRYING: "
             updateRecordFields(
@@ -1065,16 +1277,17 @@ object PersistentUploadQueueManager {
                 state = States.UPLOAD_RETRY_PENDING,
                 retryCount = nextRetry,
                 lastError = "${prefix}Chunk transfer error: ${e.message}",
+                lastProgressAtMs = System.currentTimeMillis(),
                 analysisStage = AnalysisStage.UPLOADING_IMAGES.name
             )
             return false
         }
 
-        // Transition explicitly into Waiting for server acknowledgement before /complete
+        // Keep queue state in UPLOADING (do NOT mark UPLOADED until server confirms receipt).
         updateRecordFields(
             context,
             record.submissionId,
-            state = States.UPLOADED,
+            state = States.UPLOADING,
             uploadOffset = totalSize,
             lastError = "",
             lastProgressAtMs = System.currentTimeMillis(),
@@ -1084,10 +1297,12 @@ object PersistentUploadQueueManager {
         // Step 3: Complete upload & verify SHA-256 on server (`/api/proof_upload/complete`)
         val completePayload = JSONObject().apply {
             put("submission_id", record.submissionId)
+            put("evidence_id", record.evidenceId.ifBlank { "ev_${record.submissionId}" })
             put("sha256_checksum", record.sha256Checksum)
             put("async_validation", true)
         }
-        val completeResp = postJson("$workingEndpoint/api/proof_upload/complete", completePayload, timeoutMs = 15_000)
+        val completeRes = postJsonDetailed("$workingEndpoint/api/proof_upload/complete", completePayload, timeoutMs = 15_000)
+        val completeResp = completeRes.body
         if (completeResp != null && completeResp.optBoolean("success", false) &&
             completeResp.optBoolean("sha256_verified", false) &&
             completeResp.optString("server_acknowledgement").isNotBlank()) {
@@ -1098,7 +1313,8 @@ object PersistentUploadQueueManager {
                 "analysis_stage",
                 if (isTerminal) AnalysisStage.COMPLETED.name else AnalysisStage.GEMMA_GEMINI_ANALYSIS.name
             )
-            val ackEvId = completeResp.optString("evidence_id", record.evidenceId)
+            // Reuse the same evidenceId across retries; only adopt server evidence_id if local is blank.
+            val stableEvId = record.evidenceId.ifBlank { completeResp.optString("evidence_id", "ev_${record.submissionId}") }
             updateRecordFields(
                 context,
                 record.submissionId,
@@ -1109,7 +1325,7 @@ object PersistentUploadQueueManager {
                 lastError = "",
                 lastProgressAtMs = System.currentTimeMillis(),
                 analysisStage = nextStage,
-                evidenceId = ackEvId.ifBlank { null }
+                evidenceId = stableEvId
             )
             EvidenceProcessingManager.notifyProgress(
                 record.submissionId,
@@ -1121,8 +1337,32 @@ object PersistentUploadQueueManager {
             )
             ProofNotificationHelper.notifyUploaded(context, record.submissionId, "Gemini")
             return true
+        } else if (completeRes.httpCode == 401 || completeRes.httpCode == 403 ||
+            ImageUploadTelemetry.classifyUploadError(completeRes.errorMessage, completeRes.httpCode) == UploadFailureKind.AUTH_ERROR
+        ) {
+            val authMsg = ImageUploadTelemetry.formatUserFacingError(completeRes.errorMessage, completeRes.httpCode)
+            updateRecordFields(
+                context,
+                record.submissionId,
+                state = States.UPLOAD_RETRY_PENDING,
+                lastError = "FAILED: AUTH_ERROR: $authMsg",
+                lastProgressAtMs = System.currentTimeMillis(),
+                analysisStage = AnalysisStage.WAITING_FOR_SERVER_ACK.name
+            )
+            return false
+        } else if (completeRes.isConnectionError) {
+            updateRecordFields(
+                context,
+                record.submissionId,
+                state = States.UPLOAD_PAUSED,
+                lastError = "SERVER_UNREACHABLE: ${ImageUploadTelemetry.MSG_SERVER_UNREACHABLE}",
+                lastProgressAtMs = System.currentTimeMillis(),
+                analysisStage = AnalysisStage.WAITING_FOR_SERVER_ACK.name
+            )
+            return false
         } else {
-            val err = completeResp?.optString("error", "Upload completion check failed") ?: "Upload completion check failed"
+            val err = completeResp?.optString("error", "Upload completion check failed")?.ifBlank { null }
+                ?: completeRes.errorMessage.ifBlank { "Upload completion check failed" }
             val nextRetry = record.retryCount + 1
             val prefix = if (nextRetry >= ImageUploadTelemetry.MAX_AUTO_RETRIES_BEFORE_FAILED) "FAILED: " else "STALLED_RETRYING: "
             updateRecordFields(
@@ -1131,6 +1371,7 @@ object PersistentUploadQueueManager {
                 state = States.UPLOAD_RETRY_PENDING,
                 retryCount = nextRetry,
                 lastError = "$prefix$err",
+                lastProgressAtMs = System.currentTimeMillis(),
                 analysisStage = AnalysisStage.WAITING_FOR_SERVER_ACK.name
             )
             ProofNotificationHelper.notifyRetryableFailure(context, record.submissionId)
@@ -1225,7 +1466,14 @@ object PersistentUploadQueueManager {
         return 0
     }
 
-    private fun postJson(urlStr: String, payload: JSONObject, timeoutMs: Int): JSONObject? {
+    private data class HttpJsonResult(
+        val body: JSONObject? = null,
+        val httpCode: Int = 0,
+        val errorMessage: String = "",
+        val isConnectionError: Boolean = false
+    )
+
+    private fun postJsonDetailed(urlStr: String, payload: JSONObject, timeoutMs: Int): HttpJsonResult {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -1243,12 +1491,35 @@ object PersistentUploadQueueManager {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (text.isNotBlank()) JSONObject(text) else null
-        } catch (_: Exception) {
-            null
+            val parsed = if (text.isNotBlank()) runCatching { JSONObject(text) }.getOrNull() else null
+            if (code in 200..299) {
+                HttpJsonResult(body = parsed, httpCode = code)
+            } else {
+                val errDetail = parsed?.optString("error")?.ifBlank { null }
+                    ?: parsed?.optString("message")?.ifBlank { null }
+                    ?: text.take(160).ifBlank { null }
+                    ?: if (code == 401 || code == 403) "Authentication error (HTTP $code)" else "HTTP $code"
+                HttpJsonResult(body = parsed, httpCode = code, errorMessage = errDetail, isConnectionError = false)
+            }
+        } catch (e: UnknownHostException) {
+            HttpJsonResult(errorMessage = e.message ?: "Host unreachable", isConnectionError = true)
+        } catch (e: ConnectException) {
+            HttpJsonResult(errorMessage = e.message ?: "Connection refused", isConnectionError = true)
+        } catch (e: SocketTimeoutException) {
+            HttpJsonResult(errorMessage = e.message ?: "Connection timed out", isConnectionError = true)
+        } catch (e: NoRouteToHostException) {
+            HttpJsonResult(errorMessage = e.message ?: "No route to host", isConnectionError = true)
+        } catch (e: IOException) {
+            HttpJsonResult(errorMessage = e.message ?: "Network I/O error", isConnectionError = true)
+        } catch (e: Exception) {
+            HttpJsonResult(errorMessage = e.message ?: "Request failed", isConnectionError = false)
         } finally {
             runCatching { conn?.disconnect() }
         }
+    }
+
+    private fun postJson(urlStr: String, payload: JSONObject, timeoutMs: Int): JSONObject? {
+        return postJsonDetailed(urlStr, payload, timeoutMs).body
     }
 
     private fun postUploadStatusNotification(
@@ -1303,7 +1574,7 @@ class ProofUploadJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         PersistentUploadQueueManager.triggerQueueProcessingAsync(applicationContext) {
             val stillPending = PersistentUploadQueueManager.getPendingRecords(applicationContext)
-                .any { it.state in PersistentUploadQueueManager.States.NEEDS_UPLOAD_STATES }
+                .any { PersistentUploadQueueManager.shouldAutoRetryInBackground(it) }
             jobFinished(params, stillPending)
         }
         return true

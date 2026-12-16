@@ -374,7 +374,8 @@ object ProofEvaluationManager {
                 description = description,
                 fileBytes = primary?.bytes ?: ByteArray(0),
                 fileName = primary?.name ?: "evidence.jpg",
-                existingFilePath = targetFile.absolutePath
+                existingFilePath = targetFile.absolutePath,
+                evidenceId = evId
             )
             EvidenceProcessingManager.enqueueWorkManagerJob(context, subId)
         } catch (e: Throwable) {
@@ -2083,7 +2084,17 @@ object ProofEvaluationManager {
                 val file = File(filePath)
 
                 if (!file.exists() || file.length() == 0L) {
-                    db.updateProofEvaluationStatus(evalId, ProofSubmissionRules.States.RETRYABLE_FAILURE, lastError = "Evidence file missing on disk")
+                    db.updateProofEvaluationStatus(
+                        evalId,
+                        ProofSubmissionRules.States.RETRYABLE_FAILURE,
+                        lastError = ImageUploadTelemetry.MSG_MISSING_LOCAL_FILE
+                    )
+                    continue
+                }
+
+                // Start AI processing only after upload receipt/acknowledgement is confirmed.
+                val queuedUpload = PersistentUploadQueueManager.getSubmissionRecord(context, subId)
+                if (queuedUpload != null && !PersistentUploadQueueManager.isUploadConfirmed(queuedUpload)) {
                     continue
                 }
 

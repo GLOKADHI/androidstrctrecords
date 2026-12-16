@@ -285,9 +285,16 @@ class ImageUploadProgressPanel(
         }
         styleBadge(tvOverallStatusBadge, badgeText, badgeFg, badgeBg)
 
-        if (snapshot.queuedOfflineImages > 0) {
+        if (snapshot.primaryFailureKind == UploadFailureKind.MISSING_LOCAL_FILE ||
+            snapshot.primaryFailureKind == UploadFailureKind.AUTH_ERROR
+        ) {
             tvNetworkNotice.visibility = View.VISIBLE
-            tvNetworkNotice.text = "Offline mode: ${snapshot.queuedOfflineImages} image(s) safely queued and will resume automatically when network returns."
+            tvNetworkNotice.text = snapshot.shortErrorDescription
+            tvNetworkNotice.setTextColor(Color.parseColor(p.error))
+            tvNetworkNotice.background = rectangularCardDrawable(p.errorSoft, p.error, cornerDp = 8f)
+        } else if (snapshot.queuedOfflineImages > 0) {
+            tvNetworkNotice.visibility = View.VISIBLE
+            tvNetworkNotice.text = snapshot.shortErrorDescription.ifBlank { ImageUploadTelemetry.MSG_SERVER_UNREACHABLE }
             tvNetworkNotice.setTextColor(Color.parseColor(p.amber))
             tvNetworkNotice.background = rectangularCardDrawable(p.amberSoft, p.amber, cornerDp = 8f)
         } else if (snapshot.stalledImages > 0) {
@@ -410,9 +417,10 @@ class ImageUploadProgressPanel(
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(5))
         })
 
-        if (item.lastError.isNotBlank() && item.transferState != ImageTransferState.UPLOADED) {
+        val displayError = ImageUploadTelemetry.formatUserFacingError(item.lastError)
+        if (displayError.isNotBlank() && item.transferState != ImageTransferState.UPLOADED) {
             infoCol.addView(TextView(context).apply {
-                text = item.lastError
+                text = displayError
                 textSize = 11.5f
                 typeface = EverydayTropicalTheme.sansRegular(context)
                 setTextColor(Color.parseColor(if (item.transferState == ImageTransferState.FAILED) p.error else p.amber))

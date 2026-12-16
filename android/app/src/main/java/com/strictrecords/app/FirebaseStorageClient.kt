@@ -6,9 +6,12 @@ import android.content.Context
 import android.net.Uri
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageException
 import com.google.firebase.storage.StorageMetadata
 import com.google.firebase.storage.UploadTask
 import java.io.File
+import java.net.ConnectException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.TimeUnit
 
@@ -42,12 +45,12 @@ object FirebaseStorageClient {
         timeoutSeconds: Long = 45L
     ): UploadResult {
         if (!localFile.exists() || localFile.length() <= 0L) {
-            return UploadResult(false, error = "Local evidence file missing")
+            return UploadResult(false, error = ImageUploadTelemetry.MSG_MISSING_LOCAL_FILE)
         }
         val app = FirebaseConfig.getOrInitFirebaseApp(context)
             ?: return UploadResult(false, error = "Firebase Storage not configured")
         if (!FirebaseAuthManager.isSignedIn(context)) {
-            return UploadResult(false, error = "Firebase sign-in required")
+            return UploadResult(false, error = "AUTH_ERROR: Firebase sign-in required — please sign in to upload evidence.")
         }
         val owner = FirebaseAuthManager.currentUserId(context).ifBlank { FirebaseConfig.getWorkspaceId(context) }
         val objectPath = buildEvidencePath(owner, date, submissionId, localFile.name)
@@ -77,11 +80,21 @@ object FirebaseStorageClient {
             uploadTask?.let { task ->
                 if (!task.isComplete) task.cancel()
             }
-            val msg = e.cause?.message ?: e.message ?: "Firebase Storage upload failed"
-            val readable = if (e is TimeoutException || e.cause is TimeoutException) {
-                "Upload timed out after ${timeoutSeconds.coerceAtLeast(1L)} seconds; transfer was cancelled safely. Retry when the connection is stable."
-            } else {
-                msg
+            val cause = e.cause
+            val storageEx = (e as? StorageException) ?: (cause as? StorageException)
+            val msg = cause?.message ?: e.message ?: "Firebase Storage upload failed"
+            val readable = when {
+                storageEx != null && (
+                    storageEx.errorCode == StorageException.ERROR_NOT_AUTHENTICATED ||
+                        storageEx.errorCode == StorageException.ERROR_NOT_AUTHORIZED ||
+                        storageEx.httpResultCode == 401 ||
+                        storageEx.httpResultCode == 403
+                    ) -> "AUTH_ERROR: Storage authentication failed (${storageEx.message ?: "HTTP ${storageEx.httpResultCode}"})"
+                e is TimeoutException || cause is TimeoutException ||
+                    e is UnknownHostException || cause is UnknownHostException ||
+                    e is ConnectException || cause is ConnectException ->
+                    "SERVER_UNREACHABLE: ${ImageUploadTelemetry.MSG_SERVER_UNREACHABLE}"
+                else -> msg
             }
             UploadResult(false, error = readable)
         }

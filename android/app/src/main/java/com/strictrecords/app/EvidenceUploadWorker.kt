@@ -15,6 +15,16 @@ class EvidenceUploadWorker(context: Context, params: WorkerParameters) : Corouti
         val app = applicationContext
         PersistentUploadQueueManager.checkAndMarkStalledTransfers(app)
         PersistentUploadQueueManager.processPendingQueueBlocking(app)
+        val recordAfterUpload = PersistentUploadQueueManager.getSubmissionRecord(app, id)
+            ?: return@withContext Result.failure()
+        // Start AI processing ONLY after upload receipt/acknowledgement is confirmed.
+        if (!PersistentUploadQueueManager.isUploadConfirmed(recordAfterUpload)) {
+            return@withContext if (PersistentUploadQueueManager.shouldAutoRetryInBackground(recordAfterUpload)) {
+                Result.retry()
+            } else {
+                Result.success()
+            }
+        }
         ProofEvaluationManager.resumePendingEvaluationsBlocking(app, StrictRecordsLocalDb.getInstance(app))
         val record = PersistentUploadQueueManager.getSubmissionRecord(app, id)
             ?: return@withContext Result.failure()

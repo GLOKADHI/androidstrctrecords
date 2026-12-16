@@ -530,3 +530,27 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - **Tests actually run:**
   - Command: `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.EvidenceRoutingAndGpsConfidenceTest" --tests "com.strictrecords.app.WakeUpRewardPolicyTest" --tests "com.strictrecords.app.PositivePointsLedgerPolicyTest" :app:assembleDebug --offline --no-daemon`
   - Result: `BUILD SUCCESSFUL in 8m 52s` (unit tests passed; debug APK assembled at `C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk`).
+
+### Session 2026-12-16 18:50 — Home Laptop (Swarm) — Asia/Kolkata
+
+- **Status:** `Implemented` / `Tested` / `Pushed` / `Needs Device Test`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `677da51a916f79d078a471ff500325bda37cb186`
+- **Changes implemented:**
+  1. **Priority 1 — Playback-Aware College Music Pass FSM & Midnight-Only Reset (`CollegeMusicPassManager.kt`, `BackgroundMusicRestrictionManager.kt`, `TravelAndCollegeMusicPassTest.kt`)**:
+     - Added explicit 10-state `PlaybackDetectionState` enum (`NO_ELIGIBLE_MODE`, `READY`, `NO_PLAYBACK`, `PLAYING`, `PAUSED`, `BUFFERING`, `STOPPED`, `LOCATION_UNVERIFIED`, `DETECTION_UNAVAILABLE`, `ALLOWANCE_EXHAUSTED`) and persisted `playbackState`, `lastTransitionWallMs`, `lastPersistedWallMs`, and `activePlaybackPackage`.
+     - Mapped Android `PlaybackState` cleanly (`STATE_BUFFERING`/`STATE_CONNECTING` -> `BUFFERING` uncharged; `SecurityException` -> `DETECTION_UNAVAILABLE` uncharged; single-canonical-session resolution across Spotify + Samsung Music with zero double-counting).
+     - Hardened idempotent `Asia/Kolkata` midnight-only reset + reboot monotonic guard (`formatPlaybackStatusLine()`).
+  2. **Priorities 2 & 4 — College Location Sync Repair & 5-Status Home Card (`VerifiedPlacesManager.kt`, `FirebaseFirestoreSyncEngine.kt`, `HomeDashboardUi.kt`, `MainActivity.kt`, `CollegeLocationSyncAndCardTest.kt`)**:
+     - Root cause of stuck `Cloud sync pending (1)`: `FirebaseFirestoreSyncEngine.pushOutboxBatches` marked `verified_places` applied in `SupabaseOutboxStore` after confirmed Firestore commit without notifying `VerifiedPlacesManager` to clear its pending queue.
+     - Fix: Added `PendingPlaceSyncOp` with stable operation IDs, preserved original GPS coordinates/timestamps/accuracy, wired `VerifiedPlacesManager.onCloudPlaceSyncAcknowledged(...)` after confirmed Firestore/backend ack, and exposed `retryPendingSyncAsync(...)`.
+     - Rebuilt `HomeDashboardUi.buildCollegeAttendanceQuickCard` with 5 independent fields (`Institution Registration`, `Last successful verification`, `Current GPS`, `Current verification`, `Cloud synchronization`), `[Manage Places]` / `[Retry Sync]`, never showing `COLLEGE VERIFIED` when GPS is unavailable, and a dedicated **COLLEGE MUSIC PASS** playback-state section.
+  3. **Priority 3 — 46 KB Failed Evidence Upload & Compact Collapsible Banner (`ImageUploadProgressModels.kt`, `PersistentUploadQueueManager.kt`, `FirebaseStorageClient.kt`, `EvidenceUploadWorker.kt`, `ProofEvaluationManager.kt`, `MainActivityUploadProgressHooks.kt`, `ImageUploadProgressPanel.kt`, `SwarmUploadProgressPanelTest.kt`)**:
+     - Added `UploadFailureKind` (`SERVER_UNREACHABLE`, `AUTH_ERROR`, `MISSING_LOCAL_FILE`, `TRANSFER_ERROR`), `postJsonDetailed()` so 401/403 auth errors are never masked, `"Upload paused — waiting for server connection."` instead of spinning at 0%, `"Local evidence file missing — reconciliation required."`, preserved original durable files + `evidenceId` across retries, gated AI start on `isUploadConfirmed()`, and made the top upload banner compact and collapsible with determinate progress.
+- **Tests actually run:**
+  - Command: `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.TravelAndCollegeMusicPassTest" --tests "com.strictrecords.app.CollegeLocationSyncAndCardTest" --tests "com.strictrecords.app.SwarmUploadProgressPanelTest" --tests "com.strictrecords.app.WakeUpRewardPolicyTest" --tests "com.strictrecords.app.PositivePointsLedgerPolicyTest" :app:assembleDebug --offline --no-daemon`
+  - Result: `BUILD SUCCESSFUL in 11m 6s` (all 5 unit test suites passed; debug APK assembled at `C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk`).
+- **Tests not run / device tests still needed:**
+  - Physical-device verification on Galaxy A55 5G: real Spotify + Samsung Music playback transitions (playing/paused/buffering/locked), real Firestore location sync acknowledgement, and real 46 KB evidence upload retry.

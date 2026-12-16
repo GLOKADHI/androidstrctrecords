@@ -1,7 +1,10 @@
 package com.strictrecords.app
 
 import android.content.Context
+import android.media.session.PlaybackState
+import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -11,6 +14,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.util.Calendar
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -379,5 +386,384 @@ class TravelAndCollegeMusicPassTest {
         assertEquals(20L, afterSwitch.usedSeconds)
         assertEquals(7180L, afterSwitch.remainingSeconds(e0 + 20_000L))
         assertEquals("com.sec.android.app.music", afterSwitch.activePlaybackPackage)
+    }
+
+    @Test
+    fun collegeMusicPassDoesNotChargeBufferingOrConnectingTimeAndFormatsStatusLabels() {
+        val startWall = System.currentTimeMillis()
+        CollegeMusicPassManager.onCollegeLocationVerified(
+            context = context,
+            collegePlaceId = "sathyabama_college",
+            childUid = "child_1",
+            nowWallMs = startWall,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        val initialPass = CollegeMusicPassManager.getOrRolloverTodayPass(context, startWall, SystemClock.elapsedRealtime())
+        assertEquals(CollegeMusicPassManager.PlaybackDetectionState.READY, initialPass.playbackState)
+        assertEquals(
+            "No active playback · 02:00:00 remaining",
+            CollegeMusicPassManager.formatPlaybackStatusLine(initialPass, SystemClock.elapsedRealtime())
+        )
+
+        // Start Spotify playback (STATE_PLAYING) for 10 seconds
+        val playingStart = BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = listOf(
+                BackgroundMusicRestrictionManager.ObservedMediaSession("com.spotify.music", PlaybackState.STATE_PLAYING)
+            ),
+            nowWallMs = startWall,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        assertEquals(CollegeMusicPassManager.PlaybackDetectionState.PLAYING, playingStart.playbackState)
+        assertTrue(playingStart.isAudioActivelyPlaying)
+        assertEquals(
+            "Spotify · Playing · Timer running",
+            CollegeMusicPassManager.formatPlaybackStatusLine(playingStart, SystemClock.elapsedRealtime())
+        )
+
+        ShadowSystemClock.advanceBy(10L, TimeUnit.SECONDS)
+        val after10sPlaying = BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = listOf(
+                BackgroundMusicRestrictionManager.ObservedMediaSession("com.spotify.music", PlaybackState.STATE_PLAYING)
+            ),
+            nowWallMs = startWall + 10_000L,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        assertEquals(10L, after10sPlaying.usedSeconds)
+
+        // Transition to STATE_BUFFERING for 30 seconds -> must pause timer and NOT charge buffering time
+        val buffering = BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = listOf(
+                BackgroundMusicRestrictionManager.ObservedMediaSession("com.spotify.music", PlaybackState.STATE_BUFFERING)
+            ),
+            nowWallMs = startWall + 10_000L,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        assertEquals(CollegeMusicPassManager.PlaybackDetectionState.BUFFERING, buffering.playbackState)
+        assertFalse(buffering.isAudioActivelyPlaying)
+        assertEquals(0L, buffering.activeSinceElapsedMs)
+        assertTrue(
+            CollegeMusicPassManager.formatPlaybackStatusLine(buffering, SystemClock.elapsedRealtime())
+                .contains("Buffering · Timer paused")
+        )
+        assertEquals(
+            "Buffering · Timer paused",
+            CollegeMusicPassManager.formatPlaybackStatusLine(
+                buffering.copy(activePlaybackPackage = ""),
+                SystemClock.elapsedRealtime()
+            )
+        )
+
+        ShadowSystemClock.advanceBy(30L, TimeUnit.SECONDS)
+        // Transition to STATE_CONNECTING for 20 more seconds -> still BUFFERING, still 10s used
+        val connecting = BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = listOf(
+                BackgroundMusicRestrictionManager.ObservedMediaSession("com.spotify.music", PlaybackState.STATE_CONNECTING)
+            ),
+            nowWallMs = startWall + 40_000L,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        assertEquals(CollegeMusicPassManager.PlaybackDetectionState.BUFFERING, connecting.playbackState)
+        assertEquals(10L, connecting.usedSeconds)
+
+        ShadowSystemClock.advanceBy(20L, TimeUnit.SECONDS)
+        // Resume STATE_PLAYING for 5 seconds -> total must be 15s (50s buffering/connecting not charged)
+        BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = listOf(
+                BackgroundMusicRestrictionManager.ObservedMediaSession("com.spotify.music", PlaybackState.STATE_PLAYING)
+            ),
+            nowWallMs = startWall + 60_000L,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        ShadowSystemClock.advanceBy(5L, TimeUnit.SECONDS)
+        val afterResume = BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = listOf(
+                BackgroundMusicRestrictionManager.ObservedMediaSession("com.spotify.music", PlaybackState.STATE_PLAYING)
+            ),
+            nowWallMs = startWall + 65_000L,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        assertEquals(15L, afterResume.usedSeconds)
+
+        // STATE_STOPPED -> STOPPED, then STATE_NONE -> NO_PLAYBACK
+        val stopped = BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = listOf(
+                BackgroundMusicRestrictionManager.ObservedMediaSession("com.spotify.music", PlaybackState.STATE_STOPPED)
+            ),
+            nowWallMs = startWall + 65_000L,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        assertEquals(CollegeMusicPassManager.PlaybackDetectionState.STOPPED, stopped.playbackState)
+        assertFalse(stopped.isAudioActivelyPlaying)
+
+        val noPlayback = BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = listOf(
+                BackgroundMusicRestrictionManager.ObservedMediaSession("com.spotify.music", PlaybackState.STATE_NONE)
+            ),
+            nowWallMs = startWall + 66_000L,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        assertEquals(CollegeMusicPassManager.PlaybackDetectionState.NO_PLAYBACK, noPlayback.playbackState)
+        assertEquals(
+            "No active playback · 01:59:45 remaining",
+            CollegeMusicPassManager.formatPlaybackStatusLine(noPlayback, SystemClock.elapsedRealtime())
+        )
+    }
+
+    @Test
+    fun collegeMusicPassMarksDetectionUnavailableOnSecurityExceptionWithoutChargingTime() {
+        val startWall = System.currentTimeMillis()
+        CollegeMusicPassManager.onCollegeLocationVerified(
+            context = context,
+            collegePlaceId = "sathyabama_college",
+            childUid = "child_1",
+            nowWallMs = startWall,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+
+        // Play Spotify for 10 seconds
+        BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = listOf(
+                BackgroundMusicRestrictionManager.ObservedMediaSession("com.spotify.music", PlaybackState.STATE_PLAYING)
+            ),
+            nowWallMs = startWall,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        ShadowSystemClock.advanceBy(10L, TimeUnit.SECONDS)
+
+        // MediaSessionManager throws SecurityException (Notification Access revoked/missing)
+        val unavailable = BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackWithSessionQuery(
+            context = context,
+            querySessions = { throw SecurityException("Missing Notification Access") },
+            nowWallMs = startWall + 10_000L,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        assertEquals(CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE, unavailable.playbackState)
+        assertFalse(unavailable.isAudioActivelyPlaying)
+        assertEquals(0L, unavailable.activeSinceElapsedMs)
+        assertEquals(10L, unavailable.usedSeconds)
+        assertEquals(
+            "Detection Unavailable · Timer paused",
+            CollegeMusicPassManager.formatPlaybackStatusLine(unavailable, SystemClock.elapsedRealtime())
+        )
+
+        // Advancing time while detection is unavailable must NOT charge unverified time
+        ShadowSystemClock.advanceBy(60L, TimeUnit.SECONDS)
+        val stillUnavailable = CollegeMusicPassManager.getOrRolloverTodayPass(
+            context,
+            nowWallMs = startWall + 70_000L,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        assertEquals(CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE, stillUnavailable.playbackState)
+        assertEquals(10L, stillUnavailable.usedSeconds)
+        assertEquals(7190L, stillUnavailable.remainingSeconds(SystemClock.elapsedRealtime()))
+    }
+
+    @Test
+    fun collegeMusicPassOverlappingSpotifyAndSamsungMusicNeverDoubleCounts() {
+        val startWall = System.currentTimeMillis()
+        CollegeMusicPassManager.onCollegeLocationVerified(
+            context = context,
+            collegePlaceId = "sathyabama_college",
+            childUid = "child_1",
+            nowWallMs = startWall,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+
+        // Both Spotify and Samsung Music report STATE_PLAYING concurrently for 15 seconds
+        val overlappingSessions = listOf(
+            BackgroundMusicRestrictionManager.ObservedMediaSession("com.spotify.music", PlaybackState.STATE_PLAYING),
+            BackgroundMusicRestrictionManager.ObservedMediaSession("com.sec.android.app.music", PlaybackState.STATE_PLAYING)
+        )
+        BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = overlappingSessions,
+            nowWallMs = startWall,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        for (sec in 1..15) {
+            ShadowSystemClock.advanceBy(1L, TimeUnit.SECONDS)
+            BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+                context = context,
+                sessions = overlappingSessions,
+                nowWallMs = startWall + sec * 1000L,
+                nowElapsedMs = SystemClock.elapsedRealtime()
+            )
+        }
+        val afterOverlap = CollegeMusicPassManager.getOrRolloverTodayPass(
+            context,
+            nowWallMs = startWall + 15_000L,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        assertEquals(15L, afterOverlap.usedSeconds)
+        assertEquals(7185L, afterOverlap.remainingSeconds(SystemClock.elapsedRealtime()))
+
+        // Spotify pauses while Samsung Music continues playing for 10 more seconds -> total 25s
+        val handoffSessions = listOf(
+            BackgroundMusicRestrictionManager.ObservedMediaSession("com.spotify.music", PlaybackState.STATE_PAUSED),
+            BackgroundMusicRestrictionManager.ObservedMediaSession("com.sec.android.app.music", PlaybackState.STATE_PLAYING)
+        )
+        val handedOff = BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = handoffSessions,
+            nowWallMs = startWall + 15_000L,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        assertEquals("com.sec.android.app.music", handedOff.activePlaybackPackage)
+        assertEquals(
+            "Samsung Music · Playing · Timer running",
+            CollegeMusicPassManager.formatPlaybackStatusLine(handedOff, SystemClock.elapsedRealtime())
+        )
+
+        ShadowSystemClock.advanceBy(10L, TimeUnit.SECONDS)
+        val afterSamsung = BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = handoffSessions,
+            nowWallMs = startWall + 25_000L,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        assertEquals(25L, afterSamsung.usedSeconds)
+        assertEquals(7175L, afterSamsung.remainingSeconds(SystemClock.elapsedRealtime()))
+
+        // Pause Samsung Music -> timer pauses immediately with Samsung Music label
+        val paused = BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = listOf(
+                BackgroundMusicRestrictionManager.ObservedMediaSession("com.sec.android.app.music", PlaybackState.STATE_PAUSED)
+            ),
+            nowWallMs = startWall + 25_000L,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        assertEquals(CollegeMusicPassManager.PlaybackDetectionState.PAUSED, paused.playbackState)
+        assertFalse(paused.isAudioActivelyPlaying)
+        assertEquals(
+            "Samsung Music · Paused · Timer paused",
+            CollegeMusicPassManager.formatPlaybackStatusLine(paused, SystemClock.elapsedRealtime())
+        )
+        ShadowSystemClock.advanceBy(45L, TimeUnit.SECONDS)
+        assertEquals(25L, paused.effectiveUsedSeconds(SystemClock.elapsedRealtime()))
+    }
+
+    @Test
+    fun collegeMusicPassEnforcesIdempotentAsiaKolkataMidnightOnlyResetAndPersistsMetadata() {
+        val ist = TimeZone.getTimeZone("Asia/Kolkata")
+        fun istWall(year: Int, monthZeroBased: Int, day: Int, hour: Int, min: Int, sec: Int): Long {
+            return Calendar.getInstance(ist).apply {
+                set(Calendar.YEAR, year)
+                set(Calendar.MONTH, monthZeroBased)
+                set(Calendar.DAY_OF_MONTH, day)
+                set(Calendar.HOUR_OF_DAY, hour)
+                set(Calendar.MINUTE, min)
+                set(Calendar.SECOND, sec)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
+
+        val day1Start = istWall(2026, Calendar.DECEMBER, 14, 23, 50, 0)
+        val day1BeforeMidnight = istWall(2026, Calendar.DECEMBER, 14, 23, 59, 59)
+        val day2AfterMidnight = istWall(2026, Calendar.DECEMBER, 15, 0, 0, 1)
+        val day2Later = istWall(2026, Calendar.DECEMBER, 15, 0, 5, 0)
+        val day2Noon = istWall(2026, Calendar.DECEMBER, 15, 12, 0, 0)
+
+        val e0 = 1_000_000L
+        CollegeMusicPassManager.onCollegeLocationVerified(
+            context = context,
+            collegePlaceId = "sathyabama_college",
+            childUid = "child_1",
+            nowWallMs = day1Start,
+            nowElapsedMs = e0
+        )
+
+        // Play Spotify for 300s (5 minutes)
+        CollegeMusicPassManager.onMusicPlaybackStarted(context, "com.spotify.music", day1Start, e0)
+        val after5Min = CollegeMusicPassManager.onMusicPlaybackStarted(
+            context, "com.spotify.music", day1Start + 300_000L, e0 + 300_000L
+        )
+        assertEquals(300L, after5Min.usedSeconds)
+        assertEquals(CollegeMusicPassManager.PlaybackDetectionState.PLAYING, after5Min.playbackState)
+        assertEquals("com.spotify.music", after5Min.activePlaybackPackage)
+        assertTrue(after5Min.lastTransitionWallMs > 0L)
+        assertEquals(day1Start + 300_000L, after5Min.lastPersistedWallMs)
+
+        // Verify JSON round-trip and backward compatibility with legacy JSON lacking new fields
+        val roundTripped = CollegeMusicPassManager.DailyCollegeMusicPass.fromJson(after5Min.toJson())!!
+        assertEquals(after5Min.playbackState, roundTripped.playbackState)
+        assertEquals(after5Min.lastTransitionWallMs, roundTripped.lastTransitionWallMs)
+        assertEquals(after5Min.lastPersistedWallMs, roundTripped.lastPersistedWallMs)
+        assertEquals(after5Min.activePlaybackPackage, roundTripped.activePlaybackPackage)
+
+        val legacyJson = JSONObject().apply {
+            put("date_iso", "2026-12-14")
+            put("used_seconds", 120L)
+            put("state", "MUSIC_UNLOCKED")
+            put("is_audio_actively_playing", false)
+        }
+        val fromLegacy = CollegeMusicPassManager.DailyCollegeMusicPass.fromJson(legacyJson)!!
+        assertEquals(CollegeMusicPassManager.PlaybackDetectionState.READY, fromLegacy.playbackState)
+        assertEquals(0L, fromLegacy.lastTransitionWallMs)
+        assertEquals(0L, fromLegacy.lastPersistedWallMs)
+        assertEquals("", fromLegacy.activePlaybackPackage)
+
+        // Simulate device reboot (elapsedRealtime drops to 5_000L) on same IST day -> must NOT reset usedSeconds
+        val afterReboot = CollegeMusicPassManager.getOrRolloverTodayPass(
+            context = context,
+            nowWallMs = day1Start + 360_000L,
+            nowElapsedMs = 5_000L
+        )
+        assertEquals("2026-12-14", afterReboot.dateIso)
+        assertEquals(300L, afterReboot.usedSeconds)
+        assertFalse(afterReboot.isAudioActivelyPlaying)
+        assertEquals(0L, afterReboot.activeSinceElapsedMs)
+
+        // Temporary GPS loss past grace + re-verification before midnight -> must NOT reset usedSeconds
+        CollegeMusicPassManager.onGpsLost(context, graceSeconds = 90L, nowWallMs = day1Start + 400_000L, nowElapsedMs = 45_000L)
+        val gpsPaused = CollegeMusicPassManager.onGpsLost(context, graceSeconds = 90L, nowWallMs = day1Start + 500_000L, nowElapsedMs = 145_000L)
+        assertEquals(CollegeMusicPassManager.PassState.LOCATION_UNCERTAIN, gpsPaused.state)
+        assertEquals(300L, gpsPaused.usedSeconds)
+
+        val recoveredBeforeMidnight = CollegeMusicPassManager.onCollegeLocationVerified(
+            context = context,
+            collegePlaceId = "sathyabama_college",
+            childUid = "child_1",
+            nowWallMs = day1BeforeMidnight,
+            nowElapsedMs = 200_000L
+        )
+        assertEquals("2026-12-14", recoveredBeforeMidnight.dateIso)
+        assertEquals(300L, recoveredBeforeMidnight.usedSeconds)
+        assertEquals(6900L, recoveredBeforeMidnight.remainingSeconds(200_000L))
+
+        // Cross IST midnight -> resets exactly once to 0 used / 7200 remaining and archives Day 1
+        val day2Pass = CollegeMusicPassManager.getOrRolloverTodayPass(
+            context = context,
+            nowWallMs = day2AfterMidnight,
+            nowElapsedMs = 202_000L
+        )
+        assertEquals("2026-12-15", day2Pass.dateIso)
+        assertEquals(CollegeMusicPassManager.PassState.INACTIVE, day2Pass.state)
+        assertEquals(0L, day2Pass.usedSeconds)
+        assertEquals(7200L, day2Pass.remainingSeconds(202_000L))
+        assertEquals(1, CollegeMusicPassManager.getPassHistory(context).size)
+        assertEquals(300L, CollegeMusicPassManager.getPassHistory(context).first().usedSeconds)
+
+        // Idempotent on Day 2: repeated rollover calls do not duplicate history or wipe Day 2 usage
+        val day2Again = CollegeMusicPassManager.getOrRolloverTodayPass(context, day2Later, 500_000L)
+        assertEquals("2026-12-15", day2Again.dateIso)
+        assertEquals(1, CollegeMusicPassManager.getPassHistory(context).size)
+
+        CollegeMusicPassManager.onCollegeLocationVerified(context, "sathyabama_college", "child_1", nowWallMs = day2Later, nowElapsedMs = 500_000L)
+        CollegeMusicPassManager.onMusicPlaybackStarted(context, "com.spotify.music", day2Later, 500_000L)
+        CollegeMusicPassManager.onMusicPlaybackPaused(context, day2Later + 60_000L, 560_000L)
+        val day2NoonCheck = CollegeMusicPassManager.getOrRolloverTodayPass(context, day2Noon, 900_000L)
+        assertEquals("2026-12-15", day2NoonCheck.dateIso)
+        assertEquals(60L, day2NoonCheck.usedSeconds)
+        assertEquals(7140L, day2NoonCheck.remainingSeconds(900_000L))
     }
 }

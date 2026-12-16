@@ -41,6 +41,7 @@ object VerifiedPlacesManager {
     private const val KEY_SELECTED_PLACE_ID = "selected_place_id"
     private const val KEY_PENDING_UPSERT_IDS = "pending_upsert_ids"
     private const val KEY_PENDING_DELETE_IDS = "pending_delete_ids"
+    private const val KEY_PENDING_SYNC_OPS_JSON = "pending_place_sync_ops_json"
     private const val KEY_LAST_VERIFIED_JSON = "last_verified_summary_json"
     private const val KEY_LOCATION_EVIDENCE_JSON = "location_evidence_submissions_json"
     private const val KEY_DEFAULT_RADIUS_M = "default_geofence_radius_meters"
@@ -464,8 +465,212 @@ object VerifiedPlacesManager {
     fun hasConfirmedCollege(context: Context): Boolean =
         getSavedPlaces(context).any { it.category == PlaceCategory.COLLEGE && it.isConfirmed() }
 
-    fun pendingSyncCount(context: Context): Int =
-        getStringSetCopy(context, KEY_PENDING_UPSERT_IDS).size + getStringSetCopy(context, KEY_PENDING_DELETE_IDS).size
+    data class PendingPlaceSyncOp(
+        val operationId: String,
+        val placeId: String,
+        val action: String, // "UPSERT" or "DELETE"
+        val uid: String = "",
+        val originalConfirmedAtUtc: String = "",
+        val originalCapturedAtMs: Long = 0L,
+        val originalAccuracyMeters: Double? = null,
+        val createdAtMs: Long = System.currentTimeMillis(),
+        val lastAttemptAtMs: Long = 0L,
+        val lastError: String = ""
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("operation_id", operationId)
+            put("place_id", placeId)
+            put("action", action)
+            if (uid.isNotBlank()) put("uid", uid)
+            if (originalConfirmedAtUtc.isNotBlank()) put("original_confirmed_at_utc", originalConfirmedAtUtc)
+            if (originalCapturedAtMs > 0L) put("original_captured_at_ms", originalCapturedAtMs)
+            if (originalAccuracyMeters != null) put("original_accuracy_meters", originalAccuracyMeters)
+            put("created_at_ms", createdAtMs)
+            if (lastAttemptAtMs > 0L) put("last_attempt_at_ms", lastAttemptAtMs)
+            if (lastError.isNotBlank()) put("last_error", lastError)
+        }
+
+        companion object {
+            fun fromJson(obj: JSONObject?): PendingPlaceSyncOp? {
+                if (obj == null) return null
+                val placeId = obj.optString("place_id").trim()
+                if (placeId.isBlank()) return null
+                val action = obj.optString("action", "UPSERT").trim().uppercase(Locale.US)
+                    .takeIf { it == "UPSERT" || it == "DELETE" } ?: "UPSERT"
+                val origUtc = obj.optString("original_confirmed_at_utc", "")
+                val opId = obj.optString("operation_id").trim().ifBlank {
+                    buildStableOperationId(action, placeId, origUtc, 1)
+                }
+                return PendingPlaceSyncOp(
+                    operationId = opId,
+                    placeId = placeId,
+                    action = action,
+                    uid = obj.optString("uid", "").trim(),
+                    originalConfirmedAtUtc = origUtc,
+                    originalCapturedAtMs = obj.optLong("original_captured_at_ms", 0L),
+                    originalAccuracyMeters = if (obj.has("original_accuracy_meters") && !obj.isNull("original_accuracy_meters")) {
+                        obj.optDouble("original_accuracy_meters")
+                    } else null,
+                    createdAtMs = obj.optLong("created_at_ms", System.currentTimeMillis()),
+                    lastAttemptAtMs = obj.optLong("last_attempt_at_ms", 0L),
+                    lastError = obj.optString("last_error", "")
+                )
+            }
+        }
+    }
+
+    data class PendingSyncRetryResult(
+        val success: Boolean,
+        val syncedCount: Int,
+        val remainingPendingCount: Int,
+        val statusMessage: String,
+        val errorMessage: String = ""
+    )
+
+    fun buildStableOperationId(
+        action: String,
+        placeId: String,
+        originalConfirmedAtUtc: String = "",
+        version: Int = 1
+    ): String {
+        val normalizedAction = action.trim().uppercase(Locale.US).ifBlank { "UPSERT" }
+        val cleanPlaceId = placeId.trim().replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val anchor = originalConfirmedAtUtc.trim().replace(Regex("[^0-9TZ]"), "").ifBlank { "v${version.coerceAtLeast(1)}" }
+        return "place_op_${normalizedAction.lowercase(Locale.US)}_${cleanPlaceId}_${anchor}_v${version.coerceAtLeast(1)}"
+    }
+
+    fun formatEpochMsToUtcIso(epochMs: Long): String {
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        return fmt.format(java.util.Date(epochMs))
+    }
+
+    fun pendingSyncCount(context: Context): Int = getPendingSyncOps(context).size
+
+    fun getPendingSyncOps(context: Context): List<PendingPlaceSyncOp> {
+        val raw = prefs(context).getString(KEY_PENDING_SYNC_OPS_JSON, "[]") ?: "[]"
+        val arr = runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
+        val opsByKey = LinkedHashMap<String, PendingPlaceSyncOp>()
+        for (i in 0 until arr.length()) {
+            val op = PendingPlaceSyncOp.fromJson(arr.optJSONObject(i)) ?: continue
+            opsByKey[op.placeId] = op
+        }
+
+        // Adopt any legacy raw ID sets so pre-existing stuck "Cloud sync pending (1)" entries
+        // are promoted into structured idempotent operations without losing original timestamps.
+        val legacyUpserts = getStringSetCopy(context, KEY_PENDING_UPSERT_IDS)
+        val legacyDeletes = getStringSetCopy(context, KEY_PENDING_DELETE_IDS)
+        var migrated = false
+        if (legacyUpserts.isNotEmpty() || legacyDeletes.isNotEmpty()) {
+            val savedById = getSavedPlaces(context).associateBy { it.placeId }
+            val currentUid = runCatching { FirebaseAuthManager.currentUserId(context).trim() }.getOrDefault("")
+            legacyUpserts.forEach { pid ->
+                if (!opsByKey.containsKey(pid)) {
+                    val place = savedById[pid]
+                    if (place != null) {
+                        val origUtc = place.confirmedAtUtc.ifBlank {
+                            if (place.capturedAtMs > 0L) formatEpochMsToUtcIso(place.capturedAtMs) else ""
+                        }
+                        opsByKey[pid] = PendingPlaceSyncOp(
+                            operationId = buildStableOperationId("UPSERT", pid, origUtc, place.version),
+                            placeId = pid,
+                            action = "UPSERT",
+                            uid = currentUid,
+                            originalConfirmedAtUtc = origUtc,
+                            originalCapturedAtMs = place.capturedAtMs,
+                            originalAccuracyMeters = place.gpsAccuracyMeters
+                        )
+                        migrated = true
+                    } else {
+                        migrated = true
+                    }
+                }
+            }
+            legacyDeletes.forEach { pid ->
+                if (!opsByKey.containsKey(pid)) {
+                    opsByKey[pid] = PendingPlaceSyncOp(
+                        operationId = buildStableOperationId("DELETE", pid, "", 1),
+                        placeId = pid,
+                        action = "DELETE",
+                        uid = currentUid
+                    )
+                    migrated = true
+                }
+            }
+        }
+        val list = opsByKey.values.toList()
+        if (migrated) {
+            savePendingSyncOps(context, list)
+        }
+        return list
+    }
+
+    private fun savePendingSyncOps(context: Context, ops: List<PendingPlaceSyncOp>) {
+        val arr = JSONArray()
+        val upserts = mutableSetOf<String>()
+        val deletes = mutableSetOf<String>()
+        ops.forEach { op ->
+            arr.put(op.toJson())
+            if (op.action == "DELETE") deletes.add(op.placeId) else upserts.add(op.placeId)
+        }
+        prefs(context).edit()
+            .putString(KEY_PENDING_SYNC_OPS_JSON, arr.toString())
+            .putStringSet(KEY_PENDING_UPSERT_IDS, upserts)
+            .putStringSet(KEY_PENDING_DELETE_IDS, deletes)
+            .apply()
+    }
+
+    private fun upsertPendingSyncOp(context: Context, op: PendingPlaceSyncOp) {
+        val existing = getPendingSyncOps(context).filterNot { it.placeId == op.placeId }.toMutableList()
+        existing.add(op)
+        savePendingSyncOps(context, existing)
+    }
+
+    private fun removePendingSyncOp(context: Context, placeId: String) {
+        val remaining = getPendingSyncOps(context).filterNot { it.placeId == placeId }
+        savePendingSyncOps(context, remaining)
+    }
+
+    /**
+     * Marks a verified place sync operation as synchronized ONLY after confirmed backend or
+     * Firestore server acknowledgement. Preserves original GPS coordinates, timestamp, and accuracy.
+     */
+    fun onCloudPlaceSyncAcknowledged(
+        context: Context,
+        placeId: String,
+        isDelete: Boolean = false,
+        operationId: String = ""
+    ) {
+        if (placeId.isBlank()) return
+        val app = context.applicationContext
+        val existingOps = getPendingSyncOps(app)
+        val matching = existingOps.firstOrNull { it.placeId == placeId }
+        if (matching != null) {
+            // If an explicit operationId was supplied and does not match a newer queued mutation,
+            // only clear if it matches or if the legacy queue had no conflicting newer op.
+            if (operationId.isBlank() || matching.operationId == operationId || !operationId.startsWith("place_op_")) {
+                removePendingSyncOp(app, placeId)
+            }
+        } else {
+            // Ensure legacy sets are also clean
+            markPendingUpsert(app, placeId, pending = false)
+            markPendingDelete(app, placeId, pending = false)
+        }
+        if (!isDelete) {
+            val currentList = getSavedPlaces(app).toMutableList()
+            val idx = currentList.indexOfFirst { it.placeId == placeId }
+            if (idx >= 0) {
+                val p = currentList[idx]
+                if (p.hasValidCoordinates() && p.confirmationStatus.equals("SAVED_OFFLINE", ignoreCase = true)) {
+                    currentList[idx] = p.copy(
+                        confirmationStatus = "CONFIRMED",
+                        validationState = PlaceValidationState.VALIDATION_COMPLETE.name
+                    )
+                    savePlacesLocal(app, currentList)
+                }
+            }
+        }
+    }
 
     fun savePlacesLocal(context: Context, places: List<VerifiedPlace>) {
         val arr = JSONArray()
@@ -559,29 +764,48 @@ object VerifiedPlacesManager {
         (prefs(context).getStringSet(key, emptySet()) ?: emptySet()).toMutableSet()
 
     private fun markPendingUpsert(context: Context, placeId: String, pending: Boolean) {
-        val upserts = getStringSetCopy(context, KEY_PENDING_UPSERT_IDS)
-        val deletes = getStringSetCopy(context, KEY_PENDING_DELETE_IDS)
-        if (pending) {
-            upserts.add(placeId)
-            deletes.remove(placeId)
-        } else {
-            upserts.remove(placeId)
+        if (!pending) {
+            removePendingSyncOp(context, placeId)
+            return
         }
-        prefs(context).edit()
-            .putStringSet(KEY_PENDING_UPSERT_IDS, upserts)
-            .putStringSet(KEY_PENDING_DELETE_IDS, deletes)
-            .apply()
+        val place = getSavedPlaces(context).firstOrNull { it.placeId == placeId }
+        val origUtc = place?.confirmedAtUtc.orEmpty().ifBlank {
+            if ((place?.capturedAtMs ?: 0L) > 0L) formatEpochMsToUtcIso(place!!.capturedAtMs) else ""
+        }
+        val uid = runCatching { FirebaseAuthManager.currentUserId(context).trim() }.getOrDefault("")
+        val existing = getPendingSyncOps(context).firstOrNull { it.placeId == placeId && it.action == "UPSERT" }
+        val op = PendingPlaceSyncOp(
+            operationId = existing?.operationId ?: buildStableOperationId("UPSERT", placeId, origUtc, place?.version ?: 1),
+            placeId = placeId,
+            action = "UPSERT",
+            uid = existing?.uid?.ifBlank { uid } ?: uid,
+            originalConfirmedAtUtc = existing?.originalConfirmedAtUtc?.ifBlank { origUtc } ?: origUtc,
+            originalCapturedAtMs = existing?.originalCapturedAtMs?.takeIf { it > 0L } ?: (place?.capturedAtMs ?: 0L),
+            originalAccuracyMeters = existing?.originalAccuracyMeters ?: place?.gpsAccuracyMeters,
+            createdAtMs = existing?.createdAtMs ?: System.currentTimeMillis(),
+            lastAttemptAtMs = existing?.lastAttemptAtMs ?: 0L,
+            lastError = existing?.lastError.orEmpty()
+        )
+        upsertPendingSyncOp(context, op)
     }
 
     private fun markPendingDelete(context: Context, placeId: String, pending: Boolean) {
-        val upserts = getStringSetCopy(context, KEY_PENDING_UPSERT_IDS)
-        val deletes = getStringSetCopy(context, KEY_PENDING_DELETE_IDS)
-        upserts.remove(placeId)
-        if (pending) deletes.add(placeId) else deletes.remove(placeId)
-        prefs(context).edit()
-            .putStringSet(KEY_PENDING_UPSERT_IDS, upserts)
-            .putStringSet(KEY_PENDING_DELETE_IDS, deletes)
-            .apply()
+        if (!pending) {
+            removePendingSyncOp(context, placeId)
+            return
+        }
+        val uid = runCatching { FirebaseAuthManager.currentUserId(context).trim() }.getOrDefault("")
+        val existing = getPendingSyncOps(context).firstOrNull { it.placeId == placeId && it.action == "DELETE" }
+        val op = PendingPlaceSyncOp(
+            operationId = existing?.operationId ?: buildStableOperationId("DELETE", placeId, "", 1),
+            placeId = placeId,
+            action = "DELETE",
+            uid = existing?.uid?.ifBlank { uid } ?: uid,
+            createdAtMs = existing?.createdAtMs ?: System.currentTimeMillis(),
+            lastAttemptAtMs = existing?.lastAttemptAtMs ?: 0L,
+            lastError = existing?.lastError.orEmpty()
+        )
+        upsertPendingSyncOp(context, op)
     }
 
     fun saveOrUpdatePlaceWithBackend(
@@ -593,16 +817,26 @@ object VerifiedPlacesManager {
         val reg = db.getDeviceRegistration()
         val endpoint = reg?.optString("server_endpoint", "")?.trim()?.trimEnd('/').orEmpty()
         val devId = reg?.optString("device_id", db.getDeviceId()).orEmpty().ifBlank { db.getDeviceId() }
+        val preservedConfirmedAtUtc = place.confirmedAtUtc.ifBlank {
+            if (place.capturedAtMs > 0L) formatEpochMsToUtcIso(place.capturedAtMs) else formatUtcNowIso()
+        }
         val normalizedPlace = if (place.deviceId == "android_phone" || place.deviceId.isBlank()) {
             place.copy(
                 deviceId = devId,
-                confirmedAtUtc = place.confirmedAtUtc.ifBlank { formatUtcNowIso() }
+                confirmedAtUtc = preservedConfirmedAtUtc
             )
         } else {
             place.copy(
-                confirmedAtUtc = place.confirmedAtUtc.ifBlank { formatUtcNowIso() }
+                confirmedAtUtc = preservedConfirmedAtUtc
             )
         }
+        val stableOpId = buildStableOperationId(
+            action = "UPSERT",
+            placeId = normalizedPlace.placeId,
+            originalConfirmedAtUtc = normalizedPlace.confirmedAtUtc,
+            version = normalizedPlace.version
+        )
+        val authUid = runCatching { FirebaseAuthManager.currentUserId(app).trim() }.getOrDefault("")
         var finalPlace = normalizedPlace
         var syncedOnline = false
 
@@ -617,16 +851,29 @@ object VerifiedPlacesManager {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("X-Device-Id", devId)
+                    setRequestProperty("X-Idempotency-Key", stableOpId)
                     if (devToken.isNotBlank()) setRequestProperty("Authorization", "Bearer $devToken")
                 }
-                conn.outputStream.use { it.write(normalizedPlace.toJson().toString().toByteArray(Charsets.UTF_8)) }
+                val payload = normalizedPlace.toJson().apply {
+                    put("operation_id", stableOpId)
+                    if (authUid.isNotBlank()) put("auth_uid", authUid)
+                }
+                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
                 val txt = (if (code in 200..299) conn.inputStream else conn.errorStream)
                     ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 conn.disconnect()
                 val obj = runCatching { JSONObject(txt) }.getOrNull()
                 if (code in 200..299 && obj?.optBoolean("success", false) == true) {
-                    obj.optJSONObject("place")?.let { VerifiedPlace.fromJson(it) }?.let { finalPlace = it }
+                    obj.optJSONObject("place")?.let { VerifiedPlace.fromJson(it) }?.let { serverPlace ->
+                        // Preserve original GPS verification timestamp, accuracy, and coordinates
+                        finalPlace = serverPlace.copy(
+                            confirmedAt = serverPlace.confirmedAt.ifBlank { normalizedPlace.confirmedAt },
+                            confirmedAtUtc = normalizedPlace.confirmedAtUtc,
+                            capturedAtMs = if (normalizedPlace.capturedAtMs > 0L) normalizedPlace.capturedAtMs else serverPlace.capturedAtMs,
+                            gpsAccuracyMeters = normalizedPlace.gpsAccuracyMeters ?: serverPlace.gpsAccuracyMeters
+                        )
+                    }
                     syncedOnline = true
                 } else if (code in 400..499) {
                     clientRejectedErr = obj?.optString("error")?.ifBlank { null } ?: "Rejected place confirmation ($code)."
@@ -660,28 +907,48 @@ object VerifiedPlacesManager {
         }
         finalPlace = finalPlace.copy(version = bumpedVer)
 
+        val finalOpId = buildStableOperationId(
+            action = "UPSERT",
+            placeId = finalPlace.placeId,
+            originalConfirmedAtUtc = finalPlace.confirmedAtUtc,
+            version = finalPlace.version
+        )
+
         val current = getSavedPlaces(app).filterNot { it.placeId == finalPlace.placeId }.toMutableList()
         current.add(0, finalPlace)
         savePlacesLocal(app, current)
         if (finalPlace.isConfirmed()) {
             setSelectedPlaceId(app, finalPlace.placeId)
         }
+        if (!syncedOnline) {
+            upsertPendingSyncOp(
+                app,
+                PendingPlaceSyncOp(
+                    operationId = finalOpId,
+                    placeId = finalPlace.placeId,
+                    action = "UPSERT",
+                    uid = authUid,
+                    originalConfirmedAtUtc = finalPlace.confirmedAtUtc,
+                    originalCapturedAtMs = finalPlace.capturedAtMs,
+                    originalAccuracyMeters = finalPlace.gpsAccuracyMeters
+                )
+            )
+            runCatching {
+                db.enqueueSyncEvent(
+                    "LOCATION_PLACE_UPSERT",
+                    finalPlace.toJson().put("operation_id", finalOpId),
+                    app,
+                    idempotencyKey = finalOpId
+                )
+            }
+        } else {
+            onCloudPlaceSyncAcknowledged(app, finalPlace.placeId, isDelete = false, operationId = finalOpId)
+        }
         runCatching {
             if (finalPlace.hasValidCoordinates()) {
                 FirebaseFirestoreSyncEngine.enqueueVerifiedPlace(app, finalPlace)
             }
         }
-        if (!syncedOnline) {
-            runCatching {
-                db.enqueueSyncEvent(
-                    "LOCATION_PLACE_UPSERT",
-                    finalPlace.toJson(),
-                    app,
-                    idempotencyKey = "evt_place_up_${finalPlace.placeId}_${finalPlace.confirmedAtUtc.hashCode()}"
-                )
-            }
-        }
-        markPendingUpsert(app, finalPlace.placeId, pending = !syncedOnline)
         return true to when {
             syncedOnline -> "Place '${finalPlace.placeName}' registered & synced. Run a fresh GPS check to verify your current location."
             finalPlace.hasValidCoordinates() -> "SAVED_OFFLINE: '${finalPlace.placeName}' GPS coordinates saved locally & queued for sync."
@@ -694,6 +961,8 @@ object VerifiedPlacesManager {
         val db = StrictRecordsLocalDb.getInstance(app)
         val reg = db.getDeviceRegistration()
         val endpoint = reg?.optString("server_endpoint", "")?.trim()?.trimEnd('/').orEmpty()
+        val stableOpId = buildStableOperationId("DELETE", placeId, "", 1)
+        val authUid = runCatching { FirebaseAuthManager.currentUserId(app).trim() }.getOrDefault("")
         var syncedDelete = false
         if (endpoint.isNotBlank()) {
             val devId = reg?.optString("device_id", db.getDeviceId()).orEmpty().ifBlank { db.getDeviceId() }
@@ -706,71 +975,110 @@ object VerifiedPlacesManager {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("X-Device-Id", devId)
+                    setRequestProperty("X-Idempotency-Key", stableOpId)
                     if (devToken.isNotBlank()) setRequestProperty("Authorization", "Bearer $devToken")
                 }
                 conn.outputStream.use {
-                    it.write(JSONObject().put("place_id", placeId).put("account_id", "user_lok").toString().toByteArray(Charsets.UTF_8))
+                    it.write(
+                        JSONObject()
+                            .put("place_id", placeId)
+                            .put("account_id", "user_lok")
+                            .put("operation_id", stableOpId)
+                            .toString()
+                            .toByteArray(Charsets.UTF_8)
+                    )
                 }
-                syncedDelete = conn.responseCode in 200..299
+                val rc = conn.responseCode
+                syncedDelete = rc in 200..299 || rc == 404
                 conn.disconnect()
             }
         }
         val remaining = getSavedPlaces(app).filterNot { it.placeId == placeId }
         savePlacesLocal(app, remaining)
-        runCatching {
-            FirebaseFirestoreSyncEngine.enqueueVerifiedPlaceDelete(app, placeId)
-        }
         if (getSelectedPlaceId(app) == placeId) {
             setSelectedPlaceId(app, remaining.firstOrNull()?.placeId.orEmpty())
         }
         if (!syncedDelete) {
+            upsertPendingSyncOp(
+                app,
+                PendingPlaceSyncOp(
+                    operationId = stableOpId,
+                    placeId = placeId,
+                    action = "DELETE",
+                    uid = authUid
+                )
+            )
             runCatching {
                 db.enqueueSyncEvent(
                     "LOCATION_PLACE_DELETE",
-                    JSONObject().put("place_id", placeId).put("account_id", "user_lok"),
+                    JSONObject()
+                        .put("place_id", placeId)
+                        .put("account_id", "user_lok")
+                        .put("operation_id", stableOpId),
                     app,
-                    idempotencyKey = "evt_place_del_${placeId}"
+                    idempotencyKey = stableOpId
                 )
             }
+        } else {
+            onCloudPlaceSyncAcknowledged(app, placeId, isDelete = true, operationId = stableOpId)
         }
-        markPendingDelete(app, placeId, pending = !syncedDelete)
+        runCatching {
+            FirebaseFirestoreSyncEngine.enqueueVerifiedPlaceDelete(app, placeId)
+        }
         return true to if (syncedDelete) "Place removed & synced." else "Place removed locally (awaiting sync)."
     }
 
     private fun pushPendingChangesToBackend(context: Context, endpoint: String, devId: String, devToken: String) {
-        val pendingDeletes = getStringSetCopy(context, KEY_PENDING_DELETE_IDS)
-        pendingDeletes.forEach { pid ->
-            runCatching {
-                val conn = (URL("$endpoint/api/places/delete").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 4000
-                    readTimeout = 5000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    setRequestProperty("X-Device-Id", devId)
-                    if (devToken.isNotBlank()) setRequestProperty("Authorization", "Bearer $devToken")
-                }
-                conn.outputStream.use {
-                    it.write(JSONObject().put("place_id", pid).put("account_id", "user_lok").toString().toByteArray(Charsets.UTF_8))
-                }
-                val rc = conn.responseCode
-                conn.disconnect()
-                if (rc in 200..299 || rc == 404) markPendingDelete(context, pid, pending = false)
-            }
-        }
-
-        val pendingUpserts = getStringSetCopy(context, KEY_PENDING_UPSERT_IDS)
+        val pendingOps = getPendingSyncOps(context)
+        if (pendingOps.isEmpty()) return
         val currentList = getSavedPlaces(context).toMutableList()
         val localById = currentList.associateBy { it.placeId }
-        pendingUpserts.forEach { pid ->
-            val p = localById[pid]
+        val nowMs = System.currentTimeMillis()
+
+        pendingOps.forEach { op ->
+            if (op.action == "DELETE") {
+                runCatching {
+                    val conn = (URL("$endpoint/api/places/delete").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 4000
+                        readTimeout = 5000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                        setRequestProperty("X-Device-Id", devId)
+                        setRequestProperty("X-Idempotency-Key", op.operationId)
+                        if (devToken.isNotBlank()) setRequestProperty("Authorization", "Bearer $devToken")
+                    }
+                    conn.outputStream.use {
+                        it.write(
+                            JSONObject()
+                                .put("place_id", op.placeId)
+                                .put("account_id", "user_lok")
+                                .put("operation_id", op.operationId)
+                                .toString()
+                                .toByteArray(Charsets.UTF_8)
+                        )
+                    }
+                    val rc = conn.responseCode
+                    conn.disconnect()
+                    if (rc in 200..299 || rc == 404) {
+                        onCloudPlaceSyncAcknowledged(context, op.placeId, isDelete = true, operationId = op.operationId)
+                    } else {
+                        upsertPendingSyncOp(context, op.copy(lastAttemptAtMs = nowMs, lastError = "Backend delete HTTP $rc"))
+                    }
+                }.onFailure { err ->
+                    upsertPendingSyncOp(context, op.copy(lastAttemptAtMs = nowMs, lastError = err.message.orEmpty().take(120)))
+                }
+                return@forEach
+            }
+
+            val p = localById[op.placeId]
             if (p == null) {
-                markPendingUpsert(context, pid, pending = false)
+                removePendingSyncOp(context, op.placeId)
             } else if (!p.hasValidCoordinates()) {
                 // Offline unresolved typed name: resolve place metadata online without forging GPS confirmation.
                 val resolved = searchPlaceCandidates(context, p.resolvedFromQuery.ifBlank { p.placeName }).firstOrNull()
                 if (resolved != null) {
-                    val idx = currentList.indexOfFirst { it.placeId == pid }
+                    val idx = currentList.indexOfFirst { it.placeId == op.placeId }
                     if (idx >= 0) {
                         currentList[idx] = p.copy(
                             placeName = resolved.placeName.ifBlank { p.placeName },
@@ -779,9 +1087,19 @@ object VerifiedPlacesManager {
                         )
                         savePlacesLocal(context, currentList)
                     }
-                    markPendingUpsert(context, pid, pending = false)
+                    removePendingSyncOp(context, op.placeId)
                 }
             } else {
+                // Preserve original GPS verification timestamp & accuracy across retries
+                val preservedUtc = op.originalConfirmedAtUtc.ifBlank { p.confirmedAtUtc }
+                val preservedCapturedMs = if (op.originalCapturedAtMs > 0L) op.originalCapturedAtMs else p.capturedAtMs
+                val preservedAccuracy = op.originalAccuracyMeters ?: p.gpsAccuracyMeters
+                val outboundPlace = p.copy(
+                    confirmationStatus = "CONFIRMED",
+                    confirmedAtUtc = preservedUtc,
+                    capturedAtMs = preservedCapturedMs,
+                    gpsAccuracyMeters = preservedAccuracy
+                )
                 runCatching {
                     val conn = (URL("$endpoint/api/places/confirm").openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
@@ -790,31 +1108,198 @@ object VerifiedPlacesManager {
                         doOutput = true
                         setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                         setRequestProperty("X-Device-Id", devId)
+                        setRequestProperty("X-Idempotency-Key", op.operationId)
                         if (devToken.isNotBlank()) setRequestProperty("Authorization", "Bearer $devToken")
                     }
+                    val payload = outboundPlace.toJson().apply {
+                        put("operation_id", op.operationId)
+                        if (op.uid.isNotBlank()) put("auth_uid", op.uid)
+                    }
                     conn.outputStream.use {
-                        it.write(p.copy(confirmationStatus = "CONFIRMED").toJson().toString().toByteArray(Charsets.UTF_8))
+                        it.write(payload.toString().toByteArray(Charsets.UTF_8))
                     }
                     val rc = conn.responseCode
                     val respTxt = (if (rc in 200..299) conn.inputStream else conn.errorStream)
                         ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                     conn.disconnect()
-                    if (rc in 200..299) {
-                        markPendingUpsert(context, pid, pending = false)
-                        val syncedObj = runCatching { JSONObject(respTxt).optJSONObject("place") }.getOrNull()
-                        val idx = currentList.indexOfFirst { it.placeId == pid }
+                    val respObj = runCatching { JSONObject(respTxt) }.getOrNull()
+                    val acknowledged = rc in 200..299 && (respObj == null || respObj.optBoolean("success", true))
+                    if (acknowledged) {
+                        val syncedObj = respObj?.optJSONObject("place")
+                        val idx = currentList.indexOfFirst { it.placeId == op.placeId }
                         if (idx >= 0) {
-                            val updated = syncedObj?.let(VerifiedPlace::fromJson) ?: p.copy(
+                            val serverUpdated = syncedObj?.let(VerifiedPlace::fromJson)
+                            val updated = (serverUpdated ?: outboundPlace).copy(
                                 confirmationStatus = "CONFIRMED",
-                                validationState = PlaceValidationState.VALIDATION_COMPLETE.name
+                                validationState = PlaceValidationState.VALIDATION_COMPLETE.name,
+                                confirmedAt = p.confirmedAt,
+                                confirmedAtUtc = preservedUtc,
+                                capturedAtMs = preservedCapturedMs,
+                                gpsAccuracyMeters = preservedAccuracy
                             )
                             currentList[idx] = updated
                             savePlacesLocal(context, currentList)
                         }
+                        onCloudPlaceSyncAcknowledged(context, op.placeId, isDelete = false, operationId = op.operationId)
+                    } else {
+                        upsertPendingSyncOp(context, op.copy(lastAttemptAtMs = nowMs, lastError = "Backend confirm HTTP $rc"))
+                    }
+                }.onFailure { err ->
+                    upsertPendingSyncOp(context, op.copy(lastAttemptAtMs = nowMs, lastError = err.message.orEmpty().take(120)))
+                }
+            }
+        }
+    }
+
+    /**
+     * Retries all pending verified place sync operations against the PC backend (if configured)
+     * and Cloud Firestore (requiring a verified authenticated UID). Marks synchronized ONLY after
+     * confirmed server/Firestore acknowledgement. Preserves original GPS timestamps & accuracy.
+     */
+    fun retryPendingSyncBlocking(context: Context): PendingSyncRetryResult {
+        val app = context.applicationContext
+        val beforeOps = getPendingSyncOps(app)
+        val beforeCount = beforeOps.size
+        if (beforeCount == 0) {
+            return PendingSyncRetryResult(
+                success = true,
+                syncedCount = 0,
+                remainingPendingCount = 0,
+                statusMessage = "All places are already synced."
+            )
+        }
+        if (!HardwareDeviceVerifier.isNetworkOrWifiAvailable(app)) {
+            val nowMs = System.currentTimeMillis()
+            beforeOps.forEach { op ->
+                upsertPendingSyncOp(app, op.copy(lastAttemptAtMs = nowMs, lastError = "No internet connection"))
+            }
+            return PendingSyncRetryResult(
+                success = false,
+                syncedCount = 0,
+                remainingPendingCount = beforeCount,
+                statusMessage = "Offline — unable to sync $beforeCount pending place(s).",
+                errorMessage = "No internet connection"
+            )
+        }
+
+        val db = StrictRecordsLocalDb.getInstance(app)
+        val reg = db.getDeviceRegistration()
+        val endpoint = reg?.optString("server_endpoint", "")?.trim()?.trimEnd('/').orEmpty()
+        if (endpoint.isNotBlank()) {
+            val devId = reg?.optString("device_id", db.getDeviceId()).orEmpty().ifBlank { db.getDeviceId() }
+            val devToken = reg?.optString("device_token", "").orEmpty()
+            pushPendingChangesToBackend(app, endpoint, devId, devToken)
+        }
+
+        // Push any still-pending operations to Cloud Firestore with verified authenticated UID
+        val remainingBeforeCloud = getPendingSyncOps(app)
+        var cloudError = ""
+        if (remainingBeforeCloud.isNotEmpty()) {
+            val cloudEnabled = runCatching { FirebaseConfig.isCloudSyncEnabled(app) }.getOrDefault(false)
+            val signedIn = runCatching { FirebaseAuthManager.isSignedIn(app) }.getOrDefault(false)
+            val currentUid = runCatching { FirebaseAuthManager.currentUserId(app).trim() }.getOrDefault("")
+            val nowMs = System.currentTimeMillis()
+
+            if (!cloudEnabled) {
+                cloudError = "Cloud sync is disabled"
+                remainingBeforeCloud.forEach { op ->
+                    upsertPendingSyncOp(app, op.copy(lastAttemptAtMs = nowMs, lastError = cloudError))
+                }
+            } else if (!signedIn || currentUid.isBlank()) {
+                cloudError = "Sign in required to sync pending places"
+                remainingBeforeCloud.forEach { op ->
+                    upsertPendingSyncOp(app, op.copy(lastAttemptAtMs = nowMs, lastError = cloudError))
+                }
+            } else {
+                val savedById = getSavedPlaces(app).associateBy { it.placeId }
+                var enqueuedAny = false
+                remainingBeforeCloud.forEach { op ->
+                    if (op.uid.isNotBlank() && op.uid != currentUid) {
+                        cloudError = "Authenticated account mismatch for pending place"
+                        upsertPendingSyncOp(app, op.copy(lastAttemptAtMs = nowMs, lastError = cloudError))
+                        return@forEach
+                    }
+                    val boundOp = if (op.uid.isBlank()) op.copy(uid = currentUid, lastAttemptAtMs = nowMs) else op.copy(lastAttemptAtMs = nowMs)
+                    upsertPendingSyncOp(app, boundOp)
+                    if (boundOp.action == "DELETE") {
+                        runCatching {
+                            FirebaseFirestoreSyncEngine.enqueueVerifiedPlaceDelete(app, boundOp.placeId)
+                            enqueuedAny = true
+                        }
+                    } else {
+                        val localPlace = savedById[boundOp.placeId]
+                        if (localPlace != null && localPlace.hasValidCoordinates()) {
+                            // Never fabricate coordinates or replace original GPS verification timestamp/accuracy
+                            val preservedPlace = localPlace.copy(
+                                confirmedAtUtc = boundOp.originalConfirmedAtUtc.ifBlank { localPlace.confirmedAtUtc },
+                                capturedAtMs = if (boundOp.originalCapturedAtMs > 0L) boundOp.originalCapturedAtMs else localPlace.capturedAtMs,
+                                gpsAccuracyMeters = boundOp.originalAccuracyMeters ?: localPlace.gpsAccuracyMeters
+                            )
+                            runCatching {
+                                FirebaseFirestoreSyncEngine.enqueueVerifiedPlace(app, preservedPlace)
+                                enqueuedAny = true
+                            }
+                        } else if (localPlace == null) {
+                            removePendingSyncOp(app, boundOp.placeId)
+                        }
+                    }
+                }
+                if (enqueuedAny) {
+                    val syncedCloud = runCatching {
+                        FirebaseFirestoreSyncEngine.syncNowBlocking(app, reason = "retry_verified_places")
+                    }.getOrDefault(false)
+                    if (!syncedCloud) {
+                        cloudError = runCatching {
+                            db.getConfigValue("last_sync_error", "").ifBlank { "Cloud sync awaiting server acknowledgement" }
+                        }.getOrDefault("Cloud sync awaiting server acknowledgement")
                     }
                 }
             }
         }
+
+        val afterCount = pendingSyncCount(app)
+        val syncedCount = (beforeCount - afterCount).coerceAtLeast(0)
+        return if (afterCount == 0) {
+            PendingSyncRetryResult(
+                success = true,
+                syncedCount = syncedCount,
+                remainingPendingCount = 0,
+                statusMessage = if (syncedCount > 0) "Synced $syncedCount place(s) to cloud." else "All places synced."
+            )
+        } else {
+            val detail = cloudError.ifBlank {
+                getPendingSyncOps(app).firstOrNull()?.lastError.orEmpty()
+            }.ifBlank { "Awaiting server acknowledgement" }
+            PendingSyncRetryResult(
+                success = false,
+                syncedCount = syncedCount,
+                remainingPendingCount = afterCount,
+                statusMessage = "Sync pending ($afterCount): $detail",
+                errorMessage = detail
+            )
+        }
+    }
+
+    fun retryPendingSyncAsync(
+        context: Context,
+        onComplete: (PendingSyncRetryResult) -> Unit
+    ) {
+        val app = context.applicationContext
+        val mainHandler = Handler(Looper.getMainLooper())
+        Thread {
+            val result = runCatching {
+                retryPendingSyncBlocking(app)
+            }.getOrElse { err ->
+                PendingSyncRetryResult(
+                    success = false,
+                    syncedCount = 0,
+                    remainingPendingCount = pendingSyncCount(app),
+                    statusMessage = "Sync retry failed: ${err.message ?: "unexpected error"}",
+                    errorMessage = err.message ?: "unexpected error"
+                )
+            }
+            mainHandler.post { onComplete(result) }
+        }.start()
     }
 
     fun syncPlacesFromBackend(context: Context): List<VerifiedPlace> {
@@ -826,8 +1311,7 @@ object VerifiedPlacesManager {
             val devId = reg?.optString("device_id", db.getDeviceId()).orEmpty().ifBlank { db.getDeviceId() }
             val devToken = reg?.optString("device_token", "").orEmpty()
             pushPendingChangesToBackend(app, endpoint, devId, devToken)
-            val stillPending = getStringSetCopy(app, KEY_PENDING_UPSERT_IDS).isNotEmpty() ||
-                getStringSetCopy(app, KEY_PENDING_DELETE_IDS).isNotEmpty()
+            val stillPending = pendingSyncCount(app) > 0
             runCatching {
                 val conn = (URL("$endpoint/api/places?account_id=user_lok").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
@@ -848,6 +1332,9 @@ object VerifiedPlacesManager {
                 }
                 conn.disconnect()
             }
+        }
+        if (pendingSyncCount(app) > 0 && HardwareDeviceVerifier.isNetworkOrWifiAvailable(app)) {
+            runCatching { retryPendingSyncBlocking(app) }
         }
         return getSavedPlaces(app)
     }
@@ -1620,7 +2107,8 @@ object VerifiedPlacesManager {
                 permissionDenied = false,
                 capturedAtUtc = utcNow,
                 capturedAtIst = istNow,
-                explanation = String.format(Locale.US, "%s · VERIFIED (%.0fm inside %dm radius, %s)", matched.placeName, matchedDist, matched.geofenceRadiusMeters.toInt(), accTxt)
+                explanation = String.format(Locale.US, "%s · VERIFIED (%.0fm inside %dm radius, %s)", matched.placeName, matchedDist, matched.geofenceRadiusMeters.toInt(), accTxt),
+                fixTimestampMs = fixTimestampMs
             )
         } else if (uncertainPlace != null) {
             val boundary = uncertainPlace!!
@@ -1659,7 +2147,8 @@ object VerifiedPlacesManager {
                 permissionDenied = false,
                 capturedAtUtc = utcNow,
                 capturedAtIst = istNow,
-                explanation = "Outside registered geofence (${ref?.placeName ?: "Place"} · $distStr)."
+                explanation = "Outside registered geofence (${ref?.placeName ?: "Place"} · $distStr).",
+                fixTimestampMs = fixTimestampMs
             )
         }
     }

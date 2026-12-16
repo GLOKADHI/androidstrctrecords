@@ -20,7 +20,15 @@ enum class ImageTransferState(val label: String) {
         get() = this == UPLOADED
 
     val isRetryable: Boolean
-        get() = this == FAILED || this == STALLED_RETRYING
+        get() = this == FAILED || this == STALLED_RETRYING || this == QUEUED_OFFLINE
+}
+
+enum class UploadFailureKind {
+    NONE,
+    SERVER_UNREACHABLE,
+    AUTH_ERROR,
+    MISSING_LOCAL_FILE,
+    TRANSFER_ERROR
 }
 
 enum class AnalysisStage(val stepNumber: Int, val title: String) {
@@ -109,15 +117,115 @@ data class BatchUploadProgressSnapshot(
     val pointsTransactionStatus: String,
     val aiProvider: String,
     val aiReason: String,
-    val verdictState: String
+    val verdictState: String,
+    val primaryFailureKind: UploadFailureKind = UploadFailureKind.NONE,
+    val shortErrorDescription: String = ""
 ) {
     val formattedBytesSummary: String
         get() = "${ImageUploadTelemetry.formatBytes(uploadedBytes)} / ${ImageUploadTelemetry.formatBytes(totalBytes)} · $overallUploadPercent%"
+
+    val isPausedOrFailed: Boolean
+        get() = failedImages > 0 || queuedOfflineImages > 0
 }
 
 object ImageUploadTelemetry {
     const val STALL_THRESHOLD_MS = 20_000L
     const val MAX_AUTO_RETRIES_BEFORE_FAILED = 5
+    const val MSG_SERVER_UNREACHABLE = "Upload paused — waiting for server connection."
+    const val MSG_MISSING_LOCAL_FILE = "Local evidence file missing — reconciliation required."
+    const val MSG_AUTH_FALLBACK = "Authentication failed — sign in again to upload evidence."
+
+    fun classifyUploadError(rawError: String, httpCode: Int? = null): UploadFailureKind {
+        if (httpCode == 401 || httpCode == 403) return UploadFailureKind.AUTH_ERROR
+        val clean = rawError.trim()
+        if (clean.isEmpty()) return UploadFailureKind.NONE
+        val lower = clean.lowercase(Locale.US)
+
+        if (lower.startsWith("connecting:")) return UploadFailureKind.NONE
+
+        val isMissingFile = (lower.contains("missing") && (lower.contains("file") || lower.contains("evidence") || lower.contains("local") || lower.contains("reconciliation"))) ||
+            lower.contains("filenotfound") ||
+            lower.contains("enoent") ||
+            lower.contains("no such file")
+        if (isMissingFile) return UploadFailureKind.MISSING_LOCAL_FILE
+
+        val isAuthError = lower.startsWith("auth_error:") ||
+            lower.contains("auth_error:") ||
+            lower.contains("unauthorized") ||
+            lower.contains("unauthenticated") ||
+            lower.contains("permission denied") ||
+            lower.contains("permission_denied") ||
+            lower.contains("forbidden") ||
+            lower.contains("not_authorized") ||
+            lower.contains("not_authenticated") ||
+            lower.contains("sign-in required") ||
+            lower.contains("sign in required") ||
+            lower.contains("authentication required") ||
+            lower.contains("authentication failed") ||
+            lower.contains("invalid token") ||
+            lower.contains("token expired") ||
+            lower.contains("http 401") ||
+            lower.contains("http 403") ||
+            lower.contains("code 401") ||
+            lower.contains("code 403")
+        if (isAuthError) return UploadFailureKind.AUTH_ERROR
+
+        val isUnreachable = lower.startsWith("server_unreachable:") ||
+            lower.contains("server_unreachable:") ||
+            lower.contains("queued_offline") ||
+            lower.contains("waiting for server connection") ||
+            lower.contains("waiting for network") ||
+            lower.contains("waiting for background network") ||
+            lower.contains("unreachable") ||
+            lower.contains("unable to resolve host") ||
+            lower.contains("unknownhost") ||
+            lower.contains("connectexception") ||
+            lower.contains("failed to connect") ||
+            lower.contains("connection refused") ||
+            lower.contains("econnrefused") ||
+            lower.contains("enetunreach") ||
+            lower.contains("no route to host") ||
+            lower.contains("timed out") ||
+            lower.contains("timeout") ||
+            lower.contains("sockettimeout") ||
+            lower.contains("offline")
+        if (isUnreachable) return UploadFailureKind.SERVER_UNREACHABLE
+
+        return UploadFailureKind.TRANSFER_ERROR
+    }
+
+    fun stripInternalErrorPrefixes(rawError: String): String {
+        var current = rawError.trim()
+        val prefixes = listOf(
+            "FAILED:",
+            "STALLED_RETRYING:",
+            "QUEUED_OFFLINE:",
+            "SERVER_UNREACHABLE:",
+            "AUTH_ERROR:",
+            "CONNECTING:"
+        )
+        var changed = true
+        while (changed && current.isNotEmpty()) {
+            changed = false
+            for (p in prefixes) {
+                if (current.startsWith(p, ignoreCase = true)) {
+                    current = current.substring(p.length).trim()
+                    changed = true
+                }
+            }
+        }
+        return current
+    }
+
+    fun formatUserFacingError(rawError: String, httpCode: Int? = null): String {
+        return when (classifyUploadError(rawError, httpCode)) {
+            UploadFailureKind.NONE -> ""
+            UploadFailureKind.MISSING_LOCAL_FILE -> MSG_MISSING_LOCAL_FILE
+            UploadFailureKind.SERVER_UNREACHABLE -> MSG_SERVER_UNREACHABLE
+            UploadFailureKind.AUTH_ERROR -> stripInternalErrorPrefixes(rawError).ifBlank { MSG_AUTH_FALLBACK }
+            UploadFailureKind.TRANSFER_ERROR -> stripInternalErrorPrefixes(rawError)
+        }
+    }
 
     private val UPLOADED_QUEUE_STATES = setOf(
         PersistentUploadQueueManager.States.UPLOADED,
@@ -195,7 +303,13 @@ object ImageUploadTelemetry {
         if (queueState in UPLOADED_QUEUE_STATES) {
             return ImageTransferState.UPLOADED
         }
-        if (lastError.contains("QUEUED_OFFLINE", ignoreCase = true) ||
+        val failureKind = classifyUploadError(lastError)
+        if (failureKind == UploadFailureKind.MISSING_LOCAL_FILE || failureKind == UploadFailureKind.AUTH_ERROR) {
+            return ImageTransferState.FAILED
+        }
+        if (queueState == PersistentUploadQueueManager.States.UPLOAD_PAUSED ||
+            lastError.contains("QUEUED_OFFLINE", ignoreCase = true) ||
+            lastError.startsWith("SERVER_UNREACHABLE:", ignoreCase = true) ||
             (!isNetworkAvailable && queueState in setOf(
                 PersistentUploadQueueManager.States.CREATED,
                 PersistentUploadQueueManager.States.QUEUED,
@@ -205,14 +319,14 @@ object ImageUploadTelemetry {
         ) {
             return ImageTransferState.QUEUED_OFFLINE
         }
-        if (queueState == PersistentUploadQueueManager.States.UPLOAD_PAUSED) {
-            return ImageTransferState.QUEUED_OFFLINE
-        }
         if (lastError.startsWith("FAILED:", ignoreCase = true) ||
             (queueState == PersistentUploadQueueManager.States.UPLOAD_RETRY_PENDING &&
                 retryCount >= MAX_AUTO_RETRIES_BEFORE_FAILED)
         ) {
             return ImageTransferState.FAILED
+        }
+        if (failureKind == UploadFailureKind.SERVER_UNREACHABLE) {
+            return ImageTransferState.QUEUED_OFFLINE
         }
         if (lastError.contains("STALLED", ignoreCase = true) ||
             isTransferStalled(queueState, lastProgressAtMs, nowMs, stallThresholdMs)
@@ -424,10 +538,37 @@ object ImageUploadTelemetry {
             item.queueState !in TERMINAL_QUEUE_STATES || item.analysisStage != AnalysisStage.COMPLETED
         }
 
+        val primaryFailureItem = items
+            .filter { it.transferState != ImageTransferState.UPLOADED && it.lastError.isNotBlank() }
+            .minByOrNull { item ->
+                when (classifyUploadError(item.lastError)) {
+                    UploadFailureKind.MISSING_LOCAL_FILE -> 0
+                    UploadFailureKind.AUTH_ERROR -> 1
+                    UploadFailureKind.SERVER_UNREACHABLE -> 2
+                    UploadFailureKind.TRANSFER_ERROR -> 3
+                    UploadFailureKind.NONE -> 4
+                }
+            }
+        val primaryFailureKind = when {
+            primaryFailureItem != null -> classifyUploadError(primaryFailureItem.lastError)
+            queuedOfflineImages > 0 -> UploadFailureKind.SERVER_UNREACHABLE
+            else -> UploadFailureKind.NONE
+        }
+        val shortErrorDescription = when {
+            primaryFailureItem != null -> formatUserFacingError(primaryFailureItem.lastError)
+            queuedOfflineImages > 0 -> MSG_SERVER_UNREACHABLE
+            else -> ""
+        }
+
         val stageDetail = when {
-            queuedOfflineImages > 0 -> "Offline — $queuedOfflineImages image(s) queued safely on device"
+            primaryFailureKind == UploadFailureKind.MISSING_LOCAL_FILE -> MSG_MISSING_LOCAL_FILE
+            primaryFailureKind == UploadFailureKind.AUTH_ERROR -> shortErrorDescription
+            queuedOfflineImages > 0 -> MSG_SERVER_UNREACHABLE
             stalledImages > 0 -> "Transfer stalled — retrying $stalledImages image(s) without re-uploading completed ones"
-            failedImages > 0 -> "$failedImages image(s) failed — tap Retry on failed image(s)"
+            failedImages > 0 -> {
+                if (shortErrorDescription.isNotBlank()) "$failedImages image(s) failed — $shortErrorDescription"
+                else "$failedImages image(s) failed — tap Retry on failed image(s)"
+            }
             remainingImages > 0 -> "Uploading $uploadedImages of $totalImages images (${formatBytes(uploadedBytes)} / ${formatBytes(totalBytes)})"
             batchStage == AnalysisStage.WAITING_FOR_SERVER_ACK -> "All bytes uploaded — waiting for server receipt acknowledgement"
             batchStage == AnalysisStage.GEMMA_GEMINI_ANALYSIS -> {
@@ -477,7 +618,9 @@ object ImageUploadTelemetry {
             pointsTransactionStatus = items.firstOrNull { it.pointsTransactionStatus != "PENDING" }?.pointsTransactionStatus ?: primaryRec.pointsTransactionStatus,
             aiProvider = items.firstOrNull { it.aiProvider.isNotBlank() }?.aiProvider.orEmpty(),
             aiReason = items.firstOrNull { it.aiReason.isNotBlank() }?.aiReason.orEmpty(),
-            verdictState = verdictState
+            verdictState = verdictState,
+            primaryFailureKind = primaryFailureKind,
+            shortErrorDescription = shortErrorDescription
         )
     }
 }

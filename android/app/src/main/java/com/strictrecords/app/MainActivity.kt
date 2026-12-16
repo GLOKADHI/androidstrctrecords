@@ -185,6 +185,7 @@ class MainActivity : Activity() {
     private var homeLastGpsCheckMs = 0L
     private var collegeLastLocationFix: VerifiedPlacesManager.ActivityLocationFix? = null
     private var collegeLocationChecking = false
+    private var collegePlaceSyncRetrying = false
     private var selectedGymPlaceId: String = ""
     private var selectedGymLocationFix: VerifiedPlacesManager.ActivityLocationFix? = null
     private var selectedTravelDestPlaceId: String = ""
@@ -5079,7 +5080,9 @@ class MainActivity : Activity() {
                     lastFix = curCollegeFix,
                     musicPass = collegePass,
                     remainingSeconds = collegePass.remainingSeconds(nowElapsedForPass),
-                    pendingSyncCount = pendingPlacesSync
+                    pendingSyncCount = pendingPlacesSync,
+                    lastVerificationSummary = lastVerObj,
+                    isRetryingSync = collegePlaceSyncRetrying
                 ),
                 onVerifyCollegeLocation = {
                     val targetCollege = registeredCollege ?: return@buildCollegeAttendanceQuickCard
@@ -5176,6 +5179,18 @@ class MainActivity : Activity() {
                         putExtra(VerifiedPlacesActivity.EXTRA_SUGGEST_COLLEGE, registeredCollege == null)
                     }
                     NavigationTransitions.startActivityWithTransition(this, intent, VerifiedPlacesActivity.REQUEST_CODE)
+                },
+                onRetrySync = {
+                    if (collegePlaceSyncRetrying) return@buildCollegeAttendanceQuickCard
+                    collegePlaceSyncRetrying = true
+                    refreshUi()
+                    VerifiedPlacesManager.retryPendingSyncAsync(this) { res ->
+                        collegePlaceSyncRetrying = false
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(this, res.statusMessage, Toast.LENGTH_LONG).show()
+                            if (activeTab == "HOME") refreshUi()
+                        }
+                    }
                 }
             )
         )

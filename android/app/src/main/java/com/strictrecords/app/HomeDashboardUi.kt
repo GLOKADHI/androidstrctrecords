@@ -1951,8 +1951,210 @@ object HomeDashboardUi {
         val lastFix: VerifiedPlacesManager.ActivityLocationFix?,
         val musicPass: CollegeMusicPassManager.DailyCollegeMusicPass,
         val remainingSeconds: Long,
-        val pendingSyncCount: Int
+        val pendingSyncCount: Int,
+        val lastVerificationSummary: org.json.JSONObject? = null,
+        val isRetryingSync: Boolean = false
     )
+
+    internal data class CollegeAttendanceCardModel(
+        val badgeText: String,
+        val badgeTone: StrictRecordsDesignSystem.StatusTone,
+        val institutionRegistration: String,
+        val lastSuccessfulVerification: String,
+        val currentGps: String,
+        val currentVerification: String,
+        val cloudSynchronization: String,
+        val musicRemainingLine: String,
+        val musicAllowanceLine: String,
+        val musicAuthorizedLine: String,
+        val musicPlaybackStateLine: String,
+        val primaryButtonLabel: String,
+        val primaryButtonVariant: StrictRecordsDesignSystem.ButtonVariant,
+        val primaryActionKind: String
+    )
+
+    internal fun formatMusicAppDisplayName(packageName: String): String {
+        val pkg = packageName.trim()
+        return when (pkg) {
+            "com.spotify.music" -> "Spotify"
+            "com.sec.android.app.music" -> "Samsung Music"
+            "com.google.android.apps.youtube.music" -> "YouTube Music"
+            "" -> "Music"
+            else -> pkg.substringAfterLast('.').replaceFirstChar { it.uppercase(Locale.US) }
+        }
+    }
+
+    internal fun buildCollegeAttendanceCardModel(
+        data: CollegeQuickVerifyData,
+        nowWallMs: Long = System.currentTimeMillis()
+    ): CollegeAttendanceCardModel {
+        val fix = data.lastFix
+        val fixStatus = fix?.status
+        val isFixAgeFresh = fix != null &&
+            (fix.fixTimestampMs <= 0L || (nowWallMs - fix.fixTimestampMs) in 0L..VerifiedPlacesManager.MAX_FIX_AGE_MS)
+        val hasCurrentLiveGps = data.hasLocationPermission &&
+            !data.isChecking &&
+            fix != null &&
+            fix.hasUsableGps &&
+            isFixAgeFresh
+        val isFreshlyVerifiedNow = hasCurrentLiveGps &&
+            fix != null &&
+            fix.status == VerifiedPlacesManager.GlobalLocationStatus.VERIFIED &&
+            !fix.isMockLocation
+
+        val hasPriorPassToday = data.musicPass.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED ||
+            data.musicPass.state == CollegeMusicPassManager.PassState.DAILY_ALLOWANCE_EXHAUSTED
+
+        // 1. Institution Registration
+        val institutionRegistration = when {
+            data.collegePlace == null -> "Not registered"
+            data.collegePlace.isConfirmed() -> "Registered"
+            else -> "Not registered"
+        }
+
+        // 2. Last successful verification (original timestamp + accuracy, or None)
+        val lastSuccessfulVerification = run {
+            if (fix != null && fix.isVerified) {
+                val ts = fix.capturedAtIst.ifBlank { VerifiedPlacesManager.formatIstDisplay(fix.capturedAtUtc) }
+                val acc = fix.accuracyMeters?.let { "±${it.toInt()} m" }.orEmpty()
+                if (acc.isNotBlank()) "$ts · $acc" else ts
+            } else {
+                val summary = data.lastVerificationSummary
+                val summaryStatus = summary?.optString("status", "").orEmpty()
+                val summaryIst = summary?.optString("verified_at_ist", "").orEmpty().ifBlank {
+                    summary?.optString("verified_at_utc", "")?.takeIf { it.isNotBlank() }?.let {
+                        VerifiedPlacesManager.formatIstDisplay(it)
+                    }.orEmpty()
+                }
+                val summaryAcc = if (summary != null && summary.has("accuracy_meters") && !summary.isNull("accuracy_meters")) {
+                    "±${summary.optDouble("accuracy_meters").toInt()} m"
+                } else ""
+                when {
+                    summary != null && summaryStatus.equals("VERIFIED", ignoreCase = true) &&
+                        summaryIst.isNotBlank() && summaryIst != "Not yet recorded" -> {
+                        if (summaryAcc.isNotBlank()) "$summaryIst · $summaryAcc" else summaryIst
+                    }
+                    data.musicPass.latestVerifiedAtMs > 0L -> {
+                        val fmt = java.text.SimpleDateFormat("dd MMM, hh:mm a 'IST'", Locale.US).apply {
+                            timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+                        }
+                        fmt.format(java.util.Date(data.musicPass.latestVerifiedAtMs))
+                    }
+                    else -> "None"
+                }
+            }
+        }
+
+        // 3. Current GPS
+        val currentGps = when {
+            !data.hasLocationPermission -> "Permission required"
+            data.isChecking -> "Checking..."
+            hasCurrentLiveGps -> "Live"
+            else -> "Unavailable"
+        }
+
+        // 4. Current verification
+        val currentVerification = if (isFreshlyVerifiedNow) "Freshly verified" else "Not freshly verified"
+
+        // 5. Cloud synchronization
+        val cloudSynchronization = if (data.pendingSyncCount > 0) "Pending (${data.pendingSyncCount})" else "Synced"
+
+        // Badge: NEVER display COLLEGE VERIFIED when current GPS is unavailable
+        val (badgeText, badgeTone, buttonLabel, buttonVariant, actionKind) = when {
+            data.collegePlace == null -> Quint(
+                "NOT REGISTERED",
+                StrictRecordsDesignSystem.StatusTone.WARNING,
+                "Register College",
+                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                "REGISTER"
+            )
+            !data.hasLocationPermission -> Quint(
+                "PERMISSION REQUIRED",
+                StrictRecordsDesignSystem.StatusTone.WARNING,
+                "Grant Permission",
+                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                "PERMISSION"
+            )
+            data.isChecking -> Quint(
+                "CHECKING",
+                StrictRecordsDesignSystem.StatusTone.INFO,
+                "Checking location...",
+                StrictRecordsDesignSystem.ButtonVariant.LOADING,
+                "NONE"
+            )
+            isFreshlyVerifiedNow -> Quint(
+                "COLLEGE VERIFIED",
+                StrictRecordsDesignSystem.StatusTone.SUCCESS,
+                "Re-verify College Location",
+                StrictRecordsDesignSystem.ButtonVariant.SECONDARY,
+                "VERIFY"
+            )
+            fixStatus == VerifiedPlacesManager.GlobalLocationStatus.OUTSIDE_REGISTERED_GEOFENCE -> Quint(
+                "OUTSIDE COLLEGE",
+                StrictRecordsDesignSystem.StatusTone.WARNING,
+                "Retry Verification",
+                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                "VERIFY"
+            )
+            fixStatus == VerifiedPlacesManager.GlobalLocationStatus.NEEDS_REVIEW -> Quint(
+                "ACCURACY INSUFFICIENT",
+                StrictRecordsDesignSystem.StatusTone.WARNING,
+                "Retry Verification",
+                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                "VERIFY"
+            )
+            fixStatus == VerifiedPlacesManager.GlobalLocationStatus.GPS_UNAVAILABLE -> Quint(
+                "GPS UNAVAILABLE",
+                StrictRecordsDesignSystem.StatusTone.WARNING,
+                "Retry Verification",
+                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                "VERIFY"
+            )
+            hasPriorPassToday -> Quint(
+                "NOT FRESHLY VERIFIED",
+                StrictRecordsDesignSystem.StatusTone.INFO,
+                "Re-verify College Location",
+                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                "VERIFY"
+            )
+            else -> Quint(
+                "AWAITING VERIFICATION",
+                StrictRecordsDesignSystem.StatusTone.INFO,
+                "VERIFY COLLEGE LOCATION",
+                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                "VERIFY"
+            )
+        }
+
+        val remFormatted = CollegeMusicPassManager.formatDurationHms(data.remainingSeconds)
+        val playbackLine = when {
+            data.musicPass.state == CollegeMusicPassManager.PassState.DAILY_ALLOWANCE_EXHAUSTED ||
+                data.remainingSeconds <= 0L -> "Allowance Exhausted · Timer Stopped"
+            data.musicPass.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED &&
+                data.musicPass.isAudioActivelyPlaying -> {
+                val appName = formatMusicAppDisplayName(data.musicPass.activePlaybackPackage)
+                "$appName · Playing · Timer Running"
+            }
+            else -> "Not Playing · Timer Paused"
+        }
+
+        return CollegeAttendanceCardModel(
+            badgeText = badgeText,
+            badgeTone = badgeTone,
+            institutionRegistration = institutionRegistration,
+            lastSuccessfulVerification = lastSuccessfulVerification,
+            currentGps = currentGps,
+            currentVerification = currentVerification,
+            cloudSynchronization = cloudSynchronization,
+            musicRemainingLine = "$remFormatted remaining",
+            musicAllowanceLine = "120-minute daily allowance",
+            musicAuthorizedLine = "Authorized: Spotify · Samsung Music · approved music apps",
+            musicPlaybackStateLine = playbackLine,
+            primaryButtonLabel = buttonLabel,
+            primaryButtonVariant = buttonVariant,
+            primaryActionKind = actionKind
+        )
+    }
 
     fun buildCollegeAttendanceQuickCard(
         context: Context,
@@ -1960,9 +2162,11 @@ object HomeDashboardUi {
         onVerifyCollegeLocation: () -> Unit,
         onRegisterCollege: () -> Unit,
         onGrantPermission: () -> Unit,
-        onManagePlaces: () -> Unit
+        onManagePlaces: () -> Unit,
+        onRetrySync: (() -> Unit)? = null
     ): LinearLayout {
         val p = EverydayTropicalTheme.palette(context)
+        val model = buildCollegeAttendanceCardModel(data)
         val card = TropicalDesignComponents.standardCard(
             context = context,
             paddingDp = 15f,
@@ -1971,6 +2175,7 @@ object HomeDashboardUi {
             bottomMarginDp = 14f
         )
 
+        // Header: COLLEGE ATTENDANCE + institution name + honest status badge
         val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1986,7 +2191,7 @@ object HomeDashboardUi {
             }
         }
         titleCol.addView(TextView(context).apply {
-            text = "COLLEGE ATTENDANCE & MUSIC PASS"
+            text = "COLLEGE ATTENDANCE"
             textSize = 10.5f
             typeface = EverydayTropicalTheme.sansBold(context)
             setTextColor(Color.parseColor(p.green))
@@ -2001,157 +2206,218 @@ object HomeDashboardUi {
             ellipsize = TextUtils.TruncateAt.END
         })
         headerRow.addView(titleCol)
-
-        headerRow.addView(TextView(context).apply {
-            text = "Manage Places →"
-            textSize = 11.5f
-            typeface = EverydayTropicalTheme.sansBold(context)
-            setTextColor(Color.parseColor(p.accentGoldText))
-            applyTap(this, onManagePlaces)
-        })
+        headerRow.addView(StrictRecordsDesignSystem.srStatusBadge(context, model.badgeText, model.badgeTone))
         card.addView(headerRow)
 
-        val isVerifiedToday = data.musicPass.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED ||
-            data.musicPass.state == CollegeMusicPassManager.PassState.DAILY_ALLOWANCE_EXHAUSTED
-        val fixStatus = data.lastFix?.status
-
-        // Separate 4-status breakdown so saved registration/previous verification is never confused with live GPS
-        val collegeRegStatus = when {
-            data.collegePlace == null -> "Not registered"
-            data.collegePlace.isConfirmed() -> "Registered"
-            else -> "Pending confirmation"
-        }
-        val prevVerificationStatus = if (data.lastFix != null || isVerifiedToday) {
-            "Available"
-        } else {
-            "None today"
-        }
-        val currentGpsStatus = when {
-            !data.hasLocationPermission -> "Permission required"
-            data.isChecking -> "Checking..."
-            fixStatus == VerifiedPlacesManager.GlobalLocationStatus.VERIFIED -> "Live fix ready"
-            else -> "Unavailable"
-        }
-        val cloudSyncStatus = if (data.pendingSyncCount > 0) "Pending (${data.pendingSyncCount})" else "Synced"
-        card.addView(TextView(context).apply {
-            text = "College registration: $collegeRegStatus  ·  Previous verification: $prevVerificationStatus\n" +
-                "Current GPS: $currentGpsStatus  ·  Cloud sync: $cloudSyncStatus"
-            textSize = 11f
-            setTextColor(Color.parseColor(p.textSecondary))
-            setPadding(dp(context, 10f), dp(context, 6f), dp(context, 10f), dp(context, 6f))
+        // 5 clearly separated attendance status rows
+        val statusBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(context, 12f), dp(context, 9f), dp(context, 12f), dp(context, 9f))
             background = GradientDrawable().apply {
-                cornerRadius = dp(context, 10f).toFloat()
-                setColor(Color.parseColor("#0B2016"))
+                cornerRadius = dp(context, 12f).toFloat()
+                setColor(Color.parseColor(p.surfaceAlt))
                 setStroke(dp(context, 1f), Color.parseColor(p.border))
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(context, 8f) }
-        })
-
-        val (badgeText, badgeTone, statusMessage, buttonLabel, buttonVariant, buttonAction) = when {
-            data.collegePlace == null -> Sext(
-                "NOT REGISTERED",
-                StrictRecordsDesignSystem.StatusTone.WARNING,
-                "Register your college location first.",
-                "Register College",
-                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
-                onRegisterCollege
-            )
-            !data.hasLocationPermission -> Sext(
-                "PERMISSION REQUIRED",
-                StrictRecordsDesignSystem.StatusTone.WARNING,
-                "Location permission is required to verify college attendance.",
-                "Grant Permission",
-                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
-                onGrantPermission
-            )
-            data.isChecking -> Sext(
-                "CHECKING",
-                StrictRecordsDesignSystem.StatusTone.INFO,
-                "Checking your current location against ${data.collegePlace.placeName}...",
-                "Checking location...",
-                StrictRecordsDesignSystem.ButtonVariant.LOADING,
-                {}
-            )
-            isVerifiedToday -> {
-                val timeFmt = java.text.SimpleDateFormat("hh:mm a 'IST'", Locale.US).apply {
-                    timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
-                }
-                val verifiedAtStr = if (data.musicPass.latestVerifiedAtMs > 0L) {
-                    timeFmt.format(java.util.Date(data.musicPass.latestVerifiedAtMs))
-                } else {
-                    "Today"
-                }
-                val accStr = data.lastFix?.accuracyMeters?.let { "±${it.toInt()} m" } ?: "Within geofence"
-                val syncStr = if (data.pendingSyncCount > 0) "Sync pending" else "Synced"
-                val remStr = CollegeMusicPassManager.formatDurationHms(data.remainingSeconds)
-                Sext(
-                    "COLLEGE VERIFIED",
-                    StrictRecordsDesignSystem.StatusTone.SUCCESS,
-                    "Status: COLLEGE VERIFIED\nVerified at: $verifiedAtStr · Accuracy: $accStr\nCloud sync: $syncStr\n\nCOLLEGE MUSIC PASS\nRemaining: $remStr (120m shared daily)\nAllowed: Spotify · YouTube Music",
-                    "Re-verify College Location",
-                    StrictRecordsDesignSystem.ButtonVariant.SECONDARY,
-                    onVerifyCollegeLocation
-                )
-            }
-            fixStatus == VerifiedPlacesManager.GlobalLocationStatus.OUTSIDE_REGISTERED_GEOFENCE -> Sext(
-                "OUTSIDE COLLEGE",
-                StrictRecordsDesignSystem.StatusTone.WARNING,
-                "Your current location does not match your registered college.",
-                "Retry Verification",
-                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
-                onVerifyCollegeLocation
-            )
-            fixStatus == VerifiedPlacesManager.GlobalLocationStatus.NEEDS_REVIEW -> Sext(
-                "ACCURACY INSUFFICIENT",
-                StrictRecordsDesignSystem.StatusTone.WARNING,
-                "GPS accuracy is insufficient. Move to an open area and retry.",
-                "Retry Verification",
-                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
-                onVerifyCollegeLocation
-            )
-            fixStatus == VerifiedPlacesManager.GlobalLocationStatus.GPS_UNAVAILABLE -> Sext(
-                "GPS UNAVAILABLE",
-                StrictRecordsDesignSystem.StatusTone.WARNING,
-                "Location is currently unavailable. Ensure GPS is enabled and retry.",
-                "Retry Verification",
-                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
-                onVerifyCollegeLocation
-            )
-            else -> {
-                val usedMin = data.musicPass.effectiveUsedSeconds(android.os.SystemClock.elapsedRealtime()) / 60L
-                val remMin = data.remainingSeconds / 60L
-                val nextReset = CollegeMusicPassManager.nextMidnightResetLabel()
-                Sext(
-                    "AWAITING VERIFICATION",
-                    StrictRecordsDesignSystem.StatusTone.INFO,
-                    "Today's allowance: 120 minutes · Used today: ${usedMin}m · Remaining: ${remMin}m\nStatus: Awaiting college verification\nNext daily reset: $nextReset",
-                    "VERIFY COLLEGE LOCATION",
-                    StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
-                    onVerifyCollegeLocation
-                )
-            }
+            ).apply { bottomMargin = dp(context, 10f) }
         }
 
-        card.addView(StrictRecordsDesignSystem.srStatusBadge(context, badgeText, badgeTone))
+        fun addStatusRow(label: String, value: String, valueColorHex: String, isLast: Boolean = false) {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { if (!isLast) bottomMargin = dp(context, 5f) }
+            }
+            row.addView(TextView(context).apply {
+                text = label
+                textSize = 11.5f
+                typeface = EverydayTropicalTheme.sansRegular(context)
+                setTextColor(Color.parseColor(p.textSecondary))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = dp(context, 8f)
+                }
+            })
+            row.addView(TextView(context).apply {
+                text = value
+                textSize = 11.5f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(valueColorHex))
+                gravity = Gravity.END
+            })
+            statusBox.addView(row)
+        }
 
-        card.addView(TextView(context).apply {
-            text = statusMessage
-            textSize = 12.5f
-            typeface = EverydayTropicalTheme.sansRegular(context)
-            setTextColor(Color.parseColor(p.textPrimary))
-            setPadding(0, dp(context, 10f), 0, dp(context, 12f))
-            setLineSpacing(dp(context, 2f).toFloat(), 1f)
+        addStatusRow(
+            "Institution Registration",
+            model.institutionRegistration,
+            if (model.institutionRegistration == "Registered") p.green else p.amber
+        )
+        addStatusRow(
+            "Last successful verification",
+            model.lastSuccessfulVerification,
+            if (model.lastSuccessfulVerification == "None") p.textSecondary else p.textPrimary
+        )
+        addStatusRow(
+            "Current GPS",
+            model.currentGps,
+            if (model.currentGps == "Live") p.green else p.amber
+        )
+        addStatusRow(
+            "Current verification",
+            model.currentVerification,
+            if (model.currentVerification == "Freshly verified") p.green else p.textSecondary
+        )
+        addStatusRow(
+            "Cloud synchronization",
+            model.cloudSynchronization,
+            if (data.pendingSyncCount > 0) p.amber else p.green,
+            isLast = true
+        )
+        card.addView(statusBox)
+
+        // Compact action chips: [Manage Places] and [Retry Sync] (when pending > 0)
+        val compactActionsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 12f) }
+        }
+        fun buildCompactActionChip(label: String, accentHex: String, enabled: Boolean = true, onClick: () -> Unit): TextView {
+            return TextView(context).apply {
+                text = label
+                textSize = 11.5f
+                typeface = EverydayTropicalTheme.sansBold(context)
+                setTextColor(Color.parseColor(accentHex))
+                setPadding(dp(context, 12f), dp(context, 6f), dp(context, 12f), dp(context, 6f))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(context, 10f).toFloat()
+                    setColor(Color.parseColor(p.surfaceAlt))
+                    setStroke(dp(context, 1f), Color.parseColor(accentHex))
+                }
+                alpha = if (enabled) 1f else 0.55f
+                if (enabled) applyTap(this, onClick)
+            }
+        }
+        compactActionsRow.addView(
+            buildCompactActionChip("Manage Places", p.accentGoldText, enabled = true, onClick = onManagePlaces).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(context, 8f) }
+            }
+        )
+        if (data.pendingSyncCount > 0) {
+            val retryLabel = if (data.isRetryingSync) "Syncing..." else "Retry Sync"
+            compactActionsRow.addView(
+                buildCompactActionChip(
+                    label = retryLabel,
+                    accentHex = p.amber,
+                    enabled = !data.isRetryingSync && onRetrySync != null,
+                    onClick = { onRetrySync?.invoke() }
+                )
+            )
+        }
+        card.addView(compactActionsRow)
+
+        // COLLEGE MUSIC PASS section
+        val musicBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(context, 12f), dp(context, 10f), dp(context, 12f), dp(context, 10f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(context, 12f).toFloat()
+                setColor(Color.parseColor(p.surfaceAlt))
+                setStroke(
+                    dp(context, 1f),
+                    Color.parseColor(
+                        if (data.musicPass.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED && data.musicPass.isAudioActivelyPlaying) {
+                            p.green
+                        } else {
+                            p.border
+                        }
+                    )
+                )
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 12f) }
+        }
+        musicBox.addView(TextView(context).apply {
+            text = "COLLEGE MUSIC PASS"
+            textSize = 10.5f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.accentGoldText))
+            letterSpacing = 0.08f
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 4f) }
         })
+        musicBox.addView(TextView(context).apply {
+            text = model.musicRemainingLine
+            textSize = 15.5f
+            typeface = EverydayTropicalTheme.serifBold(context)
+            setTextColor(Color.parseColor(p.textPrimary))
+        })
+        musicBox.addView(TextView(context).apply {
+            text = model.musicAllowanceLine
+            textSize = 11.5f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(p.textSecondary))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(context, 2f) }
+        })
+        musicBox.addView(TextView(context).apply {
+            text = model.musicAuthorizedLine
+            textSize = 11.5f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(p.textSecondary))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(context, 2f) }
+        })
+        musicBox.addView(TextView(context).apply {
+            text = model.musicPlaybackStateLine
+            textSize = 12f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(
+                Color.parseColor(
+                    if (data.musicPass.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED && data.musicPass.isAudioActivelyPlaying) {
+                        p.green
+                    } else {
+                        p.amber
+                    }
+                )
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(context, 6f) }
+        })
+        card.addView(musicBox)
 
+        val primaryAction: () -> Unit = when (model.primaryActionKind) {
+            "REGISTER" -> onRegisterCollege
+            "PERMISSION" -> onGrantPermission
+            "VERIFY" -> onVerifyCollegeLocation
+            else -> ({})
+        }
         card.addView(
             StrictRecordsDesignSystem.srButton(
                 context = context,
-                label = buttonLabel,
-                variant = buttonVariant,
-                onClick = buttonAction
+                label = model.primaryButtonLabel,
+                variant = model.primaryButtonVariant,
+                onClick = primaryAction
             ).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2163,5 +2429,5 @@ object HomeDashboardUi {
         return card
     }
 
-    private data class Sext<A, B, C, D, E, F>(val a: A, val b: B, val c: C, val d: D, val e: E, val f: F)
+    private data class Quint<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
 }

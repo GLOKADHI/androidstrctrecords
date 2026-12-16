@@ -465,4 +465,195 @@ class SwarmUploadProgressPanelTest {
         assertEquals(1, postedNotifications.size)
         assertTrue(postedNotifications[0].second.contains("Points credited: +8"))
     }
+
+    @Test
+    fun zeroByteTransferErrors_distinguishServerUnreachableAuthAndMissingFile() {
+        assertEquals(
+            UploadFailureKind.SERVER_UNREACHABLE,
+            ImageUploadTelemetry.classifyUploadError("SERVER_UNREACHABLE: Connection refused")
+        )
+        assertEquals(
+            "Upload paused — waiting for server connection.",
+            ImageUploadTelemetry.formatUserFacingError("ConnectException: failed to connect")
+        )
+
+        assertEquals(
+            UploadFailureKind.AUTH_ERROR,
+            ImageUploadTelemetry.classifyUploadError("HTTP 401 Unauthorized", httpCode = 401)
+        )
+        assertEquals(
+            "Firebase sign-in required — please sign in to upload evidence.",
+            ImageUploadTelemetry.formatUserFacingError("FAILED: AUTH_ERROR: Firebase sign-in required — please sign in to upload evidence.")
+        )
+
+        assertEquals(
+            UploadFailureKind.MISSING_LOCAL_FILE,
+            ImageUploadTelemetry.classifyUploadError("FAILED: Local evidence file missing at /data/x.jpg")
+        )
+        assertEquals(
+            "Local evidence file missing — reconciliation required.",
+            ImageUploadTelemetry.formatUserFacingError("Local evidence file missing")
+        )
+
+        val size46Kb = 46L * 1024L
+        val unreachableSnap = ImageUploadTelemetry.buildBatchSnapshot(
+            records = listOf(
+                makeRecord(
+                    submissionId = "sub_46kb_unreach",
+                    fileSize = size46Kb,
+                    uploadOffset = 0L,
+                    state = PersistentUploadQueueManager.States.UPLOAD_PAUSED,
+                    lastError = "SERVER_UNREACHABLE: ${ImageUploadTelemetry.MSG_SERVER_UNREACHABLE}"
+                )
+            ),
+            isNetworkAvailable = true
+        )!!
+        assertEquals(UploadFailureKind.SERVER_UNREACHABLE, unreachableSnap.primaryFailureKind)
+        assertEquals("Upload paused — waiting for server connection.", unreachableSnap.shortErrorDescription)
+        assertEquals(ImageTransferState.QUEUED_OFFLINE, unreachableSnap.items[0].transferState)
+        assertTrue(unreachableSnap.items[0].canRetryIndividually)
+        assertFalse(PersistentUploadQueueManager.isUploadConfirmed(
+            makeRecord(
+                submissionId = "sub_46kb_unreach",
+                fileSize = size46Kb,
+                uploadOffset = 0L,
+                state = PersistentUploadQueueManager.States.UPLOAD_PAUSED
+            )
+        ))
+
+        val missingRec = makeRecord(
+            submissionId = "sub_46kb_missing",
+            fileSize = size46Kb,
+            uploadOffset = 0L,
+            state = PersistentUploadQueueManager.States.UPLOAD_RETRY_PENDING,
+            lastError = "FAILED: ${ImageUploadTelemetry.MSG_MISSING_LOCAL_FILE}"
+        )
+        assertFalse(PersistentUploadQueueManager.shouldAutoRetryInBackground(missingRec))
+        val authRec = makeRecord(
+            submissionId = "sub_46kb_auth",
+            fileSize = size46Kb,
+            uploadOffset = 0L,
+            state = PersistentUploadQueueManager.States.UPLOAD_RETRY_PENDING,
+            lastError = "FAILED: AUTH_ERROR: Token expired"
+        )
+        assertFalse(PersistentUploadQueueManager.shouldAutoRetryInBackground(authRec))
+    }
+
+    @Test
+    fun retry46KbEvidence_preservesOriginalFileAndReusesEvidenceId() {
+        val dir = File(context.filesDir, "test_46kb").apply { mkdirs() }
+        val payload = ByteArray(46 * 1024) { idx -> (idx % 251).toByte() }
+        val srcFile = File(dir, "proof_46kb.jpg").apply { writeBytes(payload) }
+
+        val queued = PersistentUploadQueueManager.enqueueSubmission(
+            context = context,
+            db = db,
+            submissionId = "sub_46kb_retry",
+            activityId = "act_46kb",
+            taskType = "HOURLY",
+            date = "2026-12-16",
+            category = "STUDY",
+            description = "46 KB proof test",
+            fileBytes = payload,
+            fileName = "proof_46kb.jpg",
+            existingFilePath = srcFile.absolutePath,
+            evidenceId = "ev_stable_46kb"
+        )
+        val durableFile = File(queued.evidenceFileReference)
+        assertTrue(durableFile.exists())
+        assertEquals(46L * 1024L, durableFile.length())
+        assertEquals("ev_stable_46kb", queued.evidenceId)
+
+        // Simulate paused server-unreachable failure at 0 bytes
+        db.writableDatabase.update(
+            PersistentUploadQueueManager.TABLE_NAME,
+            ContentValues().apply {
+                put("state", PersistentUploadQueueManager.States.UPLOAD_PAUSED)
+                put("upload_offset", 0L)
+                put("last_upload_error", "SERVER_UNREACHABLE: ${ImageUploadTelemetry.MSG_SERVER_UNREACHABLE}")
+            },
+            "submission_id = ?",
+            arrayOf("sub_46kb_retry")
+        )
+
+        val retried = PersistentUploadQueueManager.retrySingleImage(context, "sub_46kb_retry")
+        assertNotNull(retried)
+        assertEquals("ev_stable_46kb", retried!!.evidenceId)
+        assertEquals(durableFile.absolutePath, retried.evidenceFileReference)
+        assertTrue(durableFile.exists())
+        assertEquals(46L * 1024L, durableFile.length())
+
+        // Upload is NOT confirmed until server acknowledgement is recorded
+        assertFalse(PersistentUploadQueueManager.isUploadConfirmed(retried))
+        assertTrue(
+            PersistentUploadQueueManager.isUploadConfirmed(
+                retried.copy(
+                    state = PersistentUploadQueueManager.States.AI_VALIDATION_PENDING,
+                    serverAcknowledgement = "firebase:evidence/user_lok/2026-12-16/sub_46kb_retry.jpg"
+                )
+            )
+        )
+    }
+
+    @Test
+    fun compactCollapsibleTopBanner_showsErrorRetryDetailsAndNeverSpinsAtZeroPercent() {
+        db.writableDatabase.insertWithOnConflict(
+            PersistentUploadQueueManager.TABLE_NAME,
+            null,
+            ContentValues().apply {
+                put("submission_id", "sub_banner_46kb")
+                put("batch_id", "batch_banner_46kb")
+                put("evidence_id", "ev_banner_46kb")
+                put("image_index", 1)
+                put("total_images", 1)
+                put("evidence_file_reference", "/tmp/missing_46kb.jpg")
+                put("file_name", "proof_46kb.jpg")
+                put("file_size", 46L * 1024L)
+                put("created_at", "2026-12-16T10:00:00Z")
+                put("upload_offset", 0L)
+                put("retry_count", 1)
+                put("last_upload_error", "FAILED: ${ImageUploadTelemetry.MSG_MISSING_LOCAL_FILE}")
+                put("state", PersistentUploadQueueManager.States.UPLOAD_RETRY_PENDING)
+                put("analysis_stage", AnalysisStage.UPLOADING_IMAGES.name)
+            },
+            android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE
+        )
+
+        val host = LinearLayout(context)
+        val banner = MainActivityUploadProgressHooks.attachPersistentUploadProgressBanner(context, host, 0)
+        assertEquals(View.VISIBLE, banner.visibility)
+
+        val title = banner.findViewWithTag<TextView>("sr_banner_title")
+        val retryBtn = banner.findViewWithTag<TextView>("sr_banner_retry_btn")
+        val detailsBtn = banner.findViewWithTag<TextView>("sr_banner_details_btn")
+        val collapseBtn = banner.findViewWithTag<TextView>("sr_banner_collapse_btn")
+        val progressBar = banner.findViewWithTag<ProgressBar>("sr_banner_progress_bar")
+        val errorLabel = banner.findViewWithTag<TextView>("sr_banner_error_label")
+
+        assertNotNull(title)
+        assertTrue(title.text.toString().contains("1 image(s) failed"))
+        assertTrue(title.text.toString().contains("0 KB / 46 KB"))
+        assertNotNull(retryBtn)
+        assertNotNull(detailsBtn)
+        assertNotNull(collapseBtn)
+        assertNotNull(progressBar)
+        assertFalse(progressBar.isIndeterminate)
+        assertEquals(0, progressBar.progress)
+        assertNotNull(errorLabel)
+        assertEquals("Local evidence file missing — reconciliation required.", errorLabel.text.toString())
+
+        // Collapse banner: hides progress bar, error label, and stage label while keeping compact top row
+        collapseBtn.performClick()
+        assertTrue(MainActivityUploadProgressHooks.isBannerCollapsed(banner))
+        assertEquals(null, banner.findViewWithTag<View>("sr_banner_progress_bar"))
+        assertEquals(null, banner.findViewWithTag<View>("sr_banner_error_label"))
+        assertNotNull(banner.findViewWithTag<View>("sr_banner_retry_btn"))
+        assertNotNull(banner.findViewWithTag<View>("sr_banner_details_btn"))
+
+        // Expand banner again
+        banner.findViewWithTag<View>("sr_banner_collapse_btn").performClick()
+        assertFalse(MainActivityUploadProgressHooks.isBannerCollapsed(banner))
+        assertNotNull(banner.findViewWithTag<View>("sr_banner_progress_bar"))
+        assertNotNull(banner.findViewWithTag<View>("sr_banner_error_label"))
+    }
 }
