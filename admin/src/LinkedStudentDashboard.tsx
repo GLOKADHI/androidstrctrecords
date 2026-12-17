@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import {
   api,
-  fetchAuthorizedEvidenceBlob,
+  fetchAuthorizedEvidenceFile,
   type ChildDataResponse,
   type LinkedChild,
 } from "./api";
@@ -87,6 +87,7 @@ export default function LinkedStudentDashboard({
 
   const [previewUrl, setPreviewUrl] = useState("");
   const [previewLabel, setPreviewLabel] = useState("");
+  const [previewFidelity, setPreviewFidelity] = useState("");
 
   const [pointsModalOpen, setPointsModalOpen] = useState(false);
   const [pointsDelta, setPointsDelta] = useState("10");
@@ -173,9 +174,10 @@ export default function LinkedStudentDashboard({
     try {
       const token = await user.getIdToken();
       if (previewUrl) URL.revokeObjectURL(previewUrl);
-      const url = await fetchAuthorizedEvidenceBlob(token, linkedChild.childUid, evidenceId, storagePath);
-      setPreviewUrl(url);
-      setPreviewLabel(evidenceId || storagePath || "Evidence");
+      const file = await fetchAuthorizedEvidenceFile(token, linkedChild.childUid, evidenceId, storagePath);
+      setPreviewUrl(file.url);
+      setPreviewLabel(file.evidenceId || evidenceId || storagePath || "Evidence");
+      setPreviewFidelity(file.syncFidelity);
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "Evidence image unavailable.");
     }
@@ -206,6 +208,12 @@ export default function LinkedStudentDashboard({
     metaChips: string[];
     storagePath: string;
     evidenceId: string;
+    hasPreviewImage: boolean;
+    syncFidelity?: string;
+    syncFidelityLabel?: string;
+    uploadProvider?: string;
+    acknowledgedAt?: string;
+    analysisState?: string;
   };
 
   const rows: Row[] = filteredRecords.slice(0, 120).map((row, idx) => {
@@ -253,25 +261,36 @@ export default function LinkedStudentDashboard({
     {
       key: "details",
       header: "Details",
-      render: (r) => (
-        <div className="sr-cell-details" title={r.details}>
-          <div className="sr-cell-title">{r.details || "—"}</div>
-          {r.metaChips.length > 0 && (
-            <div className="sr-cell-chips">
-              {r.metaChips.map((chip, idx) => (
-                <span key={`${chip}_${idx}`}>{chip}</span>
-              ))}
-            </div>
-          )}
-        </div>
-      ),
+      render: (r) => {
+        const showEvidenceTelemetry =
+          category === "proofs" ||
+          category === "attendance" ||
+          category === "timeline" ||
+          r.rawCollection === "evidence";
+        return (
+          <div className="sr-cell-details" title={r.details}>
+            <div className="sr-cell-title">{r.details || "—"}</div>
+            {(r.metaChips.length > 0 || (showEvidenceTelemetry && (r.syncFidelityLabel || r.uploadProvider || r.acknowledgedAt || r.analysisState))) && (
+              <div className="sr-cell-chips">
+                {r.metaChips.map((chip, idx) => (
+                  <span key={`${chip}_${idx}`}>{chip}</span>
+                ))}
+                {showEvidenceTelemetry && r.syncFidelityLabel && <span>{r.syncFidelityLabel}</span>}
+                {showEvidenceTelemetry && r.uploadProvider && <span>{r.uploadProvider}</span>}
+                {showEvidenceTelemetry && r.acknowledgedAt && <span>Ack: {r.acknowledgedAt}</span>}
+                {showEvidenceTelemetry && r.analysisState && <span>AI: {r.analysisState}</span>}
+              </div>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: "actions",
       header: "Actions",
       render: (r) => (
         <div className="sr-row-actions">
-          {Boolean(r.storagePath) && (
+          {r.hasPreviewImage && (
             <button
               type="button"
               className="sr-btn"
@@ -477,12 +496,19 @@ export default function LinkedStudentDashboard({
 
       <ModalDialog
         open={Boolean(previewUrl)}
-        eyebrow="AUTHORIZED EVIDENCE PREVIEW"
+        eyebrow={
+          previewFidelity === "ORIGINAL_EVIDENCE_SYNCED"
+            ? "AUTHORIZED EVIDENCE PREVIEW · ORIGINAL SYNCED"
+            : previewFidelity === "INLINE_PREVIEW_SYNCED"
+              ? "AUTHORIZED EVIDENCE PREVIEW · PREVIEW ONLY"
+              : "AUTHORIZED EVIDENCE PREVIEW"
+        }
         title={`Evidence: ${previewLabel}`}
         onClose={() => {
           if (previewUrl) URL.revokeObjectURL(previewUrl);
           setPreviewUrl("");
           setPreviewLabel("");
+          setPreviewFidelity("");
         }}
         maxWidth={680}
         actions={
@@ -493,6 +519,7 @@ export default function LinkedStudentDashboard({
               if (previewUrl) URL.revokeObjectURL(previewUrl);
               setPreviewUrl("");
               setPreviewLabel("");
+              setPreviewFidelity("");
             }}
           >
             Close

@@ -13,13 +13,21 @@ import com.google.android.gms.tasks.Tasks
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -49,6 +57,58 @@ object FirebaseFirestoreSyncEngine {
         "health_domain_records",
         "strict_session_notes",
         "activity_logs"
+    )
+
+    /**
+     * Exact 1:1 union allowlist matching `firestore.rules` `isValidEvidenceDoc(data)`.
+     */
+    val ALLOWED_EVIDENCE_FIELDS: Set<String> = setOf(
+        "entity_table", "entity_key", "operation_id", "source_device_id",
+        "owner_uid", "user_id", "workspace_id", "is_deleted",
+        "server_version_ms", "server_updated_at", "updated_at", "created_at",
+        "evidence_id", "submission_id", "batch_id", "activity_id",
+        "session_id", "verification_session_id", "device_id", "task_category",
+        "category", "task_type", "task_code", "task_title", "slot_id",
+        "evidence_type", "direction", "challenge_direction", "evidence_date",
+        "date", "capture_timestamp", "timezone", "storage_path", "download_url",
+        "file_name", "mime_type", "file_size_bytes", "sha256_checksum",
+        "sha256_hash", "validation_status", "ai_validation_status",
+        "evaluator_output", "points_awarded", "hourly_occurrence_id", "notes",
+        "reviewed_at", "reviewed_by", "submitted_at", "decision", "reason_note",
+        "upload_provider", "storage_mode", "sync_fidelity", "payload_format",
+        "inline_payload_b64", "inline_preview_b64", "original_byte_size",
+        "stored_byte_size", "original_sha256", "derivative_sha256",
+        "transformation_type", "acknowledged_at", "acknowledged_at_ms",
+        "analysis_job_id", "analysis_state", "analysis_provider",
+        "analysis_requested_at", "analysis_completed_at"
+    )
+
+    data class DirectEvidenceWriteResult(
+        val success: Boolean,
+        val workspaceId: String = "",
+        val docId: String = "",
+        val docPath: String = "",
+        val failureKind: UploadFailureKind = UploadFailureKind.NONE,
+        val error: String = ""
+    )
+
+    data class ServerEvidenceAckResult(
+        val verified: Boolean,
+        val exists: Boolean = false,
+        val isFromCache: Boolean = false,
+        val workspaceId: String = "",
+        val docId: String = "",
+        val docPath: String = "",
+        val ownerUid: String = "",
+        val evidenceId: String = "",
+        val submissionId: String = "",
+        val storagePath: String = "",
+        val syncFidelity: String = "",
+        val computedPayloadSha256: String = "",
+        val acknowledgedAtIso: String = "",
+        val acknowledgedAtMs: Long = 0L,
+        val failureKind: UploadFailureKind = UploadFailureKind.NONE,
+        val error: String = ""
     )
 
     private val syncExecutor = Executors.newSingleThreadExecutor { r ->
@@ -612,6 +672,483 @@ object FirebaseFirestoreSyncEngine {
         }
     }
 
+    fun sanitizeEvidenceDocMap(rawMap: MutableMap<String, Any?>): LinkedHashMap<String, Any?> {
+        if (!rawMap.containsKey("task_type") && rawMap["task_code"] is String) {
+            rawMap["task_type"] = rawMap["task_code"]!!
+        }
+        if (!rawMap.containsKey("task_category") && rawMap["category"] is String) {
+            rawMap["task_category"] = rawMap["category"]!!
+        }
+        if (!rawMap.containsKey("notes")) {
+            val desc = listOf("description", "reason_note", "reviewed_by")
+                .mapNotNull { (rawMap[it] as? String)?.takeIf { s -> s.isNotBlank() } }
+                .joinToString(" | ")
+                .take(2000)
+            if (desc.isNotBlank()) rawMap["notes"] = desc
+        }
+        val cleaned = linkedMapOf<String, Any?>()
+        for ((k, v) in rawMap) {
+            if (k in ALLOWED_EVIDENCE_FIELDS && v != null) {
+                if (v is String && v.isBlank() && k in setOf("inline_payload_b64", "inline_preview_b64", "derivative_sha256", "download_url", "acknowledged_at")) {
+                    continue
+                }
+                cleaned[k] = v
+            }
+        }
+        return cleaned
+    }
+
+    fun classifyFirestoreException(e: Exception): Pair<UploadFailureKind, String> {
+        val cause = e.cause
+        val fsEx = (e as? FirebaseFirestoreException) ?: (cause as? FirebaseFirestoreException)
+        val msg = cause?.message ?: e.message ?: "Firestore request failed"
+        val lower = msg.lowercase()
+        return when {
+            fsEx?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                lower.contains("permission_denied") -> {
+                UploadFailureKind.FIRESTORE_PERMISSION_DENIED to
+                    "FIRESTORE_PERMISSION_DENIED: ${ImageUploadTelemetry.MSG_FIRESTORE_PERMISSION_DENIED}"
+            }
+            fsEx?.code == FirebaseFirestoreException.Code.UNAUTHENTICATED ||
+                lower.contains("unauthenticated") -> {
+                UploadFailureKind.AUTH_ERROR to
+                    "AUTH_ERROR: ${ImageUploadTelemetry.MSG_AUTH_FALLBACK}"
+            }
+            fsEx?.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ||
+                e is TimeoutException || cause is TimeoutException ||
+                e is SocketTimeoutException || cause is SocketTimeoutException ||
+                lower.contains("deadline_exceeded") || lower.contains("timed out") -> {
+                UploadFailureKind.BACKEND_TIMEOUT to
+                    "BACKEND_TIMEOUT: ${ImageUploadTelemetry.MSG_BACKEND_TIMEOUT}"
+            }
+            fsEx?.code == FirebaseFirestoreException.Code.INVALID_ARGUMENT &&
+                (lower.contains("size") || lower.contains("exceeds") || lower.contains("1048576") || lower.contains("1048487")) -> {
+                UploadFailureKind.OVERSIZED_DOCUMENT to
+                    "OVERSIZED_DOCUMENT: ${ImageUploadTelemetry.MSG_OVERSIZED_DOCUMENT}"
+            }
+            fsEx?.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                e is UnknownHostException || cause is UnknownHostException ||
+                e is ConnectException || cause is ConnectException ||
+                e is NoRouteToHostException || cause is NoRouteToHostException ||
+                e is IOException || cause is IOException ||
+                lower.contains("unavailable") -> {
+                UploadFailureKind.SERVER_UNREACHABLE to
+                    "SERVER_UNREACHABLE: ${ImageUploadTelemetry.MSG_SERVER_UNREACHABLE}"
+            }
+            else -> {
+                UploadFailureKind.TRANSFER_ERROR to msg
+            }
+        }
+    }
+
+    /**
+     * Writes an evidence document directly to `/workspaces/{wsId}/evidence/{docId}` without
+     * conflating it with unrelated `cloud_sync_outbox` mutations.
+     */
+    fun writeEvidenceDocumentDirect(
+        context: Context,
+        submissionId: String,
+        docFields: Map<String, Any?>,
+        timeoutSeconds: Long = 25L
+    ): DirectEvidenceWriteResult {
+        val app = context.applicationContext
+        if (!FirebaseConfig.isCloudSyncEnabled(app)) {
+            return DirectEvidenceWriteResult(
+                success = false,
+                failureKind = UploadFailureKind.SERVER_UNREACHABLE,
+                error = "SERVER_UNREACHABLE: Cloud sync is disabled"
+            )
+        }
+        if (!HardwareDeviceVerifier.isNetworkOrWifiAvailable(app)) {
+            return DirectEvidenceWriteResult(
+                success = false,
+                failureKind = UploadFailureKind.NETWORK_UNAVAILABLE,
+                error = "NETWORK_UNAVAILABLE: ${ImageUploadTelemetry.MSG_NETWORK_UNAVAILABLE}"
+            )
+        }
+        if (!FirebaseAuthManager.isSignedIn(app)) {
+            return DirectEvidenceWriteResult(
+                success = false,
+                failureKind = UploadFailureKind.AUTH_ERROR,
+                error = "AUTH_ERROR: ${ImageUploadTelemetry.MSG_AUTH_FALLBACK}"
+            )
+        }
+        val token = FirebaseAuthManager.ensureValidIdToken(app, forceRefresh = false)
+            ?: FirebaseAuthManager.ensureValidIdToken(app, forceRefresh = true)
+        if (token.isNullOrBlank()) {
+            return DirectEvidenceWriteResult(
+                success = false,
+                failureKind = UploadFailureKind.AUTH_ERROR,
+                error = "AUTH_ERROR: ${ImageUploadTelemetry.MSG_AUTH_FALLBACK}"
+            )
+        }
+        val firestore = FirebaseConfig.getFirestore(app)
+            ?: return DirectEvidenceWriteResult(
+                success = false,
+                failureKind = UploadFailureKind.SERVER_UNREACHABLE,
+                error = "SERVER_UNREACHABLE: Firestore client unavailable"
+            )
+        val db = StrictRecordsLocalDb.getInstance(app)
+        val workspaceId = resolveAuthorizedWorkspaceId(app, db, firestore, FirebaseConfig.getWorkspaceId(app))
+        val docId = sanitizeDocumentId(submissionId)
+        val docPath = "workspaces/${FirebaseConfig.sanitizeWorkspaceId(workspaceId)}/evidence/$docId"
+        val uid = FirebaseAuthManager.currentUserId(app).trim()
+        val cleanDoc = sanitizeEvidenceDocMap(docFields.toMutableMap()).apply {
+            put("entity_table", "evidence")
+            put("entity_key", docId)
+            put("workspace_id", workspaceId)
+            put("user_id", workspaceId)
+            if (uid.isNotBlank() &&
+                (docFields.containsKey("owner_uid") ||
+                    docFields.containsKey("inline_payload_b64") ||
+                    docFields.containsKey("inline_preview_b64"))
+            ) {
+                put("owner_uid", uid)
+            }
+            put("is_deleted", false)
+            put("server_version_ms", System.currentTimeMillis())
+        }
+
+        // Account for `server_updated_at` timestamp field in both key count (<= 50) and byte budget
+        val budgetProbe = LinkedHashMap(cleanDoc).apply {
+            put("server_updated_at", "2026-12-16T00:00:00Z")
+        }
+        val (budgetOk, budgetErr) = FirestoreInlineEvidenceCodec.validateFirestoreDocumentBudget(budgetProbe)
+        if (!budgetOk) {
+            return DirectEvidenceWriteResult(
+                success = false,
+                workspaceId = workspaceId,
+                docId = docId,
+                docPath = docPath,
+                failureKind = UploadFailureKind.OVERSIZED_DOCUMENT,
+                error = budgetErr
+            )
+        }
+
+        cleanDoc["server_updated_at"] = FieldValue.serverTimestamp()
+
+        return try {
+            val ref = workspaceRoot(firestore, workspaceId).collection("evidence").document(docId)
+            Tasks.await(ref.set(cleanDoc, SetOptions.merge()), timeoutSeconds.coerceAtLeast(1L), TimeUnit.SECONDS)
+            DirectEvidenceWriteResult(
+                success = true,
+                workspaceId = workspaceId,
+                docId = docId,
+                docPath = docPath
+            )
+        } catch (e: Exception) {
+            val (kind, msg) = classifyFirestoreException(e)
+            DirectEvidenceWriteResult(
+                success = false,
+                workspaceId = workspaceId,
+                docId = docId,
+                docPath = docPath,
+                failureKind = kind,
+                error = msg
+            )
+        }
+    }
+
+    /**
+     * Queries Firestore `Source.SERVER` (never offline cache) to confirm server existence,
+     * owner UID, evidence_id, submission_id, and stored payload SHA-256 (R5), then commits
+     * `acknowledged_at` / `acknowledged_at_ms`.
+     */
+    fun verifyEvidenceDocumentOnServer(
+        context: Context,
+        submissionId: String,
+        expectedEvidenceId: String,
+        expectedUid: String,
+        expectedOriginalSha256: String,
+        expectedOriginalSize: Long,
+        expectedDerivativeSha256: String? = null,
+        expectInlinePayload: Boolean = false,
+        expectedStoragePath: String? = null,
+        timeoutSeconds: Long = 12L
+    ): ServerEvidenceAckResult {
+        val app = context.applicationContext
+        val firestore = FirebaseConfig.getFirestore(app)
+            ?: return ServerEvidenceAckResult(
+                verified = false,
+                failureKind = UploadFailureKind.SERVER_UNREACHABLE,
+                error = "SERVER_UNREACHABLE: Firestore client unavailable"
+            )
+        val db = StrictRecordsLocalDb.getInstance(app)
+        val workspaceId = resolveAuthorizedWorkspaceId(app, db, firestore, FirebaseConfig.getWorkspaceId(app))
+        val docId = sanitizeDocumentId(submissionId)
+        val docPath = "workspaces/${FirebaseConfig.sanitizeWorkspaceId(workspaceId)}/evidence/$docId"
+        val ref = workspaceRoot(firestore, workspaceId).collection("evidence").document(docId)
+        return try {
+            val snap = Tasks.await(ref.get(Source.SERVER), timeoutSeconds.coerceAtLeast(1L), TimeUnit.SECONDS)
+            if (!snap.exists()) {
+                return ServerEvidenceAckResult(
+                    verified = false,
+                    exists = false,
+                    workspaceId = workspaceId,
+                    docId = docId,
+                    docPath = docPath,
+                    failureKind = UploadFailureKind.SERVER_UNREACHABLE,
+                    error = "Evidence document not found on Firestore server ($docPath)"
+                )
+            }
+            if (snap.metadata.isFromCache) {
+                return ServerEvidenceAckResult(
+                    verified = false,
+                    exists = true,
+                    isFromCache = true,
+                    workspaceId = workspaceId,
+                    docId = docId,
+                    docPath = docPath,
+                    failureKind = UploadFailureKind.SERVER_UNREACHABLE,
+                    error = "Firestore read returned local cache instead of server acknowledgement"
+                )
+            }
+            val remoteOwner = snap.getString("owner_uid").orEmpty()
+            val remoteEvId = snap.getString("evidence_id").orEmpty()
+            val remoteSubId = snap.getString("submission_id").orEmpty()
+            val remotePath = snap.getString("storage_path").orEmpty()
+            val remoteSyncFidelity = snap.getString("sync_fidelity").orEmpty()
+            if (expectedUid.isNotBlank() && remoteOwner != expectedUid) {
+                return ServerEvidenceAckResult(
+                    verified = false,
+                    exists = true,
+                    workspaceId = workspaceId,
+                    docId = docId,
+                    docPath = docPath,
+                    failureKind = UploadFailureKind.FIRESTORE_PERMISSION_DENIED,
+                    error = "FIRESTORE_PERMISSION_DENIED: Server owner_uid mismatch"
+                )
+            }
+            if (remoteEvId != expectedEvidenceId || remoteSubId != submissionId) {
+                return ServerEvidenceAckResult(
+                    verified = false,
+                    exists = true,
+                    workspaceId = workspaceId,
+                    docId = docId,
+                    docPath = docPath,
+                    failureKind = UploadFailureKind.CHECKSUM_MISMATCH,
+                    error = "CHECKSUM_MISMATCH: Server evidence_id/submission_id mismatch"
+                )
+            }
+            if (!expectedStoragePath.isNullOrBlank() && remotePath != expectedStoragePath) {
+                return ServerEvidenceAckResult(
+                    verified = false,
+                    exists = true,
+                    workspaceId = workspaceId,
+                    docId = docId,
+                    docPath = docPath,
+                    failureKind = UploadFailureKind.CHECKSUM_MISMATCH,
+                    error = "CHECKSUM_MISMATCH: Server storage_path mismatch"
+                )
+            }
+
+            var computedSha = snap.getString("original_sha256").orEmpty().ifBlank { snap.getString("sha256_checksum").orEmpty() }
+            if (expectInlinePayload) {
+                val payloadB64 = snap.getString("inline_payload_b64").orEmpty()
+                val previewB64 = snap.getString("inline_preview_b64").orEmpty()
+                val rawB64 = if (remoteSyncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW) {
+                    previewB64.ifBlank { payloadB64 }
+                } else {
+                    payloadB64.ifBlank { previewB64 }
+                }
+                val decoded = if (rawB64.isNotBlank()) FirestoreInlineEvidenceCodec.decodeBase64(rawB64) else null
+                if (decoded == null || decoded.isEmpty()) {
+                    return ServerEvidenceAckResult(
+                        verified = false,
+                        exists = true,
+                        workspaceId = workspaceId,
+                        docId = docId,
+                        docPath = docPath,
+                        failureKind = UploadFailureKind.CHECKSUM_MISMATCH,
+                        error = "CHECKSUM_MISMATCH: Stored inline payload missing or undecodable on server"
+                    )
+                }
+                computedSha = FirestoreInlineEvidenceCodec.sha256Hex(decoded)
+                if (remoteSyncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW) {
+                    val expectedDer = expectedDerivativeSha256.orEmpty().ifBlank { snap.getString("derivative_sha256").orEmpty() }
+                    if (expectedDer.isNotBlank() && !computedSha.equals(expectedDer, ignoreCase = true)) {
+                        return ServerEvidenceAckResult(
+                            verified = false,
+                            exists = true,
+                            workspaceId = workspaceId,
+                            docId = docId,
+                            docPath = docPath,
+                            failureKind = UploadFailureKind.CHECKSUM_MISMATCH,
+                            error = "CHECKSUM_MISMATCH: Derivative preview SHA-256 mismatch on server"
+                        )
+                    }
+                } else {
+                    if (expectedOriginalSize > 0L && decoded.size.toLong() != expectedOriginalSize) {
+                        return ServerEvidenceAckResult(
+                            verified = false,
+                            exists = true,
+                            workspaceId = workspaceId,
+                            docId = docId,
+                            docPath = docPath,
+                            failureKind = UploadFailureKind.CHECKSUM_MISMATCH,
+                            error = "CHECKSUM_MISMATCH: Stored payload byte size (${decoded.size}) != original ($expectedOriginalSize)"
+                        )
+                    }
+                    if (expectedOriginalSha256.isNotBlank() && !computedSha.equals(expectedOriginalSha256, ignoreCase = true)) {
+                        return ServerEvidenceAckResult(
+                            verified = false,
+                            exists = true,
+                            workspaceId = workspaceId,
+                            docId = docId,
+                            docPath = docPath,
+                            failureKind = UploadFailureKind.CHECKSUM_MISMATCH,
+                            error = "CHECKSUM_MISMATCH: Stored payload SHA-256 mismatch on server"
+                        )
+                    }
+                }
+            }
+
+            val ackMs = System.currentTimeMillis()
+            val ackIso = db.nowIso()
+            runCatching {
+                Tasks.await(
+                    ref.set(
+                        mapOf(
+                            "acknowledged_at" to ackIso,
+                            "acknowledged_at_ms" to ackMs,
+                            "server_version_ms" to ackMs,
+                            "server_updated_at" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    ),
+                    8,
+                    TimeUnit.SECONDS
+                )
+            }
+
+            ServerEvidenceAckResult(
+                verified = true,
+                exists = true,
+                isFromCache = false,
+                workspaceId = workspaceId,
+                docId = docId,
+                docPath = docPath,
+                ownerUid = remoteOwner,
+                evidenceId = remoteEvId,
+                submissionId = remoteSubId,
+                storagePath = remotePath,
+                syncFidelity = remoteSyncFidelity,
+                computedPayloadSha256 = computedSha,
+                acknowledgedAtIso = ackIso,
+                acknowledgedAtMs = ackMs
+            )
+        } catch (e: Exception) {
+            val (kind, msg) = classifyFirestoreException(e)
+            ServerEvidenceAckResult(
+                verified = false,
+                workspaceId = workspaceId,
+                docId = docId,
+                docPath = docPath,
+                failureKind = kind,
+                error = msg
+            )
+        }
+    }
+
+    /**
+     * Checks remote Firestore server state before writing (for restart recovery & idempotency).
+     */
+    fun checkRemoteEvidenceExistsOnServer(
+        context: Context,
+        submissionId: String,
+        expectedEvidenceId: String,
+        expectedUid: String,
+        expectedOriginalSha256: String,
+        timeoutSeconds: Long = 10L
+    ): ServerEvidenceAckResult {
+        val app = context.applicationContext
+        if (!FirebaseConfig.isCloudSyncEnabled(app) || !FirebaseAuthManager.isSignedIn(app) || !HardwareDeviceVerifier.isNetworkOrWifiAvailable(app)) {
+            return ServerEvidenceAckResult(verified = false, exists = false)
+        }
+        val firestore = FirebaseConfig.getFirestore(app)
+            ?: return ServerEvidenceAckResult(verified = false, exists = false)
+        val db = StrictRecordsLocalDb.getInstance(app)
+        val workspaceId = resolveAuthorizedWorkspaceId(app, db, firestore, FirebaseConfig.getWorkspaceId(app))
+        val docId = sanitizeDocumentId(submissionId)
+        val docPath = "workspaces/${FirebaseConfig.sanitizeWorkspaceId(workspaceId)}/evidence/$docId"
+        val ref = workspaceRoot(firestore, workspaceId).collection("evidence").document(docId)
+        return try {
+            val snap = Tasks.await(ref.get(Source.SERVER), timeoutSeconds.coerceAtLeast(1L), TimeUnit.SECONDS)
+            if (!snap.exists() || snap.metadata.isFromCache) {
+                return ServerEvidenceAckResult(verified = false, exists = false, workspaceId = workspaceId, docId = docId, docPath = docPath)
+            }
+            val remoteOwner = snap.getString("owner_uid").orEmpty()
+            val remoteEvId = snap.getString("evidence_id").orEmpty()
+            val remoteSubId = snap.getString("submission_id").orEmpty()
+            val remoteSha = snap.getString("original_sha256").orEmpty().ifBlank { snap.getString("sha256_checksum").orEmpty() }
+            val remoteDerivativeSha = snap.getString("derivative_sha256").orEmpty()
+            val remotePath = snap.getString("storage_path").orEmpty()
+            val remoteMode = snap.getString("storage_mode").orEmpty()
+            val remoteSyncFidelity = snap.getString("sync_fidelity").orEmpty()
+            val isInlineDoc = remotePath.startsWith("firestore_inline/") || remoteMode.startsWith("firestore_inline")
+            val remotePayload = if (remoteSyncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW) {
+                snap.getString("inline_preview_b64").orEmpty().ifBlank { snap.getString("inline_payload_b64").orEmpty() }
+            } else {
+                snap.getString("inline_payload_b64").orEmpty().ifBlank { snap.getString("inline_preview_b64").orEmpty() }
+            }
+
+            var payloadHashMatches = true
+            var verifiedComputedSha = remoteSha
+            if (isInlineDoc) {
+                val decoded = if (remotePayload.isNotBlank()) FirestoreInlineEvidenceCodec.decodeBase64(remotePayload) else null
+                if (decoded == null || decoded.isEmpty()) {
+                    payloadHashMatches = false
+                } else {
+                    val actualPayloadSha = FirestoreInlineEvidenceCodec.sha256Hex(decoded)
+                    verifiedComputedSha = actualPayloadSha
+                    val expectedStoredSha = if (remoteSyncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW) {
+                        remoteDerivativeSha
+                    } else {
+                        remoteSha.ifBlank { expectedOriginalSha256 }
+                    }
+                    if (expectedStoredSha.isNotBlank() && !actualPayloadSha.equals(expectedStoredSha, ignoreCase = true)) {
+                        payloadHashMatches = false
+                    }
+                    if (remoteSyncFidelity != FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW &&
+                        expectedOriginalSha256.isNotBlank() &&
+                        !actualPayloadSha.equals(expectedOriginalSha256, ignoreCase = true)
+                    ) {
+                        payloadHashMatches = false
+                    }
+                }
+            }
+
+            val matches = (expectedUid.isBlank() || remoteOwner == expectedUid) &&
+                remoteEvId == expectedEvidenceId &&
+                remoteSubId == submissionId &&
+                (expectedOriginalSha256.isBlank() || remoteSha.equals(expectedOriginalSha256, ignoreCase = true)) &&
+                (if (isInlineDoc) remotePayload.isNotBlank() && payloadHashMatches else remotePath.isNotBlank())
+            if (!matches) {
+                return ServerEvidenceAckResult(verified = false, exists = true, workspaceId = workspaceId, docId = docId, docPath = docPath)
+            }
+            val ackMs = snap.getLong("acknowledged_at_ms") ?: System.currentTimeMillis()
+            val ackIso = snap.getString("acknowledged_at").orEmpty().ifBlank { db.nowIso() }
+            ServerEvidenceAckResult(
+                verified = true,
+                exists = true,
+                isFromCache = false,
+                workspaceId = workspaceId,
+                docId = docId,
+                docPath = docPath,
+                ownerUid = remoteOwner,
+                evidenceId = remoteEvId,
+                submissionId = remoteSubId,
+                storagePath = remotePath,
+                syncFidelity = remoteSyncFidelity,
+                computedPayloadSha256 = verifiedComputedSha,
+                acknowledgedAtIso = ackIso,
+                acknowledgedAtMs = ackMs
+            )
+        } catch (_: Exception) {
+            ServerEvidenceAckResult(verified = false, exists = false, workspaceId = workspaceId, docId = docId, docPath = docPath)
+        }
+    }
+
     fun syncNowBlocking(context: Context, reason: String = "manual"): Boolean {
         val app = context.applicationContext
         if (!FirebaseConfig.isCloudSyncEnabled(app)) return false
@@ -784,32 +1321,12 @@ object FirebaseFirestoreSyncEngine {
                 val payloadJson = runCatching { JSONObject(item.payloadJson) }.getOrDefault(JSONObject())
                 val rawMap = jsonToMap(payloadJson)
                 val docData = if (item.entityTable == "evidence") {
-                    val allowedEvidence = setOf(
-                        "entity_table", "entity_key", "operation_id", "source_device_id",
-                        "user_id", "workspace_id", "is_deleted", "server_version_ms",
-                        "server_updated_at", "updated_at", "created_at",
-                        "evidence_id", "submission_id", "activity_id", "session_id",
-                        "task_category", "task_type", "evidence_date", "date",
-                        "storage_path", "download_url", "file_name", "mime_type",
-                        "file_size_bytes", "sha256_checksum", "validation_status",
-                        "ai_validation_status", "evaluator_output", "points_awarded",
-                        "hourly_occurrence_id", "notes"
-                    )
-                    if (!rawMap.containsKey("task_type") && rawMap["task_code"] is String) {
-                        rawMap["task_type"] = rawMap["task_code"]!!
+                    val cleaned = sanitizeEvidenceDocMap(rawMap)
+                    val uid = FirebaseAuthManager.currentUserId(app).trim()
+                    if (uid.isNotBlank() && !cleaned.containsKey("owner_uid")) {
+                        cleaned["owner_uid"] = uid
                     }
-                    if (!rawMap.containsKey("task_category") && rawMap["category"] is String) {
-                        rawMap["task_category"] = rawMap["category"]!!
-                    }
-                    if (!rawMap.containsKey("notes")) {
-                        val desc = listOf("description", "reason_note", "reviewed_by")
-                            .mapNotNull { (rawMap[it] as? String)?.takeIf { s -> s.isNotBlank() } }
-                            .joinToString(" | ")
-                            .take(2000)
-                        if (desc.isNotBlank()) rawMap["notes"] = desc
-                    }
-                    rawMap.keys.retainAll(allowedEvidence)
-                    rawMap
+                    cleaned
                 } else {
                     rawMap
                 }
@@ -819,6 +1336,7 @@ object FirebaseFirestoreSyncEngine {
                     put("operation_id", item.operationId)
                     put("source_device_id", deviceId)
                     put("user_id", workspaceId)
+                    put("workspace_id", workspaceId)
                     put("is_deleted", item.action.equals("DELETE", ignoreCase = true))
                     put("server_version_ms", baseVer + idx)
                     put("server_updated_at", FieldValue.serverTimestamp())
@@ -849,32 +1367,12 @@ object FirebaseFirestoreSyncEngine {
                     val payloadJson = runCatching { JSONObject(item.payloadJson) }.getOrDefault(JSONObject())
                     val rawMap = jsonToMap(payloadJson)
                     val docData = if (item.entityTable == "evidence") {
-                        val allowedEvidence = setOf(
-                            "entity_table", "entity_key", "operation_id", "source_device_id",
-                            "user_id", "workspace_id", "is_deleted", "server_version_ms",
-                            "server_updated_at", "updated_at", "created_at",
-                            "evidence_id", "submission_id", "activity_id", "session_id",
-                            "task_category", "task_type", "evidence_date", "date",
-                            "storage_path", "download_url", "file_name", "mime_type",
-                            "file_size_bytes", "sha256_checksum", "validation_status",
-                            "ai_validation_status", "evaluator_output", "points_awarded",
-                            "hourly_occurrence_id", "notes"
-                        )
-                        if (!rawMap.containsKey("task_type") && rawMap["task_code"] is String) {
-                            rawMap["task_type"] = rawMap["task_code"]!!
+                        val cleaned = sanitizeEvidenceDocMap(rawMap)
+                        val uid = FirebaseAuthManager.currentUserId(app).trim()
+                        if (uid.isNotBlank() && !cleaned.containsKey("owner_uid")) {
+                            cleaned["owner_uid"] = uid
                         }
-                        if (!rawMap.containsKey("task_category") && rawMap["category"] is String) {
-                            rawMap["task_category"] = rawMap["category"]!!
-                        }
-                        if (!rawMap.containsKey("notes")) {
-                            val desc = listOf("description", "reason_note", "reviewed_by")
-                                .mapNotNull { (rawMap[it] as? String)?.takeIf { s -> s.isNotBlank() } }
-                                .joinToString(" | ")
-                                .take(2000)
-                            if (desc.isNotBlank()) rawMap["notes"] = desc
-                        }
-                        rawMap.keys.retainAll(allowedEvidence)
-                        rawMap
+                        cleaned
                     } else {
                         rawMap
                     }
@@ -884,6 +1382,7 @@ object FirebaseFirestoreSyncEngine {
                         put("operation_id", item.operationId)
                         put("source_device_id", deviceId)
                         put("user_id", workspaceId)
+                        put("workspace_id", workspaceId)
                         put("is_deleted", item.action.equals("DELETE", ignoreCase = true))
                         put("server_version_ms", baseVer + idx)
                         put("server_updated_at", FieldValue.serverTimestamp())
@@ -1017,6 +1516,7 @@ object FirebaseFirestoreSyncEngine {
                     }
                     "evidence" -> {
                         applyRemoteEvidence(db, row)
+                        EvidencePipelineRepository.refreshFromDb(context)
                         anyApplied = true
                     }
                     "strict_sessions" -> {
@@ -1143,10 +1643,37 @@ object FirebaseFirestoreSyncEngine {
         val pts = row.optInt("points_awarded", 0)
         val updatedAt = row.optString("updated_at", db.nowIso())
 
+        val statusUpper = status.trim().uppercase()
+        val mappedQueueState: String? = when (statusUpper) {
+            "APPROVED", "VERIFIED", "AUTO_APPROVED", "ACCEPTED" -> PersistentUploadQueueManager.States.APPROVED
+            "COMPLETED" -> PersistentUploadQueueManager.States.COMPLETED
+            "REJECTED", "FAILED" -> PersistentUploadQueueManager.States.REJECTED
+            "NEEDS_REVIEW", "FLAGGED_FOR_REVIEW", "PENDING_MANUAL_REVIEW", "MANUAL_REVIEW" -> PersistentUploadQueueManager.States.MANUAL_REVIEW
+            else -> null
+        }
+
+        val currentLocalState = runCatching {
+            db.readableDatabase.rawQuery(
+                "SELECT state FROM ${PersistentUploadQueueManager.TABLE_NAME} WHERE submission_id = ? LIMIT 1",
+                arrayOf(submissionId)
+            ).use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else "" }
+        }.getOrDefault("")
+
+        val isLocalTerminal = currentLocalState in PersistentUploadQueueManager.States.TERMINAL_STATES ||
+            currentLocalState == EvidenceProcessingManager.States.POINTS_CREDITED
+        val isLocalAcked = currentLocalState in PersistentUploadQueueManager.States.NEEDS_RECONCILE_STATES
+
         val cv = ContentValues().apply {
-            put("state", if (status == "APPROVED") PersistentUploadQueueManager.States.APPROVED else status)
+            if (mappedQueueState != null && !isLocalTerminal) {
+                put("state", mappedQueueState)
+            } else if (mappedQueueState == null && !isLocalTerminal && !isLocalAcked &&
+                statusUpper in setOf("UPLOADED", "AI_VALIDATION_PENDING") &&
+                row.optString("acknowledged_at").isNotBlank()
+            ) {
+                put("state", PersistentUploadQueueManager.States.AI_VALIDATION_PENDING)
+            }
             put("ai_validation_status", status)
-            put("points_awarded", pts)
+            put("points_awarded", pts.coerceAtLeast(0))
             put("updated_at", updatedAt)
         }
         runCatching {

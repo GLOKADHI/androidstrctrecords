@@ -90,6 +90,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.Executors
 import android.os.SystemClock
 import android.util.Base64
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 class MainActivity : Activity() {
 
@@ -262,6 +269,9 @@ class MainActivity : Activity() {
     private var proofEvaluationListener: ((ProofSubmissionRules.EvaluationEvent) -> Unit)? = null
     private var accessibilityReminderListener: AccessibilityPermissionReminderManager.StateChangeListener? = null
     private var accessibilityThresholdDialog: android.app.Dialog? = null
+    private var pipelineObserverScope: CoroutineScope? = null
+    private var pipelineObserverJob: Job? = null
+    private var lastPipelineSummaryHash: String = ""
 
     private fun maybeShowAccessibilityThresholdPopup() {
         val snap = runCatching { AccessibilityOffCounter.getSnapshot(this) }.getOrNull() ?: return
@@ -925,7 +935,8 @@ class MainActivity : Activity() {
                 AiServiceHealthManager.synchronizeConfigWithBackend(applicationContext, force = false)
                 AccessibilityGraceManager.checkAccessibilityState(applicationContext, forceRescheduleAlarm = true)
                 UsageAccessMonitor.reconcile(applicationContext)
-                db.reconcileValidatedSubmissions(db.nowDate())
+                runCatching { db.reconcileValidatedSubmissions(db.nowDate()) }
+                runCatching { EvidencePipelineRepository.reconcileOnStartup(applicationContext) }
                 PersistentUploadQueueManager.triggerQueueProcessingAsync(applicationContext)
                 runCatching { WakeUpSubmissionCoordinator.retryPendingEvidenceUploads(applicationContext) }
                 AiServiceHealthManager.refreshIfStaleAsync(applicationContext, "activity_on_resume")
@@ -1329,6 +1340,10 @@ class MainActivity : Activity() {
         proofEvaluationListener = null
         accessibilityReminderListener?.let { AccessibilityPermissionReminderManager.removeListener(it) }
         accessibilityReminderListener = null
+        pipelineObserverJob?.cancel()
+        pipelineObserverJob = null
+        pipelineObserverScope?.cancel()
+        pipelineObserverScope = null
         AccessibilityPermissionFlashCardUi.dismissFlashCardIfShowing()
         mediaPlayer?.release()
         stopWakeUpPreview()
@@ -2046,6 +2061,37 @@ class MainActivity : Activity() {
         MainActivityUploadProgressHooks.attachPersistentUploadProgressBanner(this, mainVert, insertIndex = 1)
         mainVert.addView(contentScroll)
         mainVert.addView(nav)
+        mainVert.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                pipelineObserverJob?.cancel()
+                pipelineObserverScope?.cancel()
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                pipelineObserverScope = scope
+                pipelineObserverJob = scope.launch {
+                    EvidencePipelineRepository.recordsFlow.collectLatest { records ->
+                        val nextHash = records.joinToString("|") {
+                            "${it.submissionId}:${it.currentStage.name}:${it.queueState}:${it.retryCount}:${it.acknowledgedAtMs}:${it.lastError}"
+                        }
+                        if (nextHash != lastPipelineSummaryHash) {
+                            val hasPriorOrNonEmpty = lastPipelineSummaryHash.isNotEmpty() || nextHash.isNotEmpty()
+                            lastPipelineSummaryHash = nextHash
+                            if (hasPriorOrNonEmpty && screenResumed && !isFinishing && !isDestroyed &&
+                                activeTab in setOf("HOME", "CHALLENGES", "HEALTH")
+                            ) {
+                                refreshUi()
+                            }
+                        }
+                    }
+                }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                pipelineObserverJob?.cancel()
+                pipelineObserverJob = null
+                pipelineObserverScope?.cancel()
+                pipelineObserverScope = null
+            }
+        })
         rootFrame.addView(mainVert)
 
         // Respect status-bar and navigation-bar insets cleanly on Android 15+ edge-to-edge
@@ -4634,10 +4680,31 @@ class MainActivity : Activity() {
         // ════════════════════════════════════════════════════════
         // 1. HERO SECTION — TROPICAL ENTRANCE
         // ════════════════════════════════════════════════════════
+        val homePipelineRecords = runCatching { EvidencePipelineRepository.getAllRecords(this) }.getOrDefault(emptyList())
+        val homeActivePipeline = homePipelineRecords.filter { it.hasActiveWork }
+        val homeFailedPipeline = homeActivePipeline.filter {
+            it.retryRequired || it.failureKind != UploadFailureKind.NONE ||
+                it.stages.any { st -> st.status == StageStatus.FAILED || st.status == StageStatus.RETRY_REQUIRED }
+        }
+        val homeWakePipeline = homeActivePipeline.firstOrNull {
+            it.date == todayDateStr && (
+                it.category.equals("WAKE_UP", ignoreCase = true) ||
+                    it.taskType.contains("WAKE_UP", ignoreCase = true) ||
+                    it.submissionId.startsWith("wk_sub_")
+                )
+        }
         val wakeWindowOpenNow = db.isWakeUpWindowOpen()
         val (routineStatusLabel, routineStatusTone) = when {
             isStrictSessionActive -> "Strict Active" to TropicalDesignComponents.BadgeTone.GOLD
             FamilyModeManager.isFamilyModeActive(this) -> "Family Time" to TropicalDesignComponents.BadgeTone.SUCCESS
+            homeWakePipeline != null && !camOk -> {
+                val isWakeFail = homeWakePipeline.retryRequired || homeWakePipeline.failureKind != UploadFailureKind.NONE
+                if (isWakeFail) {
+                    "Wake-Up Retry" to TropicalDesignComponents.BadgeTone.ERROR
+                } else {
+                    "Wake-Up Stage ${homeWakePipeline.currentStage.stepNumber}/7" to TropicalDesignComponents.BadgeTone.GOLD
+                }
+            }
             !camOk && wakeWindowOpenNow -> "Wake-Up Pending" to TropicalDesignComponents.BadgeTone.WARNING
             !camOk && !wakeWindowOpenNow -> "Window Closed — 0 pts" to TropicalDesignComponents.BadgeTone.NEUTRAL
             verifiedPts >= 80 -> "Target Reached" to TropicalDesignComponents.BadgeTone.SUCCESS
@@ -5612,7 +5679,9 @@ class MainActivity : Activity() {
         val lastSyncTime = db.getConfigValue("last_sync_time", "").ifBlank { "Not synced yet" }
         val pendingCloudQueue = runCatching { db.getPendingCloudSyncQueue(50).size }.getOrDefault(0)
         val pendingProofsList = runCatching { db.getPendingProofs() }.getOrDefault(emptyList())
-        val pendingSyncTotal = pendingCloudQueue + pendingProofsList.size
+        val pendingProofIds = pendingProofsList.mapNotNull { it.optString("submission_id").takeIf { id -> id.isNotBlank() } }.toSet()
+        val extraActivePipelineCount = homeActivePipeline.count { it.submissionId !in pendingProofIds }
+        val pendingSyncTotal = pendingCloudQueue + pendingProofsList.size + extraActivePipelineCount
         val lastSyncError = db.getConfigValue("last_sync_error", "").trim().takeIf { it.isNotBlank() }
             ?: if (isRegistered && !windowsOnline) "Windows host unreachable — changes stay queued locally." else null
 
@@ -5655,6 +5724,30 @@ class MainActivity : Activity() {
         // 8. UP NEXT (SINGLE CLOSING FOCUS ACTION)
         // ════════════════════════════════════════════════════════
         val upNextData = when {
+            homeFailedPipeline.isNotEmpty() -> {
+                val firstFailed = homeFailedPipeline.first()
+                val errNote = UploadDiagnosticsPanelView.sanitizeDiagnosticError(firstFailed.lastError)
+                    .let { if (it.isNotBlank()) " · $it" else "" }
+                HomeDashboardUi.UpNextData(
+                    eyebrow = "Up Next · Upload Attention",
+                    title = "${homeFailedPipeline.size} Evidence Upload${if (homeFailedPipeline.size == 1) "" else "s"} Need Retry",
+                    subtitle = "${firstFailed.fileName.ifBlank { firstFailed.evidenceId }} · Stage ${firstFailed.currentStage.stepNumber}/7 (${firstFailed.currentStage.displayName})$errNote",
+                    actionLabel = "Track",
+                    tone = TropicalDesignComponents.BadgeTone.ERROR,
+                    onAction = { EvidenceProcessingTrackerDialog(this@MainActivity, firstFailed.submissionId).show() }
+                )
+            }
+            homeActivePipeline.isNotEmpty() -> {
+                val firstActive = homeActivePipeline.first()
+                HomeDashboardUi.UpNextData(
+                    eyebrow = "Up Next · Pending Evidence",
+                    title = "${homeActivePipeline.size} Evidence Submission${if (homeActivePipeline.size == 1) "" else "s"} Active",
+                    subtitle = "${firstActive.fileName.ifBlank { firstActive.evidenceId }} · Stage ${firstActive.currentStage.stepNumber}/7: ${firstActive.currentStage.displayName}",
+                    actionLabel = "Track",
+                    tone = TropicalDesignComponents.BadgeTone.WARNING,
+                    onAction = { EvidenceProcessingTrackerDialog(this@MainActivity, firstActive.submissionId).show() }
+                )
+            }
             pendingProofsList.isNotEmpty() -> HomeDashboardUi.UpNextData(
                 eyebrow = "Up Next · Pending Evidence",
                 title = "${pendingProofsList.size} Proof Submission${if (pendingProofsList.size == 1) "" else "s"} Pending",

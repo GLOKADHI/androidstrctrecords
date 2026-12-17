@@ -554,3 +554,31 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - Result: `BUILD SUCCESSFUL in 11m 6s` (all 5 unit test suites passed; debug APK assembled at `C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk`).
 - **Tests not run / device tests still needed:**
   - Physical-device verification on Galaxy A55 5G: real Spotify + Samsung Music playback transitions (playing/paused/buffering/locked), real Firestore location sync acknowledgement, and real 46 KB evidence upload retry.
+
+### Session 2026-12-17 09:58 — Home Laptop — Asia/Kolkata — Permanent Upload Pipeline, Firestore Fallback & Live Progress UI
+
+- **Status:** `Implemented` / `Tested` (partial: 24/29 unit tests passed, 5 failed) / `Pushed`
+- **Workspace:** Local Windows laptop (`c:/Users/lokad/Music/Practical/StrictRecords`)
+- **Repository:** `https://github.com/GLOKADHI/androidstrctrecords.git` (remote `cloud`)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `3206e62b042fdde64f008bc980eab8ce893eacb4`
+- **Changes implemented (by Teamwork run `1208aaef-caca-43d2-a477-dd2409b345cc` + compile fix):**
+  1. **Firestore Inline Evidence Codec & Pipeline Repository (`FirestoreInlineEvidenceCodec.kt`, `EvidencePipelineRepository.kt`, `PersistentUploadQueueManager.kt`, `EvidenceUploadWorker.kt`, `FirebaseStorageClient.kt`, `FirebaseFirestoreSyncEngine.kt`)**:
+     - Added exact-bytes/derivative integrity codec (`ORIGINAL_EVIDENCE_SYNCED` vs `INLINE_PREVIEW_SYNCED`) with Firestore 1 MiB serialized document-size guard, SHA-256 verification, and 7-stage progress model.
+  2. **Global Progress Banner & 12-Field Diagnostics (`UploadDiagnosticsPanelView.kt`, `ImageUploadProgressPanel.kt`, `MainActivityUploadProgressHooks.kt`, `ImageUploadProgressModels.kt`)**:
+     - Added unified 7-stage progress UI, separate atomic Firestore commit indicator vs byte-stream progress, and expandable diagnostics panel.
+  3. **Admin Portal & Firestore Rules (`admin/server/inlineEvidence.ts`, `admin/api/evidence-file.ts`, `admin/server/childDataService.ts`, `admin/src/LinkedStudentDashboard.tsx`, `firestore.rules`, `firestore.indexes.json`)**:
+     - Added server-side inline evidence decoding and Firestore rules/indexes support.
+- **Tests actually run:**
+  - `cd admin ; npm run build` (`tsc -b && vite build`): **PASSED** (5.51s).
+  - `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.FirestoreInlineEvidenceCodecTest" --tests "com.strictrecords.app.WakeUpInlineFallbackPipelineTest" --tests "com.strictrecords.app.SwarmUploadProgressPanelTest" :app:assembleDebug --offline --no-daemon`:
+    - `:app:assembleDebug`: **PASSED** (`C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk`).
+    - `:app:testDebugUnitTest`: **24/29 passed, 5 failed**:
+      - `SwarmUploadProgressPanelTest.diagnosticsPanel_rendersAll12FieldsAndRedactsSecrets`
+      - `WakeUpInlineFallbackPipelineTest.scenario3_appRestartReconciliation_restoresProgressAndReconcilesWithoutDuplicates`
+      - `WakeUpInlineFallbackPipelineTest.regression_healthCaptureUploadQueuedRecord_offlineDoesNotDeadlockSubmissionLock`
+      - `WakeUpInlineFallbackPipelineTest.regression_gymLocationFixPersistedInSubmitGymProof_hydratesWithoutLocationRequired` (`SQLiteConstraintException`)
+      - `WakeUpInlineFallbackPipelineTest.scenario2_offlineNetworkUnavailable_preserves48029ByteFileWithoutBurningRetryBudgetThenCompletesOnReconnect` (`SQLiteException`)
+- **Tests not run:**
+  - `pytest tests/test_firestore_inline_evidence_rules.py` (`pytest` not in PATH).
+  - Physical-device verification of `wk_sub_20261216_3ce369cecbd4` (`48,029 bytes`).

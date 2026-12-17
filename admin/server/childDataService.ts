@@ -1,4 +1,5 @@
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
+import { summarizeInlineEvidenceFields } from "./inlineEvidence.js";
 import {
   AUDIT_COLLECTION,
   ParentAccessError,
@@ -109,7 +110,7 @@ async function readWorkspaceCollection(
 
   const snap = await wsRef.collection(collectionName).limit(limitCount).get();
   const rows = snap.docs.map((doc) => {
-    const data = stripSensitiveFields(doc.data() || {});
+    const data = summarizeInlineEvidenceFields(stripSensitiveFields(doc.data() || {}));
     return {
       id: doc.id,
       _collection: collectionName,

@@ -188,6 +188,15 @@ class WakeUpVerificationState(
         private set
     var hasSavedEvidenceLocally: Boolean = false
         private set
+    var pipelineRecord: EvidencePipelineRecord? = null
+        private set
+
+    fun onPipelineRecordUpdated(record: EvidencePipelineRecord) {
+        this.pipelineRecord = record
+        if (record.evidenceId.isNotBlank()) this.evidenceId = record.evidenceId
+        if (record.submissionId.isNotBlank()) this.submissionId = record.submissionId
+        this.acknowledgedByServer = record.isReceiptConfirmed
+    }
 
     fun onEvidenceSavedLocally(evidenceId: String, submissionId: String) {
         this.evidenceId = evidenceId

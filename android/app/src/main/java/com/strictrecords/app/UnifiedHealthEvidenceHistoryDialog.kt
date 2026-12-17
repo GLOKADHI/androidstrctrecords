@@ -19,6 +19,13 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
@@ -51,6 +58,10 @@ class UnifiedHealthEvidenceHistoryDialog(
     private var allItems: List<DietHealthDashboardState.UnifiedEvidenceItem> = emptyList()
     private var capturesByFileName: Map<String, HealthCaptureUploadManager.CaptureItem> = emptyMap()
     private var pendingCaptures: List<HealthCaptureUploadManager.CaptureItem> = emptyList()
+    private var pipelineBySubId: Map<String, EvidencePipelineRecord> = emptyMap()
+    private var pipelineByFileName: Map<String, EvidencePipelineRecord> = emptyMap()
+    private var collectScope: CoroutineScope? = null
+    private var collectJob: Job? = null
     private var todayIso: String = HealthEyeCycleManager.localDateIso()
 
     private val density: Float get() = activity.resources.displayMetrics.density
@@ -62,6 +73,9 @@ class UnifiedHealthEvidenceHistoryDialog(
         val allCaptures = HealthCaptureUploadManager.getAllCaptures(activity)
         capturesByFileName = allCaptures.associateBy { it.file.name }
         pendingCaptures = HealthCaptureUploadManager.getUnsyncedCaptures(activity)
+        val allPipeline = EvidencePipelineRepository.getAllRecords(activity)
+        pipelineBySubId = allPipeline.associateBy { it.submissionId }
+        pipelineByFileName = allPipeline.filter { it.fileName.isNotBlank() }.associateBy { it.fileName }
         val pendingTodayCount = pendingCaptures.count { it.isCapturedOnDate(todayIso) }
         val pendingPrevDaysCount = pendingCaptures.count { !it.isCapturedOnDate(todayIso) }
         val todayCapturedCount = allCaptures.count {
@@ -513,6 +527,26 @@ class UnifiedHealthEvidenceHistoryDialog(
         dialog = AlertDialog.Builder(activity)
             .setView(root)
             .create()
+        dialog?.setOnDismissListener {
+            collectJob?.cancel()
+            collectJob = null
+            collectScope?.cancel()
+            collectScope = null
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        collectScope = scope
+        collectJob = scope.launch {
+            EvidencePipelineRepository.recordsFlow.collectLatest { recs ->
+                pipelineBySubId = recs.associateBy { it.submissionId }
+                pipelineByFileName = recs.filter { it.fileName.isNotBlank() }.associateBy { it.fileName }
+                allItems = DietHealthDashboardState.collectUnifiedEvidenceItems(activity, db, journalData, gymData)
+                val freshCaptures = HealthCaptureUploadManager.getAllCaptures(activity)
+                capturesByFileName = freshCaptures.associateBy { it.file.name }
+                pendingCaptures = HealthCaptureUploadManager.getUnsyncedCaptures(activity)
+                renderFilteredList()
+            }
+        }
+        EvidencePipelineRepository.refreshFromDb(activity)
         dialog?.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         NavigationTransitions.applyDialogReveal(dialog, root)
         dialog?.show()
@@ -707,15 +741,32 @@ class UnifiedHealthEvidenceHistoryDialog(
         })
 
         val linkedCapture = item.captureFileName?.let { capturesByFileName[it] }
-        val resolvedStatusText = linkedCapture?.lifecycleState?.name ?: item.statusLabel
-        val resolvedStatusColor = if (linkedCapture != null) {
-            when (linkedCapture.lifecycleState) {
+        val linkedPipeline = item.evidenceSubmissionId?.let { pipelineBySubId[it] }
+            ?: item.captureFileName?.let { pipelineByFileName[it] }
+        val pipeErr = linkedPipeline?.let { UploadDiagnosticsPanelView.sanitizeDiagnosticError(it.lastError) }.orEmpty()
+        val hasPipeErr = linkedPipeline != null && (linkedPipeline.retryRequired || linkedPipeline.failureKind != UploadFailureKind.NONE)
+        val resolvedStatusText = when {
+            hasPipeErr -> "Retry Required · Stage ${linkedPipeline!!.currentStage.stepNumber}/7"
+            linkedPipeline != null && linkedPipeline.hasActiveWork ->
+                "Stage ${linkedPipeline.currentStage.stepNumber}/7 · ${linkedPipeline.currentStage.displayName}"
+            linkedPipeline?.transport?.syncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW ->
+                "Preview Synced"
+            linkedCapture != null -> linkedCapture.lifecycleState.name
+            else -> item.statusLabel
+        }
+        val resolvedStatusColor = when {
+            hasPipeErr -> DietHealthDashboardState.ERROR
+            linkedPipeline != null && linkedPipeline.hasActiveWork -> DietHealthDashboardState.WATER_BLUE
+            linkedPipeline?.transport?.syncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW ->
+                DietHealthDashboardState.WARNING
+            linkedCapture != null -> when (linkedCapture.lifecycleState) {
                 HealthCaptureUploadManager.EvidenceLifecycleState.SYNCHRONIZED -> DietHealthDashboardState.ACCENT_GREEN
                 HealthCaptureUploadManager.EvidenceLifecycleState.ANALYZED -> DietHealthDashboardState.ACCENT_GREEN
                 HealthCaptureUploadManager.EvidenceLifecycleState.UPLOADED -> DietHealthDashboardState.WATER_BLUE
                 HealthCaptureUploadManager.EvidenceLifecycleState.CAPTURED -> DietHealthDashboardState.WARNING
             }
-        } else item.statusColorHex
+            else -> item.statusColorHex
+        }
 
         val statusBadge = styledText(resolvedStatusText, 10f, resolvedStatusColor, bold = true).apply {
             background = DietHealthDashboardState.cardDrawable(
@@ -789,6 +840,20 @@ class UnifiedHealthEvidenceHistoryDialog(
         }
         bodyRow.addView(infoCol)
         card.addView(bodyRow)
+
+        if (linkedPipeline != null) {
+            val pipeMeta = buildString {
+                append("Pipeline: Stage ${linkedPipeline.currentStage.stepNumber}/7 (${linkedPipeline.currentStage.displayName})")
+                append(if (linkedPipeline.isReceiptConfirmed) " · Receipt Confirmed" else " · Receipt Pending")
+                if (linkedPipeline.transport.syncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW) {
+                    append("\nPreview Synced (Original Retained Locally)")
+                }
+                if (pipeErr.isNotBlank()) append("\n$pipeErr")
+            }
+            card.addView(styledText(pipeMeta, 10f, if (hasPipeErr) DietHealthDashboardState.ERROR else DietHealthDashboardState.WATER_BLUE, bold = hasPipeErr).apply {
+                setPadding(0, dp(4), 0, dp(2))
+            })
+        }
 
         if (linkedCapture != null) {
             val pathText = buildString {

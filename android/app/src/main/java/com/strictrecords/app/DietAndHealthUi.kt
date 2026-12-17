@@ -32,6 +32,10 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -243,6 +247,10 @@ object DietAndHealthUi {
             uiHandler.post { renderAll(animate = false) }
         }
 
+        private var pipelineScope: CoroutineScope? = null
+        private var pipelineJob: Job? = null
+        private var lastPipelineRenderKey: String = ""
+
         init {
             loadDraft()
         }
@@ -250,6 +258,10 @@ object DietAndHealthUi {
         fun detach() {
             HealthCaptureAutomationEngine.removeListener(automationListener)
             HealthCaptureUploadManager.removeProgressListener(uploadProgressListener)
+            pipelineJob?.cancel()
+            pipelineJob = null
+            pipelineScope?.cancel()
+            pipelineScope = null
         }
 
         private fun loadDraft() {
@@ -324,11 +336,41 @@ object DietAndHealthUi {
                 override fun onViewAttachedToWindow(v: View) {
                     HealthCaptureAutomationEngine.addListener(automationListener)
                     HealthCaptureUploadManager.addProgressListener(uploadProgressListener)
+                    pipelineJob?.cancel()
+                    pipelineScope?.cancel()
+                    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                    pipelineScope = scope
+                    pipelineJob = scope.launch {
+                        EvidencePipelineRepository.recordsFlow.collectLatest { allRecords ->
+                            val relevant = allRecords.filter {
+                                it.category.equals("HYDRATION", ignoreCase = true) ||
+                                    it.category.equals("HEALTH", ignoreCase = true) ||
+                                    it.category.equals("DIET", ignoreCase = true) ||
+                                    it.taskType.contains("HYDRATION", ignoreCase = true) ||
+                                    it.taskType.contains("HEALTH", ignoreCase = true)
+                            }
+                            val nextKey = relevant.joinToString("|") {
+                                "${it.submissionId}:${it.currentStage.name}:${it.queueState}:${it.retryCount}:${it.acknowledgedAtMs}:${it.lastError}"
+                            }
+                            if (nextKey != lastPipelineRenderKey) {
+                                val hasPriorOrNonEmpty = lastPipelineRenderKey.isNotEmpty() || nextKey.isNotEmpty()
+                                lastPipelineRenderKey = nextKey
+                                if (hasPriorOrNonEmpty) {
+                                    renderAll(animate = false)
+                                }
+                            }
+                        }
+                    }
+                    EvidencePipelineRepository.refreshFromDb(activity)
                 }
 
                 override fun onViewDetachedFromWindow(v: View) {
                     HealthCaptureAutomationEngine.removeListener(automationListener)
                     HealthCaptureUploadManager.removeProgressListener(uploadProgressListener)
+                    pipelineJob?.cancel()
+                    pipelineJob = null
+                    pipelineScope?.cancel()
+                    pipelineScope = null
                 }
             })
 
@@ -1185,6 +1227,44 @@ object DietAndHealthUi {
                             slotPanel.addView(submitClipBtn)
                         }
                     }
+                }
+
+                // Live pipeline status from EvidencePipelineRepository (single source of truth)
+                val hydrationPipeRec = EvidencePipelineRepository.recordsFlow.value.firstOrNull {
+                    (it.category.equals("HYDRATION", ignoreCase = true) || it.taskType.contains("HYDRATION", ignoreCase = true)) &&
+                        (it.activityId == activeSlot.slotId || it.date == db.nowDate()) &&
+                        (it.hasActiveWork || it.retryRequired || it.lastError.isNotBlank())
+                }
+                if (hydrationPipeRec != null) {
+                    val isErr = hydrationPipeRec.retryRequired || hydrationPipeRec.failureKind != UploadFailureKind.NONE
+                    val errTxt = UploadDiagnosticsPanelView.sanitizeDiagnosticError(hydrationPipeRec.lastError)
+                    val ackTxt = if (hydrationPipeRec.isReceiptConfirmed) "Receipt Confirmed" else "Receipt Pending"
+                    val pipeSummary = buildString {
+                        append("Pipeline Stage ${hydrationPipeRec.currentStage.stepNumber}/7: ${hydrationPipeRec.currentStage.displayName}")
+                        append(" · $ackTxt")
+                        if (errTxt.isNotBlank()) append("\n$errTxt")
+                    }
+                    slotPanel.addView(
+                        tv(
+                            pipeSummary,
+                            10.5f,
+                            if (isErr) ERROR else WATER_BLUE,
+                            bold = true
+                        ).apply {
+                            tag = "sr_hydration_pipeline_status"
+                            setPadding(dp(8), dp(6), dp(8), dp(6))
+                            background = DietHealthDashboardState.cardDrawable(
+                                density,
+                                CARD_PRIMARY,
+                                if (isErr) ERROR else WATER_BLUE,
+                                8
+                            )
+                            layoutParams = matchWrap().apply { topMargin = dp(8) }
+                            setOnClickListener {
+                                EvidenceProcessingTrackerDialog(activity, hydrationPipeRec.submissionId).show()
+                            }
+                        }
+                    )
                 }
 
                 // Live submission progress log (if active/recent)
@@ -2119,8 +2199,52 @@ object DietAndHealthUi {
                 )
             } else if (!uploadSnap.lastError.isNullOrBlank()) {
                 storageCard.addView(
-                    tv("Last Upload Notice: ${uploadSnap.lastError}", 10.5f, WARNING, bold = true)
+                    tv("Last Upload Notice: ${UploadDiagnosticsPanelView.sanitizeDiagnosticError(uploadSnap.lastError)}", 10.5f, WARNING, bold = true)
                         .apply { setPadding(0, dp(2), 0, dp(6)) }
+                )
+            }
+
+            // Reconciled 7-Stage Pipeline Status from EvidencePipelineRepository
+            val healthPipeRecs = EvidencePipelineRepository.recordsFlow.value.filter {
+                it.category.equals("HEALTH", ignoreCase = true) ||
+                    it.taskType.contains("HEALTH", ignoreCase = true) ||
+                    it.taskType.contains("MI_FITNESS", ignoreCase = true) ||
+                    it.taskType.contains("SWEATCOIN", ignoreCase = true)
+            }
+            val latestHealthPipe = healthPipeRecs.firstOrNull {
+                it.hasActiveWork || it.retryRequired || it.failureKind != UploadFailureKind.NONE
+            } ?: healthPipeRecs.firstOrNull()
+            if (latestHealthPipe != null) {
+                val pipeErr = UploadDiagnosticsPanelView.sanitizeDiagnosticError(latestHealthPipe.lastError)
+                val isPipeErr = latestHealthPipe.retryRequired || latestHealthPipe.failureKind != UploadFailureKind.NONE
+                val pipeLine = buildString {
+                    append("Pipeline: Stage ${latestHealthPipe.currentStage.stepNumber}/7 · ${latestHealthPipe.currentStage.displayName}")
+                    append(if (latestHealthPipe.isReceiptConfirmed) " · Receipt Confirmed" else " · Receipt Pending")
+                    if (latestHealthPipe.transport.syncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW) {
+                        append(" · Preview Synced (Original Retained Locally)")
+                    }
+                    if (pipeErr.isNotBlank()) append("\n$pipeErr")
+                }
+                storageCard.addView(
+                    tv(
+                        pipeLine,
+                        10.5f,
+                        if (isPipeErr) ERROR else WATER_BLUE,
+                        bold = true
+                    ).apply {
+                        tag = "sr_health_pipeline_status"
+                        setPadding(dp(8), dp(6), dp(8), dp(6))
+                        background = DietHealthDashboardState.cardDrawable(
+                            density,
+                            CARD_PRIMARY,
+                            if (isPipeErr) ERROR else BORDER,
+                            8
+                        )
+                        layoutParams = matchWrap().apply { bottomMargin = dp(8) }
+                        setOnClickListener {
+                            EvidenceProcessingTrackerDialog(activity, latestHealthPipe.submissionId).show()
+                        }
+                    }
                 )
             }
 

@@ -241,7 +241,9 @@ object WakeUpSubmissionCoordinator {
     @Synchronized
     fun listPendingOrRecoverableRecords(filesDir: File): List<DurableWakeUpSubmission> =
         listAllRecords(filesDir).filter {
-            it.state != WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED &&
+            !it.isDemoMode &&
+                !it.direction.equals("REFERENCE", ignoreCase = true) &&
+                it.state != WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED &&
                 it.state != WakeUpVerificationState.SubmissionPipelineState.REJECTED
         }
 
@@ -442,6 +444,32 @@ object WakeUpSubmissionCoordinator {
      *    only when backend confirmed or local policy is approved, and verifies transaction ID exists
      *    in `score_events` before returning `APPROVED_POINTS_CREDITED`.
      */
+    private fun parseCompletedAtEpochMs(completedAtIso: String?, fallbackMs: Long): Long {
+        if (!completedAtIso.isNullOrBlank()) {
+            val trimmed = completedAtIso.trim()
+            val patterns = listOf(
+                "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+                "yyyy-MM-dd'T'HH:mm:ssXXX",
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss",
+                "yyyy-MM-dd HH:mm:ss"
+            )
+            for (pat in patterns) {
+                runCatching {
+                    val sdf = java.text.SimpleDateFormat(pat, java.util.Locale.US)
+                    if (pat.endsWith("'Z'")) {
+                        sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+                    } else if (!pat.contains("XXX")) {
+                        sdf.timeZone = WakeUpRewardPolicy.DEFAULT_TIMEZONE
+                    }
+                    sdf.parse(trimmed)?.time
+                }.getOrNull()?.let { return it }
+            }
+        }
+        return fallbackMs
+    }
+
     fun reconcileApprovedWakeUpWithContext(
         context: Context,
         record: DurableWakeUpSubmission,
@@ -450,6 +478,19 @@ object WakeUpSubmissionCoordinator {
     ): DurableWakeUpSubmission {
         val app = context.applicationContext
         val db = StrictRecordsLocalDb.getInstance(app)
+        val verifiedEpochMs = parseCompletedAtEpochMs(
+            completedAtIso,
+            record.updatedAtMs.takeIf { it > 0L } ?: db.authoritativeNowMs()
+        )
+        val tz = runCatching { java.util.TimeZone.getTimeZone(db.scheduleTimezone(record.date)) }
+            .getOrDefault(WakeUpRewardPolicy.DEFAULT_TIMEZONE)
+        val policyEval = WakeUpRewardPolicy.evaluateForVerifiedTimestamp(
+            verifiedCompletionEpochMs = verifiedEpochMs,
+            accountId = record.accountId,
+            timeZone = tz
+        )
+        // Enforce tiered 15/10/5/0 until 11:00 AM (0 after 11:00 AM), strictly positive-only (>= 0).
+        val authoritativeLocalPoints = minOf(points.coerceAtLeast(0), policyEval.pointsAwarded.coerceAtLeast(0))
         return applyValidationAndReconcilePoints(
             filesDir = app.filesDir,
             record = record,
@@ -479,14 +520,14 @@ object WakeUpSubmissionCoordinator {
                 )
             }
             if (!backend.reachable) {
-                // Offline/Gemma path: credit PROVISIONAL points locally and push immediately to Firestore
+                // Offline/Gemma path: credit PROVISIONAL points locally (15/10/5/0) and push to Firestore when > 0
                 val localProvisionalRes = ProofAwardLedger.reconcileAndCreditWakeUp(
                     store = db.writableDatabase,
                     accountId = rec.accountId,
                     date = rec.date,
                     evidenceId = rec.evidenceId,
                     submissionId = rec.submissionId,
-                    points = points.coerceAtLeast(1),
+                    points = authoritativeLocalPoints,
                     validationStatus = "APPROVED",
                     dev = rec.isDemoMode,
                     timestamp = completedAtIso.orEmpty(),
@@ -497,34 +538,40 @@ object WakeUpSubmissionCoordinator {
                 }
                 val txId = localProvisionalRes.transactionId.orEmpty()
                 runCatching {
-                    FirebaseFirestoreSyncEngine.enqueuePointsTransaction(
-                        context = app,
-                        idempotencyKey = txId,
-                        txPayload = org.json.JSONObject().apply {
-                            put("event_id", txId)
-                            put("tx_date", rec.date)
-                            put("date", rec.date)
-                            put("event_type", "PROOF_APPROVED")
-                            put("description", "Wake-up verification AI/biometric approved (Provisional +${localProvisionalRes.pointsAwarded} pts)")
-                            put("points", localProvisionalRes.pointsAwarded)
-                            put("ledger_state", "PROVISIONAL")
-                            put("created_at", completedAtIso ?: db.nowIso())
-                            put("audit", org.json.JSONObject().apply {
-                                put("idempotency_key", localProvisionalRes.idempotencyKey)
-                                put("evidence_id", rec.evidenceId)
-                                put("submission_id", rec.submissionId)
+                    if (localProvisionalRes.pointsAwarded > 0) {
+                        FirebaseFirestoreSyncEngine.enqueuePointsTransaction(
+                            context = app,
+                            idempotencyKey = txId,
+                            txPayload = org.json.JSONObject().apply {
+                                put("event_id", txId)
+                                put("tx_date", rec.date)
+                                put("date", rec.date)
+                                put("event_type", "PROOF_APPROVED")
+                                put("description", "Wake-up verification AI/biometric approved (Provisional +${localProvisionalRes.pointsAwarded} pts)")
+                                put("points", localProvisionalRes.pointsAwarded)
                                 put("ledger_state", "PROVISIONAL")
-                                put("source", "ANDROID_ON_DEVICE_GEMMA")
-                            })
-                        }
-                    )
+                                put("created_at", completedAtIso ?: db.nowIso())
+                                put("audit", org.json.JSONObject().apply {
+                                    put("idempotency_key", localProvisionalRes.idempotencyKey)
+                                    put("evidence_id", rec.evidenceId)
+                                    put("submission_id", rec.submissionId)
+                                    put("ledger_state", "PROVISIONAL")
+                                    put("source", "ANDROID_ON_DEVICE_GEMMA")
+                                })
+                            }
+                        )
+                    }
                     FirebaseFirestoreSyncEngine.enqueueProfileSummary(app)
                 }
                 return@applyValidationAndReconcilePoints localProvisionalRes.copy(
                     status = "APPROVED_POINTS_CREDITED"
                 )
             }
-            val ptsToRecord = if (backend.pointsAwarded > 0) backend.pointsAwarded else points
+            val ptsToRecord = if (backend.pointsAwarded in 0..15 && (backend.pointsAwarded > 0 || authoritativeLocalPoints == 0)) {
+                backend.pointsAwarded
+            } else {
+                authoritativeLocalPoints
+            }
             val localLedgerRes = ProofAwardLedger.reconcileAndCreditWakeUp(
                 store = db.writableDatabase,
                 accountId = rec.accountId,
@@ -548,20 +595,42 @@ object WakeUpSubmissionCoordinator {
     }
 
     /**
-     * Retries any pending `SAVED_LOCALLY` / `RETRY_PENDING` / `AWAITING_ACK` wake-up records
-     * preserved in `filesDir/wakeup_evidence/` (e.g. on app resume or controller open).
+     * Reconciles and retries any pending `SAVED_LOCALLY` / `RETRY_PENDING` / `AWAITING_ACK`
+     * wake-up records preserved in `filesDir/wakeup_evidence/` via [EvidencePipelineRepository].
+     * Never bundles challenge + reference raw images into a single Firestore document.
      */
     fun retryPendingEvidenceUploads(context: Context): List<DurableWakeUpSubmission> {
         val app = context.applicationContext
+        EvidencePipelineRepository.reconcileOnStartup(app)
         val pending = listPendingOrRecoverableRecords(app.filesDir).filter {
             it.state == WakeUpVerificationState.SubmissionPipelineState.SAVED_LOCALLY ||
                 it.state == WakeUpVerificationState.SubmissionPipelineState.RETRY_PENDING ||
                 it.state == WakeUpVerificationState.SubmissionPipelineState.AWAITING_ACK
         }
         val results = mutableListOf<DurableWakeUpSubmission>()
+        val nowMs = System.currentTimeMillis()
         for (rec in pending) {
             val photoFile = File(rec.filePath)
             if (!photoFile.isFile) continue
+            val existingQ = PersistentUploadQueueManager.getSubmissionRecord(app, rec.submissionId)
+            if (existingQ != null) {
+                if (PersistentUploadQueueManager.isUploadConfirmed(existingQ)) {
+                    val reconciledMeta = rec.copy(
+                        state = WakeUpVerificationState.SubmissionPipelineState.ANALYZING_AI,
+                        acknowledged = true,
+                        lastError = ""
+                    )
+                    saveRecord(app.filesDir, reconciledMeta)
+                    results.add(reconciledMeta)
+                    continue
+                }
+                if (!PersistentUploadQueueManager.shouldAutoRetryInBackground(existingQ) ||
+                    existingQ.nextRetryAtMs > nowMs
+                ) {
+                    results.add(rec)
+                    continue
+                }
+            }
             val req = WakeUpGeminiVisionClient.ChallengeAnalysisRequest(
                 verificationSessionId = rec.sessionId,
                 challengeId = rec.direction.lowercase(),

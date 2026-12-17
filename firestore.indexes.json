@@ -1,0 +1,40 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "notification_outbox",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "state", "order": "ASCENDING" },
+        { "fieldPath": "next_retry_at_ms", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "notification_outbox",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "state", "order": "ASCENDING" },
+        { "fieldPath": "lease_expires_at_ms", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "notification_devices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "enabled", "order": "ASCENDING" },
+        { "fieldPath": "platform", "order": "ASCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "evidence",
+      "fieldPath": "inline_payload_b64",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "evidence",
+      "fieldPath": "inline_preview_b64",
+      "indexes": []
+    }
+  ]
+}

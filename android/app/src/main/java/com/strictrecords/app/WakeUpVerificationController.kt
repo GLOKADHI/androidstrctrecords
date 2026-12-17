@@ -41,6 +41,13 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.view.ViewGroup
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -385,12 +392,44 @@ object WakeUpVerificationController {
             )
         }
 
+        val step1PipelineSummary = TextView(activity).apply {
+            tag = "wakeup_ctrl_pipeline_summary"
+            visibility = View.GONE
+            setTextColor(Color.parseColor(p.teal))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, EverydayTropicalTheme.Typography.METADATA_SP)
+            typeface = EverydayTropicalTheme.monoRegular(activity)
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        val step1DiagnosticsPanel = UploadDiagnosticsPanelView(activity, initiallyExpanded = false).apply {
+            tag = "wakeup_ctrl_diagnostics_panel"
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4); bottomMargin = dp(8) }
+        }
+        val step1RetryUploadBtn = TropicalDesignComponents.secondaryButton(
+            context = activity,
+            label = "Retry Wake-Up Evidence Upload",
+            accentGold = true
+        ) {}.apply {
+            tag = "wakeup_ctrl_retry_upload_btn"
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+
         step1Card.addView(step1Header)
         step1Card.addView(step1Disclosure)
         step1Card.addView(previewContainer)
         step1Card.addView(step1MetricsText)
         step1Card.addView(step1Progress)
         step1Card.addView(step1ActionBtn)
+        step1Card.addView(step1PipelineSummary)
+        step1Card.addView(step1DiagnosticsPanel)
+        step1Card.addView(step1RetryUploadBtn)
         root.addView(step1Card)
 
         // ==================== STEP 2 CARD: OPTIONAL BLUETOOTH EARBUDS ====================
@@ -639,10 +678,15 @@ object WakeUpVerificationController {
                 finalizeWakeUpBtn.isEnabled = false
                 finalizeWakeUpBtn.text = "Reconciling Points Ledger..."
                 Thread {
+                    val wakeRewardPts = WakeUpRewardPolicy.evaluateForVerifiedTimestamp(
+                        verifiedCompletionEpochMs = db.authoritativeNowMs(),
+                        accountId = latest.accountId,
+                        timeZone = java.util.TimeZone.getTimeZone(db.scheduleTimezone(today))
+                    ).pointsAwarded
                     val rec = WakeUpSubmissionCoordinator.reconcileApprovedWakeUpWithContext(
                         context = activity,
                         record = latest,
-                        points = 15,
+                        points = wakeRewardPts,
                         completedAtIso = db.nowIso()
                     )
                     uiHandler.post {
@@ -736,10 +780,15 @@ object WakeUpVerificationController {
                     step1ActionBtn.isEnabled = false
                     step1ActionBtn.text = "Retrying Points Credit..."
                     Thread {
+                        val wakeRewardPts = WakeUpRewardPolicy.evaluateForVerifiedTimestamp(
+                            verifiedCompletionEpochMs = db.authoritativeNowMs(),
+                            accountId = durableRec.accountId,
+                            timeZone = java.util.TimeZone.getTimeZone(db.scheduleTimezone(today))
+                        ).pointsAwarded
                         val rec = WakeUpSubmissionCoordinator.reconcileApprovedWakeUpWithContext(
                             context = activity,
                             record = durableRec,
-                            points = 15,
+                            points = wakeRewardPts,
                             completedAtIso = db.nowIso()
                         )
                         uiHandler.post {
@@ -819,6 +868,49 @@ object WakeUpVerificationController {
             } else {
                 step2RouteStatus.text = "Earbuds optional: Connect and verify route, or skip below."
                 step2RouteStatus.setTextColor(Color.parseColor(p.textSecondary))
+            }
+
+            // Reconcile Wake-Up 7-stage pipeline status from EvidencePipelineRepository
+            val wakePipeRecords = if (!isDevMode) {
+                EvidencePipelineRepository.getAllRecords(activity).filter {
+                    it.date == today && (
+                        it.category.equals("WAKE_UP", ignoreCase = true) ||
+                            it.taskType == "WAKE_UP_HEAD_POSE_CHALLENGE" ||
+                            it.submissionId.startsWith("wk_sub_")
+                        )
+                }
+            } else emptyList()
+            val primaryWakePipe = wakePipeRecords.firstOrNull {
+                it.retryRequired || it.failureKind != UploadFailureKind.NONE || it.hasActiveWork
+            } ?: wakePipeRecords.firstOrNull()
+
+            if (primaryWakePipe != null) {
+                val pipeErr = UploadDiagnosticsPanelView.sanitizeDiagnosticError(primaryWakePipe.lastError)
+                val pipeFailed = primaryWakePipe.retryRequired || primaryWakePipe.failureKind != UploadFailureKind.NONE ||
+                    primaryWakePipe.stages.any { it.status == StageStatus.FAILED || it.status == StageStatus.RETRY_REQUIRED }
+                val ackTxt = if (primaryWakePipe.isReceiptConfirmed) "Receipt Confirmed" else "Receipt Pending"
+                val aiTxt = primaryWakePipe.aiJob?.processingState ?: "AI Queued Pending Ack"
+                step1PipelineSummary.visibility = View.VISIBLE
+                step1PipelineSummary.setTextColor(Color.parseColor(if (pipeFailed) p.error else p.teal))
+                step1PipelineSummary.text = buildString {
+                    append("Stage ${primaryWakePipe.currentStage.stepNumber}/7: ${primaryWakePipe.currentStage.displayName} · $ackTxt · $aiTxt")
+                    if (pipeErr.isNotBlank()) append("\n$pipeErr")
+                }
+                step1DiagnosticsPanel.visibility = View.VISIBLE
+                step1DiagnosticsPanel.bind(primaryWakePipe)
+                if (pipeFailed || primaryWakePipe.queueState == PersistentUploadQueueManager.States.UPLOAD_PAUSED) {
+                    step1RetryUploadBtn.visibility = View.VISIBLE
+                    step1RetryUploadBtn.setOnClickListener {
+                        EvidencePipelineRepository.manualRetry(activity, primaryWakePipe.submissionId)
+                        refreshAllStepStates()
+                    }
+                } else {
+                    step1RetryUploadBtn.visibility = View.GONE
+                }
+            } else {
+                step1PipelineSummary.visibility = View.GONE
+                step1DiagnosticsPanel.visibility = View.GONE
+                step1RetryUploadBtn.visibility = View.GONE
             }
 
             val activeSession = WakeUpPlaybackService.activeSession
@@ -1160,7 +1252,19 @@ object WakeUpVerificationController {
 
         activeVerificationDialog = dialog
 
+        val pipelineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val pipelineJob: Job = pipelineScope.launch {
+            EvidencePipelineRepository.recordsFlow.collectLatest {
+                if (activeVerificationDialog?.isShowing == true) {
+                    refreshAllStepStates()
+                }
+            }
+        }
+        EvidencePipelineRepository.refreshFromDb(activity)
+
         dialog.setOnDismissListener {
+            pipelineJob.cancel()
+            pipelineScope.cancel()
             stopCameraResources()
             WakeUpPlaybackService.unregisterListener(playbackListener)
             latestValidBitmap?.recycle()

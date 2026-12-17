@@ -44,6 +44,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -122,8 +129,12 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
     private lateinit var detailsToggleBtn: TextView
     private lateinit var detailsContainer: LinearLayout
     private lateinit var detailsStatusText: TextView
+    private lateinit var pipelineSummaryText: TextView
+    private lateinit var wakeupDiagnosticsPanel: UploadDiagnosticsPanelView
     private lateinit var actionBtn: TextView
     private var detailsExpanded = false
+    private var pipelineScope: CoroutineScope? = null
+    private var pipelineJob: Job? = null
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var analysisExecutor: ExecutorService? = null
@@ -292,6 +303,7 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
     override fun onStart() {
         super.onStart()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        startPipelineObservation()
     }
 
     override fun onResume() {
@@ -320,11 +332,13 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
     }
 
     override fun onStop() {
+        stopPipelineObservation()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         super.onStop()
     }
 
     override fun onDestroy() {
+        stopPipelineObservation()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         uiHandler.removeCallbacksAndMessages(null)
         releaseCameraResources()
@@ -865,6 +879,26 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
             setPadding(0, dp(6f), 0, 0)
         })
         lowerPanel.addView(detailsContainer)
+
+        pipelineSummaryText = TextView(this).apply {
+            tag = "wakeup_pipeline_summary"
+            visibility = View.GONE
+            setTextColor(Color.parseColor(p.teal))
+            sp(this, 11f)
+            typeface = EverydayTropicalTheme.monoRegular(this@WakeUpVerificationActivity)
+            setPadding(0, dp(6f), 0, dp(4f))
+        }
+        lowerPanel.addView(pipelineSummaryText)
+
+        wakeupDiagnosticsPanel = UploadDiagnosticsPanelView(this, initiallyExpanded = false).apply {
+            tag = "wakeup_diagnostics_panel"
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4f) }
+        }
+        lowerPanel.addView(wakeupDiagnosticsPanel)
 
         actionBtn = TextView(this).apply {
             visibility = View.GONE
@@ -1423,6 +1457,27 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
                 durableRecord = durableChallenge
             )
         )
+        if (!isDevMode) {
+            runCatching {
+                PersistentUploadQueueManager.enqueueSubmission(
+                    context = applicationContext,
+                    db = db,
+                    submissionId = durableChallenge.submissionId,
+                    activityId = "act_wakeup_$verificationDate",
+                    taskType = "WAKE_UP_HEAD_POSE_CHALLENGE",
+                    date = verificationDate,
+                    category = "WAKE_UP",
+                    description = "Wake-Up Head-Pose Challenge ${dir.name}",
+                    fileBytes = capturedBytes,
+                    fileName = durableFile.name,
+                    existingFilePath = durableFile.absolutePath,
+                    batchId = sessionId,
+                    evidenceId = durableChallenge.evidenceId,
+                    direction = dir.name,
+                    scheduleNow = false
+                )
+            }
+        }
         flowState.onEvidenceSavedLocally(durableChallenge.evidenceId, durableChallenge.submissionId)
         lastCapturedNoticeUntilMs = SystemClock.elapsedRealtime() + 1_300L
         Log.i(
@@ -1595,7 +1650,38 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
                 flowState.onGeminiBatchStarted()
                 uiHandler.post { updateUiFromState() }
                 for ((req, upRes) in uploadedPairs) {
-                    val res = WakeUpGeminiVisionClient.analyzeUploadedChallenge(this, req, upRes)
+                    val lockSubId = upRes.submissionId.ifBlank {
+                        req.submissionId.ifBlank { "${req.verificationSessionId}_${req.challengeId}" }
+                    }
+                    val res = EvidencePipelineRepository.withSubmissionLockBlocking(lockSubId) {
+                        val existingRec = EvidencePipelineRepository.getRecord(this, lockSubId)
+                        val alreadyAnalyzed = existingRec?.aiJob?.processingState == AiAnalysisJobRecord.STATE_COMPLETED &&
+                            existingRec.queueState in setOf(
+                                PersistentUploadQueueManager.States.APPROVED,
+                                PersistentUploadQueueManager.States.REJECTED,
+                                PersistentUploadQueueManager.States.MANUAL_REVIEW,
+                                PersistentUploadQueueManager.States.COMPLETED
+                            )
+                        if (alreadyAnalyzed && existingRec != null) {
+                            val verdict = when (existingRec.queueState) {
+                                PersistentUploadQueueManager.States.APPROVED,
+                                PersistentUploadQueueManager.States.COMPLETED -> WakeUpGeminiVisionClient.Verdict.APPROVED
+                                PersistentUploadQueueManager.States.REJECTED -> WakeUpGeminiVisionClient.Verdict.REJECTED
+                                else -> WakeUpGeminiVisionClient.Verdict.NEEDS_REVIEW
+                            }
+                            WakeUpGeminiVisionClient.ChallengeAnalysisResult(
+                                verdict = verdict,
+                                confidence = 1.0,
+                                explanation = existingRec.aiJob?.errorMessage?.ifBlank { "Analyzed by background pipeline" }
+                                    ?: "Analyzed by background pipeline",
+                                storagePath = upRes.storagePath,
+                                uploaded = true,
+                                challengeDirection = req.requestedDirection.name
+                            )
+                        } else {
+                            WakeUpGeminiVisionClient.analyzeUploadedChallenge(this, req, upRes)
+                        }
+                    }
                     geminiResults[req.challengeId] = res
                     flowState.onGeminiChallengeResult(res)
                     uiHandler.post { updateUiFromState() }
@@ -1770,10 +1856,15 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
                 imageBytes = refBytes,
                 isDemoMode = false
             )
+            val wakeRewardPts = WakeUpRewardPolicy.evaluateForVerifiedTimestamp(
+                verifiedCompletionEpochMs = db.authoritativeNowMs(),
+                accountId = fallbackDurable.accountId,
+                timeZone = java.util.TimeZone.getTimeZone(db.scheduleTimezone(verificationDate))
+            ).pointsAwarded
             val reconciled = WakeUpSubmissionCoordinator.reconcileApprovedWakeUpWithContext(
                 context = this,
                 record = fallbackDurable,
-                points = 15,
+                points = wakeRewardPts,
                 completedAtIso = db.nowIso()
             )
             val ledgerVerified = reconciled != null &&
@@ -1822,10 +1913,15 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
         actionBtn.isEnabled = false
         actionBtn.text = "Retrying Points Credit..."
         networkExecutor?.execute {
+            val wakeRewardPts = WakeUpRewardPolicy.evaluateForVerifiedTimestamp(
+                verifiedCompletionEpochMs = db.authoritativeNowMs(),
+                accountId = record.accountId,
+                timeZone = java.util.TimeZone.getTimeZone(db.scheduleTimezone(verificationDate))
+            ).pointsAwarded
             val reconciled = WakeUpSubmissionCoordinator.reconcileApprovedWakeUpWithContext(
                 context = this,
                 record = record,
-                points = 15,
+                points = wakeRewardPts,
                 completedAtIso = db.nowIso()
             )
             val ledgerVerified = reconciled.state == WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED &&
@@ -2081,6 +2177,62 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
             appendLine("• Tracker note: 2D ML Kit eye-contour pupil estimation (dedicated iris mesh unavailable; paired with Gemma vision review)")
             append("• Mode: ${if (isDevMode) "DEMO (Non-scoring, zero points awarded)" else "Production Morning Verification"}")
         }
+    }
+
+    private fun startPipelineObservation() {
+        stopPipelineObservation()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        pipelineScope = scope
+        pipelineJob = scope.launch {
+            EvidencePipelineRepository.recordsFlow.collectLatest { records ->
+                renderPipelineRecords(records)
+            }
+        }
+        EvidencePipelineRepository.refreshFromDb(this)
+    }
+
+    private fun stopPipelineObservation() {
+        pipelineJob?.cancel()
+        pipelineJob = null
+        pipelineScope?.cancel()
+        pipelineScope = null
+    }
+
+    private fun renderPipelineRecords(records: List<EvidencePipelineRecord>) {
+        if (!::pipelineSummaryText.isInitialized || !::wakeupDiagnosticsPanel.isInitialized) return
+        val trackedSubIds = capturedBundles.mapNotNull { it.durableRecord?.submissionId }.toSet()
+        val matching = records.filter { rec ->
+            rec.submissionId in trackedSubIds ||
+                rec.batchId == sessionId ||
+                (rec.date == verificationDate && (
+                    rec.category.equals("WAKE_UP", ignoreCase = true) ||
+                        rec.taskType == "WAKE_UP_HEAD_POSE_CHALLENGE" ||
+                        rec.submissionId.startsWith("wk_sub_")
+                    ))
+        }
+        val activeRec = matching.firstOrNull {
+            it.retryRequired || it.failureKind != UploadFailureKind.NONE || it.hasActiveWork
+        } ?: matching.firstOrNull()
+
+        if (activeRec == null) {
+            pipelineSummaryText.visibility = View.GONE
+            wakeupDiagnosticsPanel.visibility = View.GONE
+            return
+        }
+
+        val p = EverydayTropicalTheme.palette(this)
+        val hasErr = activeRec.retryRequired || activeRec.failureKind != UploadFailureKind.NONE
+        val ackLabel = if (activeRec.isReceiptConfirmed) "Ack Confirmed" else "Ack Pending"
+        val aiLabel = activeRec.aiJob?.processingState ?: "AI Queued Pending Ack"
+        val errSuffix = UploadDiagnosticsPanelView.sanitizeDiagnosticError(activeRec.lastError)
+            .let { if (it.isNotBlank()) "\n$it" else "" }
+
+        pipelineSummaryText.visibility = View.VISIBLE
+        pipelineSummaryText.setTextColor(Color.parseColor(if (hasErr) p.error else p.teal))
+        pipelineSummaryText.text = "Stage ${activeRec.currentStage.stepNumber}/7: ${activeRec.currentStage.displayName} · $ackLabel · $aiLabel$errSuffix"
+
+        wakeupDiagnosticsPanel.visibility = View.VISIBLE
+        wakeupDiagnosticsPanel.bind(activeRec)
     }
 
     private fun saveFrameJpeg(bitmap: Bitmap, fileName: String): File? {

@@ -88,7 +88,7 @@ internal object ProofAwardLedger {
     ): Credit? {
         if (transactionId.isBlank()) return null
         return store.rawQuery(
-            "SELECT event_id, points, audit_json, event_type FROM score_events WHERE event_id = ? AND date = ? AND is_dev_mode = ? AND points > 0 LIMIT 1",
+            "SELECT event_id, points, audit_json, event_type FROM score_events WHERE event_id = ? AND date = ? AND is_dev_mode = ? AND points >= 0 LIMIT 1",
             arrayOf(transactionId, date, if (dev) "1" else "0")
         ).use { c ->
             if (c.moveToFirst()) {
@@ -172,6 +172,19 @@ internal object ProofAwardLedger {
             put("activity_id", idemKey)
         }
 
+        val existingWakeUpTx = verifyTransactionExists(store, txId, date, dev)
+        if (existingWakeUpTx != null) {
+            return WakeUpCreditReconciliationResult(
+                success = true,
+                status = "APPROVED_POINTS_CREDITED",
+                transactionVerified = true,
+                transactionId = existingWakeUpTx.eventId,
+                idempotencyKey = idemKey,
+                pointsAwarded = existingWakeUpTx.points,
+                deduplicated = true
+            )
+        }
+
         val existingCredit = existing(store, date, dev, auditProbe)
         if (existingCredit != null) {
             val verifiedExisting = verifyTransactionExists(store, existingCredit.eventId, date, dev)
@@ -189,7 +202,7 @@ internal object ProofAwardLedger {
         }
 
         val resolvedLedgerState = ledgerState.trim().uppercase().ifBlank { "CONFIRMED" }
-        val safePoints = points.coerceAtLeast(1)
+        val safePoints = points.coerceAtLeast(0)
         val auditJson = JSONObject().apply {
             put("idempotency_key", idemKey)
             put("transaction_id", txId)
@@ -200,7 +213,12 @@ internal object ProofAwardLedger {
             put("related_task_id", idemKey)
             put("validation_status", "APPROVED")
             put("ledger_state", resolvedLedgerState)
-            put("Therefore", "+$safePoints points")
+            put("Therefore", if (safePoints > 0) "+$safePoints points" else "0 points (Wake-Up Reward Window Closed)")
+        }
+        val desc = if (safePoints > 0) {
+            "Wake-up verification approved (+$safePoints pts)"
+        } else {
+            "Wake-up verification approved (0 pts · ${WakeUpRewardPolicy.WINDOW_CLOSED_LABEL})"
         }
         val cv = ContentValues().apply {
             put("event_id", txId)
@@ -208,7 +226,7 @@ internal object ProofAwardLedger {
             put("is_dev_mode", if (dev) 1 else 0)
             put("timestamp", timestamp.ifBlank { "${date}T07:30:00" })
             put("event_type", "PROOF_APPROVED")
-            put("description", "Wake-up verification approved (+$safePoints pts)")
+            put("description", desc)
             put("points", safePoints)
             put("ledger_state", resolvedLedgerState)
             put("audit_json", auditJson.toString())
@@ -216,7 +234,7 @@ internal object ProofAwardLedger {
 
         val writeErr = runCatching {
             val rowId = writerOverride?.invoke(cv) ?: insertOnce(store, cv)
-            if (rowId == -1L && existing(store, date, dev, auditProbe) == null) {
+            if (rowId == -1L && existing(store, date, dev, auditProbe) == null && verifyTransactionExists(store, txId, date, dev) == null) {
                 throw IllegalStateException("Ledger insert returned -1 without an existing credit row")
             }
         }.exceptionOrNull()

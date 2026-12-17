@@ -643,8 +643,26 @@ object HydrationManager {
             val db = StrictRecordsLocalDb.getInstance(context)
             val sdb = db.writableDatabase
 
-            // Persist local submission as PENDING_VALIDATION
+            // Persist local submission as PENDING_VALIDATION and mirror to EvidencePipelineRepository
             val nowMs = System.currentTimeMillis().toString()
+            runCatching {
+                PersistentUploadQueueManager.enqueueSubmission(
+                    context = context,
+                    db = db,
+                    submissionId = submissionId,
+                    activityId = slotId,
+                    taskType = "HYDRATION",
+                    date = date,
+                    category = "HYDRATION",
+                    description = "Hourly hydration check ($slotId)",
+                    fileBytes = afterFile.readBytes(),
+                    fileName = afterFile.name,
+                    existingFilePath = afterFile.absolutePath,
+                    evidenceId = "ev_$submissionId",
+                    allowDerivativePreview = true,
+                    scheduleNow = false
+                )
+            }
             val cvSub = ContentValues().apply {
                 put("submission_id", submissionId)
                 put("account_id", "user_lok")
@@ -932,6 +950,31 @@ object HydrationManager {
                     submissionId
                 )
             )
+            runCatching {
+                if (submitSuccess) {
+                    EvidencePipelineRepository.recordServerAcknowledgement(
+                        context = context,
+                        submissionId = submissionId,
+                        ackString = "hydration_backend:$submissionId",
+                        ackIso = db.nowIso(),
+                        ackMs = System.currentTimeMillis()
+                    )
+                    EvidencePipelineRepository.queueAiAnalysisIfAcknowledged(context, submissionId, decision.provider.ifBlank { "BACKEND_GEMMA" })
+                    EvidencePipelineRepository.completePipelineAfterAi(
+                        context = context,
+                        submissionId = submissionId,
+                        finalQueueState = PersistentUploadQueueManager.States.MANUAL_REVIEW,
+                        pointsAwarded = 0,
+                        pointsTxStatus = "PENDING",
+                        aiProvider = decision.provider,
+                        aiScore = null,
+                        aiReason = decision.explanation,
+                        resultRef = "hydration:$submissionId"
+                    )
+                } else {
+                    EvidenceProcessingManager.enqueueWorkManagerJob(context, submissionId, replaceExisting = false)
+                }
+            }
 
             analysisJobs[slotId] = WaterAnalysisJob(
                 slotId = slotId,
@@ -1137,6 +1180,19 @@ object HydrationManager {
 
             ProofNotificationHelper.notifyApproved(context, db, resolvedSubId, date, slotId, resolvedSubId, 1)
             clearDraft(context)
+            runCatching {
+                EvidencePipelineRepository.completePipelineAfterAi(
+                    context = context,
+                    submissionId = resolvedSubId,
+                    finalQueueState = PersistentUploadQueueManager.States.COMPLETED,
+                    pointsAwarded = 1,
+                    pointsTxStatus = "CREDITED",
+                    aiProvider = if (manualOverride) "User_Confirmed" else "Gemma_Vision_Confirmed",
+                    aiScore = 1,
+                    aiReason = "Confirmed $safeGlasses glass ($safeMl ml, $containerType)",
+                    resultRef = txId
+                )
+            }
 
             val job = analysisJobs[slotId]
             if (job != null) {
@@ -1349,6 +1405,24 @@ object HydrationManager {
                 "UPDATE hydration_hourly_slots SET status = 'PENDING_VALIDATION', submission_id = ?, updated_at = ? WHERE slot_id = ?",
                 arrayOf(submissionId, nowMs, slotId)
             )
+            runCatching {
+                PersistentUploadQueueManager.enqueueSubmission(
+                    context = context,
+                    db = db,
+                    submissionId = submissionId,
+                    activityId = slotId,
+                    taskType = "HYDRATION",
+                    date = date,
+                    category = "HYDRATION",
+                    description = "Live Drinking Capture ($containerType, $slotId)",
+                    fileBytes = validFiles.first().readBytes(),
+                    fileName = validFiles.first().name,
+                    existingFilePath = validFiles.first().absolutePath,
+                    evidenceId = "ev_$submissionId",
+                    allowDerivativePreview = true,
+                    scheduleNow = false
+                )
+            }
 
             onProgress("Saved locally — ${validFiles.size} frames persisted ($submissionId).")
             val b64Arr = org.json.JSONArray()
@@ -1452,6 +1526,11 @@ object HydrationManager {
                     "UPDATE hydration_submissions SET status = 'LOCATION_REQUIRED', location_status = 'UNAVAILABLE', upload_status = ?, points_awarded = 0, updated_at = ? WHERE submission_id = ?",
                     arrayOf(if (uploadedOk) "COMPLETED" else "SAVED_OFFLINE", System.currentTimeMillis().toString(), submissionId)
                 )
+                if (!uploadedOk) {
+                    runCatching {
+                        EvidenceProcessingManager.enqueueWorkManagerJob(context, submissionId, replaceExisting = false)
+                    }
+                }
                 onProgress("Database saved — LOCATION_REQUIRED (GPS unavailable). Points processed — 0 pts.")
                 return@withContext Result.success(
                     GemmaHydrationDecision(
@@ -1496,6 +1575,9 @@ object HydrationManager {
                     )
                 }
                 onProgress("Waiting for PC server — ${serverUnreachableReason ?: "unreachable"}. Running on-device Gemma AI analysis…")
+                runCatching {
+                    EvidenceProcessingManager.enqueueWorkManagerJob(context, submissionId, replaceExisting = false)
+                }
                 val offlineJson = runCatching {
                     OnDeviceAiFallback.validateHydrationPhotosOffline(
                         context = context,
@@ -1671,6 +1753,34 @@ object HydrationManager {
                 updatedAtMs = System.currentTimeMillis(),
                 errorMessage = liveDecision.errorMessage
             )
+            runCatching {
+                if (uploadedOk) {
+                    EvidencePipelineRepository.recordServerAcknowledgement(
+                        context = context,
+                        submissionId = submissionId,
+                        ackString = "hydration_live:$submissionId",
+                        ackIso = db.nowIso(),
+                        ackMs = System.currentTimeMillis()
+                    )
+                    EvidencePipelineRepository.queueAiAnalysisIfAcknowledged(context, submissionId, "Gemma_Vision")
+                }
+                val finalQueueState = when (mappedStatus) {
+                    HydrationValidationStatus.APPROVED -> PersistentUploadQueueManager.States.COMPLETED
+                    HydrationValidationStatus.REJECTED -> PersistentUploadQueueManager.States.REJECTED
+                    else -> PersistentUploadQueueManager.States.MANUAL_REVIEW
+                }
+                EvidencePipelineRepository.completePipelineAfterAi(
+                    context = context,
+                    submissionId = submissionId,
+                    finalQueueState = finalQueueState,
+                    pointsAwarded = if (mappedStatus == HydrationValidationStatus.APPROVED) 1 else 0,
+                    pointsTxStatus = if (mappedStatus == HydrationValidationStatus.APPROVED) "CREDITED" else "ZERO_POINTS_COMMITTED",
+                    aiProvider = "Gemma_Vision",
+                    aiScore = null,
+                    aiReason = explanation,
+                    resultRef = "hydration_live:$submissionId"
+                )
+            }
             return@withContext Result.success(liveDecision)
         } catch (e: Exception) {
             Log.e(TAG, "submitLiveDrinkingAndValidate error: ${e.message}", e)
@@ -1679,5 +1789,41 @@ object HydrationManager {
             }
             return@withContext Result.failure(e)
         }
+    }
+
+    /**
+     * Background worker dispatch for Stage 5-7 of an acknowledged Hydration submission.
+     */
+    internal fun reconcileQueuedSubmission(
+        context: Context,
+        record: PersistentUploadQueueManager.QueuedUploadRecord,
+        job: AiAnalysisJobRecord
+    ) {
+        val app = context.applicationContext
+        val db = StrictRecordsLocalDb.getInstance(app)
+        val existingRow = runCatching {
+            db.readableDatabase.rawQuery(
+                "SELECT status, points_awarded, gemma_response_json FROM hydration_submissions WHERE submission_id = ? LIMIT 1",
+                arrayOf(record.submissionId)
+            ).use { c ->
+                if (c.moveToFirst()) Triple(c.getString(0).orEmpty(), c.getInt(1), c.getString(2).orEmpty()) else null
+            }
+        }.getOrNull()
+        val finalState = when (existingRow?.first?.uppercase(Locale.US)) {
+            "APPROVED" -> PersistentUploadQueueManager.States.COMPLETED
+            "REJECTED" -> PersistentUploadQueueManager.States.REJECTED
+            else -> PersistentUploadQueueManager.States.MANUAL_REVIEW
+        }
+        EvidencePipelineRepository.completePipelineAfterAi(
+            context = app,
+            submissionId = record.submissionId,
+            finalQueueState = finalState,
+            pointsAwarded = existingRow?.second ?: 0,
+            pointsTxStatus = if ((existingRow?.second ?: 0) > 0) "CREDITED" else "PENDING",
+            aiProvider = job.modelProvider,
+            aiScore = null,
+            aiReason = "Hydration evidence synchronized",
+            resultRef = "hydration:${record.submissionId}"
+        )
     }
 }

@@ -29,6 +29,7 @@ cloud_points/.env
 !/AUDIT_TEST_PLAN.md
 !/PRE_BETA_AUDIT_REPORT.md
 !/firestore.rules
+!/firestore.indexes.json
 !/admin/
 !/core/
 !/windows/

@@ -482,44 +482,77 @@ service cloud.firestore {
              isOptionalNumberRange(data, 'reset_generation', 0, 1000000);
     }
 
-    function isValidEvidenceStoragePath(pathVal) {
+    function isValidEvidenceStoragePath(data, pathVal) {
       return pathVal is string &&
              pathVal.size() <= 512 &&
              !pathVal.matches(".*\\.\\..*") &&
              (
                pathVal == "" ||
                pathVal.matches("^evidence/[A-Za-z0-9._-]+/.*") ||
-               pathVal.matches("^on_device_gemma/.*")
+               pathVal.matches("^on_device_gemma/.*") ||
+               (
+                 pathVal.matches("^firestore_inline/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$") &&
+                 data.get('storage_mode', '') in ['firestore_inline', 'firestore_inline_spark'] &&
+                 ('inline_payload_b64' in data || 'inline_preview_b64' in data)
+               )
              );
+    }
+
+    function isOptionalNullableStringOrTimestamp(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             data[field] is timestamp ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
     }
 
     function isValidEvidenceDoc(data) {
       let allowed = [
         'entity_table', 'entity_key', 'operation_id', 'source_device_id',
-        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'owner_uid', 'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
         'server_updated_at', 'updated_at', 'created_at',
-        'evidence_id', 'submission_id', 'activity_id', 'session_id',
-        'task_category', 'task_type', 'task_code', 'slot_id',
-        'evidence_date', 'date', 'storage_path', 'download_url',
+        'evidence_id', 'submission_id', 'batch_id', 'activity_id', 'session_id',
+        'verification_session_id', 'device_id', 'task_category', 'category',
+        'task_type', 'task_code', 'task_title', 'slot_id', 'evidence_type',
+        'direction', 'challenge_direction', 'evidence_date', 'date',
+        'capture_timestamp', 'timezone', 'storage_path', 'download_url',
         'file_name', 'mime_type', 'file_size_bytes', 'sha256_checksum',
         'sha256_hash', 'validation_status', 'ai_validation_status',
         'evaluator_output', 'points_awarded', 'hourly_occurrence_id',
         'notes', 'reviewed_at', 'reviewed_by', 'submitted_at',
-        'decision', 'reason_note'
+        'decision', 'reason_note', 'upload_provider', 'storage_mode',
+        'sync_fidelity', 'payload_format', 'inline_payload_b64',
+        'inline_preview_b64', 'original_byte_size', 'stored_byte_size',
+        'original_sha256', 'derivative_sha256', 'transformation_type',
+        'acknowledged_at', 'acknowledged_at_ms', 'analysis_job_id',
+        'analysis_state', 'analysis_provider', 'analysis_requested_at',
+        'analysis_completed_at'
       ];
       return hasOnlyAllowedFields(data, allowed) &&
              isValidSyncEnvelope(data) &&
+             isValidOptionalString(data, 'owner_uid', 1, 128) &&
              isValidOptionalString(data, 'evidence_id', 0, 240) &&
              isValidOptionalString(data, 'submission_id', 0, 240) &&
+             isValidNullableString(data, 'batch_id', 0, 240) &&
              isValidOptionalString(data, 'activity_id', 0, 128) &&
              isValidOptionalString(data, 'session_id', 0, 128) &&
+             isValidNullableString(data, 'verification_session_id', 0, 128) &&
+             isValidNullableString(data, 'device_id', 0, 128) &&
              isValidOptionalString(data, 'task_category', 0, 80) &&
+             isValidNullableString(data, 'category', 0, 80) &&
              isValidOptionalString(data, 'task_type', 0, 80) &&
              isValidNullableString(data, 'task_code', 0, 80) &&
+             isValidNullableString(data, 'task_title', 0, 200) &&
              isValidNullableString(data, 'slot_id', 0, 128) &&
+             isValidNullableString(data, 'evidence_type', 0, 80) &&
+             isValidNullableString(data, 'direction', 0, 40) &&
+             isValidNullableString(data, 'challenge_direction', 0, 40) &&
              isValidOptionalString(data, 'evidence_date', 0, 32) &&
              isValidOptionalString(data, 'date', 0, 32) &&
-             (!('storage_path' in data) || isValidEvidenceStoragePath(data.storage_path)) &&
+             isOptionalNullableStringOrTimestamp(data, 'capture_timestamp', 0, 64) &&
+             isValidNullableString(data, 'timezone', 0, 64) &&
+             (!('storage_path' in data) || isValidEvidenceStoragePath(data, data.storage_path)) &&
              isValidOptionalUrlOrEmpty(data, 'download_url') &&
              isValidOptionalString(data, 'file_name', 0, 256) &&
              isValidOptionalString(data, 'mime_type', 0, 100) &&
@@ -536,21 +569,35 @@ service cloud.firestore {
              isOptionalNumberRange(data, 'points_awarded', -100000, 100000) &&
              isValidOptionalString(data, 'hourly_occurrence_id', 0, 128) &&
              isValidOptionalString(data, 'notes', 0, 2000) &&
-             (
-               !('reviewed_at' in data) ||
-               data.reviewed_at == null ||
-               data.reviewed_at is timestamp ||
-               (data.reviewed_at is string && data.reviewed_at.size() <= 64)
-             ) &&
+             isOptionalNullableStringOrTimestamp(data, 'reviewed_at', 0, 64) &&
              isValidNullableString(data, 'reviewed_by', 0, 128) &&
-             (
-               !('submitted_at' in data) ||
-               data.submitted_at == null ||
-               data.submitted_at is timestamp ||
-               (data.submitted_at is string && data.submitted_at.size() <= 64)
-             ) &&
+             isOptionalNullableStringOrTimestamp(data, 'submitted_at', 0, 64) &&
              isValidNullableString(data, 'decision', 0, 64) &&
-             isValidNullableString(data, 'reason_note', 0, 2000);
+             isValidNullableString(data, 'reason_note', 0, 2000) &&
+             isValidNullableString(data, 'upload_provider', 0, 40) &&
+             isValidNullableString(data, 'storage_mode', 0, 40) &&
+             (!('sync_fidelity' in data) || data.sync_fidelity in ['ORIGINAL_EVIDENCE_SYNCED', 'INLINE_PREVIEW_SYNCED']) &&
+             isValidNullableString(data, 'payload_format', 0, 64) &&
+             (!('inline_payload_b64' in data) || (data.inline_payload_b64 is string && data.inline_payload_b64.size() <= 750000)) &&
+             (!('inline_preview_b64' in data) || (data.inline_preview_b64 is string && data.inline_preview_b64.size() <= 750000)) &&
+             isOptionalNumberRange(data, 'original_byte_size', 0, 524288000) &&
+             isOptionalNumberRange(data, 'stored_byte_size', 0, 524288000) &&
+             isValidNullableString(data, 'original_sha256', 0, 128) &&
+             isValidNullableString(data, 'derivative_sha256', 0, 128) &&
+             isValidNullableString(data, 'transformation_type', 0, 64) &&
+             isOptionalNullableStringOrTimestamp(data, 'acknowledged_at', 0, 64) &&
+             (!('acknowledged_at_ms' in data) || data.acknowledged_at_ms == null || (data.acknowledged_at_ms is number && data.acknowledged_at_ms >= 0 && data.acknowledged_at_ms <= 9999999999999)) &&
+             isValidNullableString(data, 'analysis_job_id', 0, 240) &&
+             isValidNullableString(data, 'analysis_state', 0, 64) &&
+             isValidNullableString(data, 'analysis_provider', 0, 80) &&
+             isOptionalNullableStringOrTimestamp(data, 'analysis_requested_at', 0, 64) &&
+             isOptionalNullableStringOrTimestamp(data, 'analysis_completed_at', 0, 64);
+    }
+
+    function isInlinePayloadModifiedOnUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'inline_payload_b64', 'inline_preview_b64'
+      ]);
     }
 
     function isValidStrictSession(data) {
@@ -912,6 +959,42 @@ service cloud.firestore {
              isOptionalMap(data, 'result', 32);
     }
 
+    function isValidCoinSettlementDoc(data, settlementId) {
+      let allowed = [
+        'entity_table', 'entity_key', 'operation_id', 'source_device_id',
+        'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
+        'server_updated_at', 'updated_at', 'created_at',
+        'settlement_id', 'user_uid', 'closing_local_date', 'timezone',
+        'eligible_tx_ids', 'newly_eligible_points', 'previous_remainder',
+        'total_points_settled', 'conversion_threshold', 'whole_coins_generated',
+        'new_remainder', 'resulting_spendable_balance',
+        'resulting_lifetime_coins_earned', 'status', 'commit_timestamp_ms',
+        'committed_at', 'backend_acknowledged'
+      ];
+      return hasOnlyAllowedFields(data, allowed) &&
+             isValidSyncEnvelope(data) &&
+             ('settlement_id' in data) &&
+             data.settlement_id == settlementId &&
+             validStringLength(data, 'settlement_id', 1, 180) &&
+             validStringLength(data, 'user_uid', 1, 128) &&
+             validStringLength(data, 'closing_local_date', 8, 16) &&
+             validStringLength(data, 'timezone', 1, 64) &&
+             (!('eligible_tx_ids' in data) || isValidList(data.eligible_tx_ids, 200)) &&
+             isOptionalNumberRange(data, 'newly_eligible_points', 0, 10000000) &&
+             isOptionalNumberRange(data, 'previous_remainder', 0, 10000000) &&
+             isOptionalNumberRange(data, 'total_points_settled', 0, 10000000) &&
+             isOptionalNumberRange(data, 'conversion_threshold', 1, 100000) &&
+             isOptionalNumberRange(data, 'whole_coins_generated', 0, 1000000) &&
+             isOptionalNumberRange(data, 'new_remainder', 0, 100000) &&
+             isOptionalNumberRange(data, 'resulting_spendable_balance', 0, 10000000) &&
+             isOptionalNumberRange(data, 'resulting_lifetime_coins_earned', 0, 10000000) &&
+             ('status' in data) &&
+             data.status in ['SETTLED', 'SETTLEMENT_PENDING'] &&
+             isOptionalNumberRange(data, 'commit_timestamp_ms', 0, 9999999999999) &&
+             isOptionalStringOrTimestamp(data, 'committed_at', 0, 64) &&
+             isOptionalBool(data, 'backend_acknowledged');
+    }
+
     function isValidPreferenceDoc(data) {
       let allowed = [
         'entity_table', 'entity_key', 'operation_id', 'source_device_id',
@@ -1096,8 +1179,36 @@ service cloud.firestore {
       // -----------------------------------------------------------------------
       match /evidence/{evidenceId} {
         allow read: if isWorkspaceAuthorized(workspaceId);
-        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
-                                 isValidEvidenceDoc(request.resource.data);
+        allow create: if isWorkspaceAuthorized(workspaceId) &&
+                         isValidEvidenceDoc(request.resource.data) &&
+                         (
+                           !(
+                             'owner_uid' in request.resource.data ||
+                             'inline_payload_b64' in request.resource.data ||
+                             'inline_preview_b64' in request.resource.data
+                           ) ||
+                           (
+                             'owner_uid' in request.resource.data &&
+                             request.resource.data.owner_uid == request.auth.uid
+                           )
+                         );
+        allow update: if isWorkspaceAuthorized(workspaceId) &&
+                         isValidEvidenceDoc(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['evidence_id', 'submission_id']) &&
+                         (
+                           (
+                             !('owner_uid' in resource.data) &&
+                             (!('owner_uid' in request.resource.data) || request.resource.data.owner_uid == request.auth.uid)
+                           ) ||
+                           areImmutableFieldsUnchanged(['owner_uid'])
+                         ) &&
+                         (
+                           !isInlinePayloadModifiedOnUpdate() ||
+                           (
+                             'owner_uid' in request.resource.data &&
+                             request.resource.data.owner_uid == request.auth.uid
+                           )
+                         );
         allow delete: if isWorkspaceOwner(workspaceId);
       }
 
@@ -1457,6 +1568,22 @@ service cloud.firestore {
                                  isValidSyncedWorkspaceRecord(request.resource.data) &&
                                  (!('child_uid' in request.resource.data) || request.resource.data.child_uid == workspaceId);
         allow delete: if isWorkspaceOwner(workspaceId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: coin_settlements/{settlementId} (Idempotent EOD Settlement)
+      // -----------------------------------------------------------------------
+      match /coin_settlements/{settlementId} {
+        allow get, list: if isWorkspaceAuthorized(workspaceId);
+        allow create: if isWorkspaceAuthorized(workspaceId) &&
+                         isValidCoinSettlementDoc(request.resource.data, settlementId);
+        allow update: if isWorkspaceAuthorized(workspaceId) &&
+                         isValidCoinSettlementDoc(request.resource.data, settlementId) &&
+                         areImmutableFieldsUnchanged([
+                           'settlement_id', 'user_uid', 'closing_local_date',
+                           'whole_coins_generated', 'new_remainder', 'total_points_settled'
+                         ]);
+        allow delete: if false;
       }
     }
 

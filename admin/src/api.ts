@@ -104,15 +104,23 @@ export async function verifyAdminSession(token: string): Promise<AdminSession> {
   return api<AdminSession>("/api/admin/session", token);
 }
 
-export async function fetchAuthorizedEvidenceBlob(
+export type AuthorizedEvidenceFileResult = {
+  url: string;
+  syncFidelity: string;
+  evidenceId: string;
+};
+
+export async function fetchAuthorizedEvidenceFile(
   token: string,
   childUid: string,
   evidenceId: string,
   storagePath?: string,
-): Promise<string> {
+): Promise<AuthorizedEvidenceFileResult> {
   const params = new URLSearchParams({ childUid });
-  if (evidenceId) params.set("evidenceId", evidenceId);
-  if (storagePath) params.set("path", storagePath);
+  const cleanEvidenceId = evidenceId.trim();
+  const cleanPath = (storagePath || "").trim();
+  if (cleanEvidenceId) params.set("evidenceId", cleanEvidenceId);
+  if (cleanPath) params.set("path", cleanPath);
   const response = await fetch(`${base}/api/evidence-file?${params.toString()}`, {
     headers: { Authorization: "Bearer " + token },
     credentials: "omit",
@@ -123,5 +131,19 @@ export async function fetchAuthorizedEvidenceBlob(
     throw new Error(err?.message || err?.error || "Could not load evidence file.");
   }
   const blob = await response.blob();
-  return URL.createObjectURL(blob);
+  return {
+    url: URL.createObjectURL(blob),
+    syncFidelity: response.headers.get("X-StrictRecords-Sync-Fidelity") || "",
+    evidenceId: response.headers.get("X-StrictRecords-Evidence-Id") || cleanEvidenceId,
+  };
+}
+
+export async function fetchAuthorizedEvidenceBlob(
+  token: string,
+  childUid: string,
+  evidenceId: string,
+  storagePath?: string,
+): Promise<string> {
+  const result = await fetchAuthorizedEvidenceFile(token, childUid, evidenceId, storagePath);
+  return result.url;
 }

@@ -15,14 +15,25 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 /**
- * Live Evidence Processing & AI Validation Tracker Dialog.
- * Hosts the rectangular [ImageUploadProgressPanel] with:
- * - Real byte-accurate overall + per-image upload progress
- * - OOM-safe sampled thumbnails, explicit transfer states, and per-image Retry
- * - Separate 7-stage analysis & points ledger progress indicator
- * - Non-destructive "Run in Background" so active submissions are never cancelled/lost.
+ * Live Evidence Processing & 7-Stage Pipeline Tracker Dialog (R3, R5, R6).
+ *
+ * Observes [EvidencePipelineRepository.recordsFlow] live while open (with guaranteed
+ * cleanup in [AlertDialog.setOnDismissListener]) and hosts [ImageUploadProgressPanel]
+ * with:
+ * - Determinate byte transfer progress (Cloud Storage/Proxy) vs indeterminate Firestore atomic write states
+ * - `syncFidelity` badge (`ORIGINAL_EVIDENCE_SYNCED` vs `INLINE_PREVIEW_SYNCED`)
+ * - All 7 `PipelineStage` rows with per-stage timestamps, retry info, and sanitized errors
+ * - Expandable [UploadDiagnosticsPanelView]
+ * - Non-destructive "Continue in Background" so active submissions are never cancelled/lost.
  */
 class EvidenceProcessingTrackerDialog(
     private val context: Context,
@@ -31,6 +42,8 @@ class EvidenceProcessingTrackerDialog(
 
     private val handler = Handler(Looper.getMainLooper())
     private var dialog: AlertDialog? = null
+    private var collectScope: CoroutineScope? = null
+    private var collectJob: Job? = null
 
     private lateinit var progressPanel: ImageUploadProgressPanel
     private val verdictContainer = LinearLayout(context)
@@ -89,7 +102,7 @@ class EvidenceProcessingTrackerDialog(
             }
         }
         titleCol.addView(TextView(context).apply {
-            text = "Evidence Upload & Analysis Tracker"
+            text = "Evidence Upload & 7-Stage Tracker"
             textSize = EverydayTropicalTheme.Typography.METADATA_SP
             typeface = EverydayTropicalTheme.sansBold(context)
             setTextColor(Color.parseColor(p.green))
@@ -116,11 +129,11 @@ class EvidenceProcessingTrackerDialog(
         }
         root.addView(verdictContainer)
 
-        // Rectangular Byte-Accurate Upload + 7-Stage Analysis Panel
+        // Rectangular 7-Stage Pipeline + Transport Progress + Diagnostics Panel
         progressPanel = ImageUploadProgressPanel(
             context = context,
             onRetryImage = { targetSubId ->
-                PersistentUploadQueueManager.retrySingleImage(context, targetSubId)
+                EvidencePipelineRepository.manualRetry(context, targetSubId)
                 refreshFromStores()
             },
             onRetryBatch = { batchId ->
@@ -197,23 +210,45 @@ class EvidenceProcessingTrackerDialog(
             PersistentUploadQueueManager.removeListener(queueListener)
             EvidenceProcessingManager.removeListener(recordListener)
             EvidenceProcessingManager.removeProgressListener(progressListener)
+            collectJob?.cancel()
+            collectJob = null
+            collectScope?.cancel()
+            collectScope = null
         }
 
         PersistentUploadQueueManager.addListener(queueListener)
         EvidenceProcessingManager.addListener(recordListener)
         EvidenceProcessingManager.addProgressListener(progressListener)
 
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        collectScope = scope
+        collectJob = scope.launch {
+            EvidencePipelineRepository.recordsFlow.collectLatest { allRecords ->
+                val relevant = allRecords.filter {
+                    it.submissionId == submissionId ||
+                        (trackedBatchId.isNotBlank() && it.batchId == trackedBatchId)
+                }
+                if (relevant.isNotEmpty()) {
+                    refreshFromStores(relevant)
+                }
+            }
+        }
+
+        EvidencePipelineRepository.refreshFromDb(context)
         refreshFromStores()
         dialog?.show()
     }
 
-    private fun refreshFromStores() {
+    private fun refreshFromStores(preloadedRecords: List<EvidencePipelineRecord>? = null) {
+        val pipelineRecords = preloadedRecords ?: EvidencePipelineRepository.getAllRecords(context).filter {
+            it.submissionId == submissionId || (trackedBatchId.isNotBlank() && it.batchId == trackedBatchId)
+        }
         val snapshot = PersistentUploadQueueManager.getBatchSnapshot(context, trackedBatchId)
             ?: PersistentUploadQueueManager.getBatchSnapshot(context, submissionId)
         if (snapshot != null) {
             trackedBatchId = snapshot.batchId
-            progressPanel.render(snapshot)
-            renderVerdictIfReady(snapshot)
+            progressPanel.render(snapshot, pipelineRecords)
+            renderVerdictIfReady(snapshot, pipelineRecords.firstOrNull())
             btnClose.text = if (snapshot.hasActiveWork) "Continue in Background" else "Done"
             return
         }
@@ -254,12 +289,15 @@ class EvidenceProcessingTrackerDialog(
             evidenceRecordsById = mapOf(ev.submissionId to ev),
             isNetworkAvailable = HardwareDeviceVerifier.isNetworkOrWifiAvailable(context)
         ) ?: return
-        progressPanel.render(fallbackSnap)
-        renderVerdictIfReady(fallbackSnap)
+        progressPanel.render(fallbackSnap, pipelineRecords)
+        renderVerdictIfReady(fallbackSnap, pipelineRecords.firstOrNull())
         btnClose.text = if (fallbackSnap.hasActiveWork) "Continue in Background" else "Done"
     }
 
-    private fun renderVerdictIfReady(snapshot: BatchUploadProgressSnapshot) {
+    private fun renderVerdictIfReady(
+        snapshot: BatchUploadProgressSnapshot,
+        primaryRecord: EvidencePipelineRecord?
+    ) {
         val p = EverydayTropicalTheme.palette(context)
         val showVerdict = snapshot.verdictState in setOf(
             PersistentUploadQueueManager.States.APPROVED,
@@ -311,6 +349,9 @@ class EvidenceProcessingTrackerDialog(
         val firstScore = snapshot.items.firstOrNull { it.aiScore != null }?.aiScore
         if (firstScore != null) details.append("AI Score: $firstScore\n")
         if (snapshot.aiReason.isNotBlank()) details.append("Reason: ${snapshot.aiReason}\n")
+        if (primaryRecord?.aiJob != null) {
+            details.append("AI Job: ${primaryRecord.aiJob.jobId} (${primaryRecord.aiJob.processingState})\n")
+        }
         if (snapshot.pointsTransactionStatus.isNotBlank()) details.append("Points Ledger: ${snapshot.pointsTransactionStatus}")
 
         card.addView(TextView(context).apply {

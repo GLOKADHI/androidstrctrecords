@@ -1,5 +1,6 @@
 import type { Firestore, QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { cleanEmail } from "./firebaseAdmin.js";
+import { summarizeInlineEvidenceFields } from "./inlineEvidence.js";
 
 export const REQUESTS_COLLECTION = "strictrecordsParentAccessRequests";
 export const LINKS_COLLECTION = "strictrecordsParentChildLinks";
@@ -135,7 +136,7 @@ export function stripSensitiveFields<T>(value: T): T {
       if (SENSITIVE_KEY_PATTERN.test(k)) continue;
       clean[k] = stripSensitiveFields(v);
     }
-    return clean as T;
+    return summarizeInlineEvidenceFields(clean) as T;
   }
   return value;
 }

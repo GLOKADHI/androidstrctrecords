@@ -11,6 +11,12 @@ export type FormattedRecord = {
   metaChips: string[];
   storagePath: string;
   evidenceId: string;
+  hasPreviewImage: boolean;
+  syncFidelity?: string;
+  syncFidelityLabel?: string;
+  uploadProvider?: string;
+  acknowledgedAt?: string;
+  analysisState?: string;
 };
 
 const COLLECTION_TITLES: Record<string, string> = {
@@ -54,21 +60,9 @@ function cleanStr(v: unknown): string {
   return String(v).trim();
 }
 
-export function formatIstTimestamp(row: Record<string, unknown>): string | undefined {
-  const candidates = [
-    row.updated_at,
-    row.timestamp,
-    row.created_at,
-    row.submitted_at,
-    row.reviewed_at,
-    row.last_frame_at,
-    row.date,
-    row.tx_date,
-    row.schedule_date,
-  ];
-  for (const raw of candidates) {
-    const text = cleanStr(raw);
-    if (!text) continue;
+function formatIstDateOrMs(rawStr: unknown, rawMs?: unknown): string | undefined {
+  const text = cleanStr(rawStr);
+  if (text) {
     if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
     const ms = Date.parse(text);
     if (!Number.isNaN(ms)) {
@@ -85,7 +79,7 @@ export function formatIstTimestamp(row: Record<string, unknown>): string | undef
     }
     return text;
   }
-  const tsMs = typeof row.server_timestamp_ms === "number" ? row.server_timestamp_ms : Number(row.server_version_ms || 0);
+  const tsMs = typeof rawMs === "number" ? rawMs : Number(rawMs || 0);
   if (Number.isFinite(tsMs) && tsMs > 1_600_000_000_000) {
     return new Date(tsMs).toLocaleString("en-IN", {
       timeZone: "Asia/Kolkata",
@@ -99,6 +93,25 @@ export function formatIstTimestamp(row: Record<string, unknown>): string | undef
     });
   }
   return undefined;
+}
+
+export function formatIstTimestamp(row: Record<string, unknown>): string | undefined {
+  const candidates = [
+    row.updated_at,
+    row.timestamp,
+    row.created_at,
+    row.submitted_at,
+    row.reviewed_at,
+    row.last_frame_at,
+    row.date,
+    row.tx_date,
+    row.schedule_date,
+  ];
+  for (const raw of candidates) {
+    const formatted = formatIstDateOrMs(raw);
+    if (formatted) return formatted;
+  }
+  return formatIstDateOrMs("", row.server_timestamp_ms ?? row.server_version_ms);
 }
 
 function resolveTone(status: string): StatusTone {
@@ -194,6 +207,35 @@ export function formatStructuredRecord(
   if (typeof row.calories === "number") chips.push(`${row.calories} kcal`);
 
   const id = cleanStr(row.id || row.evidence_id || row.submission_id || row.event_id || row.entity_key) || String(index);
+  const storagePath = cleanStr(row.storage_path || row.evidence_ref);
+  const storageMode = cleanStr(row.storage_mode);
+  const hasPreviewImage =
+    Boolean(storagePath) ||
+    Boolean(row.has_inline_payload) ||
+    storageMode === "firestore_inline" ||
+    storageMode === "firestore_inline_spark";
+
+  const rawFidelity = cleanStr(row.sync_fidelity);
+  const syncFidelity =
+    rawFidelity ||
+    (storageMode === "firestore_inline_spark" && hasPreviewImage ? "INLINE_PREVIEW_SYNCED" : "");
+  const syncFidelityLabel =
+    syncFidelity === "ORIGINAL_EVIDENCE_SYNCED"
+      ? "Original Synced"
+      : syncFidelity === "INLINE_PREVIEW_SYNCED"
+        ? "Preview Only"
+        : undefined;
+
+  const uploadProvider =
+    cleanStr(row.upload_provider) ||
+    (storageMode === "firestore_inline" || storageMode === "firestore_inline_spark"
+      ? "FIRESTORE_INLINE"
+      : storagePath
+        ? "CLOUD_STORAGE"
+        : "");
+
+  const acknowledgedAt = formatIstDateOrMs(row.acknowledged_at, row.acknowledged_at_ms);
+  const analysisState = cleanStr(row.analysis_state || row.ai_validation_status);
 
   return {
     id,
@@ -204,12 +246,26 @@ export function formatStructuredRecord(
     tone,
     details,
     metaChips: chips.slice(0, 3),
-    storagePath: cleanStr(row.storage_path || row.evidence_ref),
-    evidenceId: cleanStr(row.submission_id || row.evidence_id || row.id),
+    storagePath,
+    evidenceId: cleanStr(row.id || row.submission_id || row.evidence_id),
+    hasPreviewImage,
+    syncFidelity: syncFidelity || undefined,
+    syncFidelityLabel,
+    uploadProvider: uploadProvider || undefined,
+    acknowledgedAt,
+    analysisState: analysisState || undefined,
   };
 }
 
-const SENSITIVE_KEYS = new Set(["password", "refresh_token", "api_key", "private_key", "client_email"]);
+const SENSITIVE_KEYS = new Set([
+  "password",
+  "refresh_token",
+  "api_key",
+  "private_key",
+  "client_email",
+  "inline_payload_b64",
+  "inline_preview_b64",
+]);
 
 export function extractStructuredFields(raw: Record<string, unknown>): Array<[string, string]> {
   const out: Array<[string, string]> = [];

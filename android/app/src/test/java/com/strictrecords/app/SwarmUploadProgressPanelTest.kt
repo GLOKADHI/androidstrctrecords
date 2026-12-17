@@ -2,6 +2,8 @@ package com.strictrecords.app
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -19,6 +21,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -36,7 +39,17 @@ class SwarmUploadProgressPanelTest {
         EverydayTropicalTheme.setMode(context, EverydayTropicalTheme.ThemeMode.LIGHT_SUMMER_DAY)
         db = StrictRecordsLocalDb.getInstance(context)
         EvidenceProcessingManager.ensureTable(db)
-        db.writableDatabase.execSQL("DELETE FROM ${PersistentUploadQueueManager.TABLE_NAME}")
+        db.writableDatabase.delete(PersistentUploadQueueManager.TABLE_NAME, null, null)
+        db.writableDatabase.delete(EvidenceProcessingManager.TABLE_STAGES, null, null)
+        db.writableDatabase.delete(EvidenceProcessingManager.TABLE_AI_JOBS, null, null)
+        MainActivityUploadProgressHooks.clearDismissedForTesting()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        cm.activeNetwork?.let { activeNet ->
+            val caps = ShadowNetworkCapabilities.newInstance()
+            Shadows.shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            Shadows.shadowOf(cm).setNetworkCapabilities(activeNet, caps)
+        }
+        EvidencePipelineRepository.refreshFromDb(context)
         db.writableDatabase.execSQL(
             """
             INSERT OR REPLACE INTO device_registration (
@@ -66,6 +79,7 @@ class SwarmUploadProgressPanelTest {
 
     @After
     fun teardown() {
+        MainActivityUploadProgressHooks.clearDismissedForTesting()
         ProofNotificationHelper.setTestingHooks(null, useMemoryDedup = false)
         StrictRecordsLocalDb.resetForTesting()
     }
@@ -375,7 +389,8 @@ class SwarmUploadProgressPanelTest {
         // Check Dark Mode renders cleanly too
         EverydayTropicalTheme.setMode(context, EverydayTropicalTheme.ThemeMode.DARK_TROPICAL_MONSOON)
         panel.render(failedSnap)
-        assertNotNull(panel.findViewWithTag<View>("sr_analysis_stage_COMPLETED"))
+        assertNotNull(panel.findViewWithTag<View>("sr_pipeline_stage_UPLOADING_WRITING_EVIDENCE"))
+        assertNotNull(panel.findViewWithTag<View>("sr_pipeline_stage_SAVING_RESULTS_AND_SYNCING"))
 
         // Verify navigation-persistent banner appears when active submission exists in SQLite
         db.writableDatabase.insertWithOnConflict(
@@ -394,6 +409,7 @@ class SwarmUploadProgressPanelTest {
                 put("upload_offset", 512_000L)
                 put("state", PersistentUploadQueueManager.States.UPLOADING)
                 put("analysis_stage", AnalysisStage.UPLOADING_IMAGES.name)
+                put("pipeline_stage", PipelineStage.UPLOADING_WRITING_EVIDENCE.name)
             },
             android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE
         )
@@ -403,7 +419,7 @@ class SwarmUploadProgressPanelTest {
         assertEquals(View.VISIBLE, banner.visibility)
         assertTrue(MainActivityUploadProgressHooks.hasActiveSubmission(context))
         val stageLabel = banner.findViewWithTag<TextView>("sr_banner_stage_label")
-        assertTrue(stageLabel.text.toString().contains("Uploading images"))
+        assertTrue(stageLabel.text.toString().contains("Uploading / Writing Evidence"))
     }
 
     @Test
@@ -655,5 +671,439 @@ class SwarmUploadProgressPanelTest {
         assertFalse(MainActivityUploadProgressHooks.isBannerCollapsed(banner))
         assertNotNull(banner.findViewWithTag<View>("sr_banner_progress_bar"))
         assertNotNull(banner.findViewWithTag<View>("sr_banner_error_label"))
+    }
+
+    @Test
+    fun firestoreInlineVsCloudStorage_transportProgressSeparationIsStrict() {
+        val subId = "wk_sub_20261216_3ce369cecbd4"
+        val evId = "wk_ev_20261216_737d72a4fb0a"
+        val jpegBytes = ByteArray(48_029) { idx -> if (idx < 3) byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())[idx] else (idx % 251).toByte() }
+        PersistentUploadQueueManager.enqueueSubmission(
+            context = context,
+            db = db,
+            submissionId = subId,
+            activityId = "act_wakeup_2026-12-16",
+            taskType = "WAKE_UP_HEAD_POSE_CHALLENGE",
+            date = "2026-12-16",
+            category = "WAKE_UP",
+            description = "Wake-Up LEFT",
+            fileBytes = jpegBytes,
+            fileName = "wk_ev_20261216_737d72a4fb0a.jpg",
+            evidenceId = evId,
+            direction = "LEFT",
+            scheduleNow = false
+        )
+
+        EvidencePipelineRepository.transitionStage(context, subId, PipelineStage.PREPARING_EVIDENCE, StageStatus.COMPLETED)
+        EvidencePipelineRepository.transitionStage(context, subId, PipelineStage.UPLOADING_WRITING_EVIDENCE, StageStatus.IN_PROGRESS)
+        EvidencePipelineRepository.updateTransportProgress(
+            context = context,
+            submissionId = subId,
+            provider = UploadProvider.FIRESTORE_INLINE,
+            bytesTransferred = 0L,
+            totalBytes = 48_029L,
+            firestoreOpState = FirestoreWriteOpState.WRITING_EVIDENCE,
+            syncFidelity = FirestoreInlineEvidenceCodec.SYNC_FIDELITY_ORIGINAL,
+            fullOriginalUploaded = true
+        )
+
+        val writingSnap = PersistentUploadQueueManager.getBatchSnapshot(context, subId)!!
+        val writingPipe = EvidencePipelineRepository.getAllRecords(context)
+        val panel = ImageUploadProgressPanel(context)
+        panel.render(writingSnap, writingPipe)
+
+        val overallBar = panel.findViewWithTag<ProgressBar>("sr_overall_upload_progress_bar")
+        val itemBar = panel.findViewWithTag<ProgressBar>("sr_upload_item_bar_$subId")
+        val overallLabel = panel.findViewWithTag<TextView>("sr_overall_upload_bytes_label")
+        assertTrue(overallBar.isIndeterminate)
+        assertTrue(itemBar.isIndeterminate)
+        assertTrue(overallLabel.text.toString().contains("Writing evidence"))
+        assertFalse(overallLabel.text.toString().contains("%"))
+
+        val host = LinearLayout(context)
+        val banner = MainActivityUploadProgressHooks.attachPersistentUploadProgressBanner(context, host, 0)
+        val bannerBar = banner.findViewWithTag<ProgressBar>("sr_banner_progress_bar")
+        assertTrue(bannerBar.isIndeterminate)
+        assertFalse(banner.findViewWithTag<TextView>("sr_banner_title").text.toString().contains("%"))
+
+        // Failed FIRESTORE_INLINE banner must NOT append fake "0%" to titleText
+        db.writableDatabase.update(
+            PersistentUploadQueueManager.TABLE_NAME,
+            ContentValues().apply {
+                put("state", PersistentUploadQueueManager.States.UPLOAD_RETRY_PENDING)
+                put("failure_kind", UploadFailureKind.FIRESTORE_PERMISSION_DENIED.name)
+                put("retry_required", 1)
+                put("last_upload_error", "FAILED: ${ImageUploadTelemetry.MSG_FIRESTORE_PERMISSION_DENIED}")
+            },
+            "submission_id = ?",
+            arrayOf(subId)
+        )
+        MainActivityUploadProgressHooks.refreshBanner(banner, context)
+        val failedInlineTitle = banner.findViewWithTag<TextView>("sr_banner_title").text.toString()
+        assertFalse("Failed FIRESTORE_INLINE banner must not display 0%: $failedInlineTitle", failedInlineTitle.contains("%"))
+        db.writableDatabase.update(
+            PersistentUploadQueueManager.TABLE_NAME,
+            ContentValues().apply {
+                put("state", PersistentUploadQueueManager.States.UPLOADING)
+                put("failure_kind", UploadFailureKind.NONE.name)
+                put("retry_required", 0)
+                put("last_upload_error", "")
+            },
+            "submission_id = ?",
+            arrayOf(subId)
+        )
+
+        // Transition to COMMIT_ACKNOWLEDGED
+        EvidencePipelineRepository.updateTransportProgress(
+            context = context,
+            submissionId = subId,
+            provider = UploadProvider.FIRESTORE_INLINE,
+            bytesTransferred = 48_029L,
+            totalBytes = 48_029L,
+            firestoreOpState = FirestoreWriteOpState.COMMIT_ACKNOWLEDGED,
+            syncFidelity = FirestoreInlineEvidenceCodec.SYNC_FIDELITY_ORIGINAL,
+            fullOriginalUploaded = true,
+            firestoreDocRef = "workspaces/ws_lok/evidence/$subId"
+        )
+        EvidencePipelineRepository.recordServerAcknowledgement(
+            context = context,
+            submissionId = subId,
+            ackString = "firestore_ack:ws_lok:$subId:1797437092000",
+            ackIso = "2026-12-16T16:04:52Z",
+            ackMs = 1_797_437_092_000L,
+            syncFidelity = FirestoreInlineEvidenceCodec.SYNC_FIDELITY_ORIGINAL,
+            firestoreDocRef = "workspaces/ws_lok/evidence/$subId"
+        )
+
+        val ackSnap = PersistentUploadQueueManager.getBatchSnapshot(context, subId)!!
+        panel.render(ackSnap, EvidencePipelineRepository.getAllRecords(context))
+        assertFalse(overallBar.isIndeterminate)
+        assertTrue(overallLabel.text.toString().contains("Committed (48,029 B)"))
+        MainActivityUploadProgressHooks.refreshBanner(banner, context)
+        assertEquals("Receipt Confirmed", banner.findViewWithTag<TextView>("sr_banner_receipt_badge").text.toString())
+
+        // Cloud Storage must render determinate real byte progress
+        val cloudRec = makeRecord(
+            submissionId = "sub_cloud_det",
+            fileSize = 48_029L,
+            uploadOffset = 24_000L,
+            state = PersistentUploadQueueManager.States.UPLOADING
+        ).copy(uploadProvider = UploadProvider.CLOUD_STORAGE.name)
+        val cloudSnap = ImageUploadTelemetry.buildBatchSnapshot(listOf(cloudRec), isNetworkAvailable = true)!!
+        panel.render(cloudSnap, emptyList())
+        assertFalse(overallBar.isIndeterminate)
+        assertEquals(49, overallBar.progress)
+    }
+
+    @Test
+    fun inlinePreviewSynced_displaysPreviewRetainedLocallyAndNeverFullUploaded() {
+        val subId = "sub_preview_only_ui"
+        val previewBytes = ByteArray(16_000) { idx -> (idx % 199).toByte() }
+        PersistentUploadQueueManager.enqueueSubmission(
+            context = context,
+            db = db,
+            submissionId = subId,
+            activityId = "act_hourly_preview",
+            taskType = "HOURLY",
+            date = "2026-12-16",
+            category = "STUDY",
+            description = "Large photo preview sync",
+            fileBytes = previewBytes,
+            fileName = "large.jpg",
+            evidenceId = "ev_preview_only_ui",
+            allowDerivativePreview = true,
+            scheduleNow = false
+        )
+
+        EvidencePipelineRepository.updateTransportProgress(
+            context = context,
+            submissionId = subId,
+            provider = UploadProvider.FIRESTORE_INLINE,
+            bytesTransferred = 16_000L,
+            totalBytes = 320_000L,
+            firestoreOpState = FirestoreWriteOpState.COMMIT_ACKNOWLEDGED,
+            syncFidelity = FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW,
+            fullOriginalUploaded = false,
+            originalByteSize = 320_000L,
+            storedByteSize = 16_000L,
+            originalSha256 = "a".repeat(64),
+            derivativeSha256 = "b".repeat(64),
+            transformationType = FirestoreInlineEvidenceCodec.TRANSFORMATION_JPEG_RESIZE_COMPRESS
+        )
+        EvidencePipelineRepository.recordServerAcknowledgement(
+            context = context,
+            submissionId = subId,
+            ackString = "firestore_ack:ws_lok:$subId:1797437093000",
+            ackIso = "2026-12-16T16:04:53Z",
+            ackMs = 1_797_437_093_000L,
+            syncFidelity = FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW,
+            firestoreDocRef = "workspaces/ws_lok/evidence/$subId"
+        )
+        db.writableDatabase.update(
+            PersistentUploadQueueManager.TABLE_NAME,
+            ContentValues().apply {
+                put("state", PersistentUploadQueueManager.States.AI_VALIDATION_PENDING)
+            },
+            "submission_id = ?",
+            arrayOf(subId)
+        )
+
+        val panel = ImageUploadProgressPanel(context)
+        val snap = PersistentUploadQueueManager.getBatchSnapshot(context, subId)!!
+        panel.render(snap, EvidencePipelineRepository.getAllRecords(context))
+
+        val fidelityBadge = panel.findViewWithTag<TextView>("sr_sync_fidelity_badge")
+        val overallBytes = panel.findViewWithTag<TextView>("sr_overall_upload_bytes_label")
+        val itemLine = panel.findViewWithTag<TextView>("sr_upload_item_line_$subId")
+        assertEquals(View.VISIBLE, fidelityBadge.visibility)
+        assertTrue(fidelityBadge.text.toString().contains("Preview Synced (Original Retained Locally)"))
+        assertTrue(overallBytes.text.toString().contains("Preview Synced (Original Retained Locally)"))
+        assertFalse(overallBytes.text.toString().contains("100%"))
+        assertFalse(overallBytes.text.toString().contains("Uploaded"))
+        assertTrue(itemLine.text.toString().contains("Preview Synced (Original Retained Locally)"))
+        assertFalse(itemLine.text.toString().contains("100%"))
+
+        val banner = MainActivityUploadProgressHooks.attachPersistentUploadProgressBanner(context, LinearLayout(context), 0)
+        val bannerTitle = banner.findViewWithTag<TextView>("sr_banner_title").text.toString()
+        assertTrue(bannerTitle.contains("Preview Synced (Original Retained Locally)"))
+    }
+
+    @Test
+    fun globalBannerDismiss_doesNotCancelWorkAndResurfacesOnLaterFailure() {
+        val subId = "sub_banner_dismiss_1"
+        val payload = ByteArray(48_029) { idx -> (idx % 251).toByte() }
+        PersistentUploadQueueManager.enqueueSubmission(
+            context = context,
+            db = db,
+            submissionId = subId,
+            activityId = "act_banner_dismiss",
+            taskType = "WAKE_UP_HEAD_POSE_CHALLENGE",
+            date = "2026-12-16",
+            category = "WAKE_UP",
+            description = "Banner dismiss test",
+            fileBytes = payload,
+            fileName = "wk_ev_dismiss.jpg",
+            evidenceId = "ev_banner_dismiss",
+            scheduleNow = false
+        )
+
+        val host = LinearLayout(context)
+        val banner = MainActivityUploadProgressHooks.attachPersistentUploadProgressBanner(context, host, 0)
+        assertEquals(View.VISIBLE, banner.visibility)
+
+        // Dismiss banner via X button: work stays active in SQLite, banner stays hidden while unchanged
+        banner.findViewWithTag<View>("sr_banner_dismiss_btn").performClick()
+        assertEquals(View.GONE, banner.visibility)
+        val activeAfterDismiss = EvidencePipelineRepository.getRecord(context, subId)!!
+        assertTrue(activeAfterDismiss.hasActiveWork)
+
+        MainActivityUploadProgressHooks.refreshBanner(banner, context)
+        assertEquals(View.GONE, banner.visibility)
+
+        // Later verified failure must re-surface the banner so a stale dismissed/green state never hides a failure
+        db.writableDatabase.update(
+            PersistentUploadQueueManager.TABLE_NAME,
+            ContentValues().apply {
+                put("state", PersistentUploadQueueManager.States.UPLOAD_RETRY_PENDING)
+                put("failure_kind", UploadFailureKind.FIRESTORE_PERMISSION_DENIED.name)
+                put("retry_required", 1)
+                put("last_upload_error", "FAILED: ${ImageUploadTelemetry.MSG_FIRESTORE_PERMISSION_DENIED}")
+                put("last_progress_at_ms", System.currentTimeMillis() + 5_000L)
+            },
+            "submission_id = ?",
+            arrayOf(subId)
+        )
+        EvidencePipelineRepository.transitionStage(
+            context = context,
+            submissionId = subId,
+            stage = PipelineStage.UPLOADING_WRITING_EVIDENCE,
+            status = StageStatus.FAILED,
+            error = ImageUploadTelemetry.MSG_FIRESTORE_PERMISSION_DENIED
+        )
+
+        MainActivityUploadProgressHooks.refreshBanner(banner, context)
+        assertEquals(View.VISIBLE, banner.visibility)
+        val errLabel = banner.findViewWithTag<TextView>("sr_banner_error_label")
+        assertNotNull(errLabel)
+        assertTrue(errLabel.text.toString().contains("Cloud permission denied"))
+    }
+
+    @Test
+    fun diagnosticsPanel_rendersAll12FieldsAndRedactsSecrets() {
+        val rawSecretError = "HTTP 401 Authorization: Bearer abc+def/ghi==\n" +
+            "X-Device-Token: secret_hdr_token\n" +
+            "https://example.test/api?token=url_tok_777&other=ok\n" +
+            "key=AIzaSyFakeGoogleApiKey1234567890123 access_token=secret_tok_999 admin_pin=4321\n" +
+            "{\"face_descriptor\":[0.12,-0.56],\"admin_pin\":4829,\"access_token\":\"json_tok_555\"}\n" +
+            "{\\\"access_token\\\":\\\"escaped_tok_888\\\"}\n" +
+            "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----"
+        val sanitized = UploadDiagnosticsPanelView.sanitizeDiagnosticError(rawSecretError)
+        assertFalse(sanitized.contains("abc+def/ghi=="))
+        assertFalse(sanitized.contains("secret_hdr_token"))
+        assertFalse(sanitized.contains("url_tok_777"))
+        assertFalse(sanitized.contains("AIzaSyFakeGoogleApiKey"))
+        assertFalse(sanitized.contains("secret_tok_999"))
+        assertFalse(sanitized.contains("4321"))
+        assertFalse(sanitized.contains("-0.56"))
+        assertFalse(sanitized.contains("4829"))
+        assertFalse(sanitized.contains("json_tok_555"))
+        assertFalse(sanitized.contains("escaped_tok_888"))
+        assertFalse(sanitized.contains("MIIE"))
+        assertTrue(sanitized.contains("[REDACTED]"))
+        assertTrue(sanitized.contains("[REDACTED_API_KEY]"))
+        assertTrue(sanitized.contains("[REDACTED_PRIVATE_KEY]"))
+
+        val subId = "wk_sub_diag_12"
+        val evId = "wk_ev_diag_12"
+        val jpegBytes = ByteArray(48_029) { idx -> (idx % 233).toByte() }
+        PersistentUploadQueueManager.enqueueSubmission(
+            context = context,
+            db = db,
+            submissionId = subId,
+            activityId = "act_diag_12",
+            taskType = "WAKE_UP_HEAD_POSE_CHALLENGE",
+            date = "2026-12-16",
+            category = "WAKE_UP",
+            description = "Diagnostics test",
+            fileBytes = jpegBytes,
+            fileName = "diag.jpg",
+            evidenceId = evId,
+            scheduleNow = false
+        )
+        EvidencePipelineRepository.updateTransportProgress(
+            context = context,
+            submissionId = subId,
+            provider = UploadProvider.FIRESTORE_INLINE,
+            bytesTransferred = 48_029L,
+            totalBytes = 48_029L,
+            firestoreOpState = FirestoreWriteOpState.COMMIT_ACKNOWLEDGED,
+            syncFidelity = FirestoreInlineEvidenceCodec.SYNC_FIDELITY_ORIGINAL,
+            fullOriginalUploaded = true,
+            storageMode = FirestoreInlineEvidenceCodec.STORAGE_MODE_INLINE,
+            firestoreDocRef = "workspaces/ws_lok/evidence/$subId",
+            lastRequestAtMs = 1_797_437_090_000L
+        )
+        EvidencePipelineRepository.recordServerAcknowledgement(
+            context = context,
+            submissionId = subId,
+            ackString = "firestore_ack:ws_lok:$subId:1797437092000",
+            ackIso = "2026-12-16T16:04:52Z",
+            ackMs = 1_797_437_092_000L,
+            syncFidelity = FirestoreInlineEvidenceCodec.SYNC_FIDELITY_ORIGINAL,
+            firestoreDocRef = "workspaces/ws_lok/evidence/$subId"
+        )
+        EvidencePipelineRepository.queueAiAnalysisIfAcknowledged(context, subId, "ON_DEVICE_GEMMA_4_E2B")
+        db.writableDatabase.update(
+            PersistentUploadQueueManager.TABLE_NAME,
+            ContentValues().apply {
+                put("retry_count", 2)
+                put("last_upload_error", rawSecretError)
+            },
+            "submission_id = ?",
+            arrayOf(subId)
+        )
+
+        val record = EvidencePipelineRepository.getRecord(context, subId)!!
+        val diagView = UploadDiagnosticsPanelView(context, initiallyExpanded = false)
+        diagView.bind(record)
+
+        val body = diagView.findViewWithTag<View>("sr_diagnostics_body")
+        assertEquals(View.GONE, body.visibility)
+        diagView.findViewWithTag<View>("sr_diagnostics_toggle").performClick()
+        assertEquals(View.VISIBLE, body.visibility)
+
+        assertEquals(subId, diagView.findViewWithTag<TextView>("sr_diag_submission_id").text.toString())
+        assertEquals(evId, diagView.findViewWithTag<TextView>("sr_diag_evidence_id").text.toString())
+        assertTrue(diagView.findViewWithTag<TextView>("sr_diag_original_file_size").text.toString().contains("48,029 bytes"))
+        assertEquals(record.originalSha256, diagView.findViewWithTag<TextView>("sr_diag_sha256").text.toString())
+        assertTrue(diagView.findViewWithTag<TextView>("sr_diag_upload_provider").text.toString().contains("FIRESTORE_INLINE"))
+        assertTrue(diagView.findViewWithTag<TextView>("sr_diag_current_stage").text.toString().contains("Stage 6/7"))
+        assertTrue(diagView.findViewWithTag<TextView>("sr_diag_retry_count").text.toString().contains("2 / 5"))
+        assertTrue(diagView.findViewWithTag<TextView>("sr_diag_last_request_ts").text.toString().contains("IST"))
+        assertTrue(diagView.findViewWithTag<TextView>("sr_diag_last_ack_ts").text.toString().contains("IST"))
+        val renderedErr = diagView.findViewWithTag<TextView>("sr_diag_last_error").text.toString()
+        assertFalse(renderedErr.contains("secret_tok_999"))
+        assertFalse(renderedErr.contains("AIzaSyFakeGoogleApiKey"))
+        assertEquals("workspaces/ws_lok/evidence/$subId", diagView.findViewWithTag<TextView>("sr_diag_firestore_doc_ref").text.toString())
+        assertTrue(diagView.findViewWithTag<TextView>("sr_diag_analysis_job_ref").text.toString().contains("ai_${subId}_$evId"))
+    }
+
+    @Test
+    fun sharedRepositorySingleSourceOfTruth_reconcilesAcrossPanelStagesAndTargetScreens() {
+        val bytes = ByteArray(48_029) { idx -> (idx % 241).toByte() }
+        val wakeSub = "wk_sub_shared_1"
+        val healthSub = "sub_health_shared_1"
+        val hourlySub = "sub_hourly_shared_1"
+
+        PersistentUploadQueueManager.enqueueSubmission(
+            context = context, db = db, submissionId = wakeSub, activityId = "act_wakeup_shared",
+            taskType = "WAKE_UP_HEAD_POSE_CHALLENGE", date = db.nowDate(), category = "WAKE_UP",
+            description = "Wake-up shared", fileBytes = bytes, fileName = "wake.jpg",
+            evidenceId = "wk_ev_shared_1", scheduleNow = false
+        )
+        PersistentUploadQueueManager.enqueueSubmission(
+            context = context, db = db, submissionId = healthSub, activityId = "act_health_shared",
+            taskType = "HEALTH", date = db.nowDate(), category = "HEALTH",
+            description = "Health shared", fileBytes = bytes, fileName = "health.jpg",
+            evidenceId = "ev_health_shared_1", scheduleNow = false
+        )
+        PersistentUploadQueueManager.enqueueSubmission(
+            context = context, db = db, submissionId = hourlySub, activityId = "act_hourly_shared",
+            taskType = "HOURLY", date = db.nowDate(), category = "STUDY",
+            description = "Hourly shared", fileBytes = bytes, fileName = "hourly.jpg",
+            evidenceId = "ev_hourly_shared_1", scheduleNow = false
+        )
+
+        EvidencePipelineRepository.refreshFromDb(context)
+        val flowRecords = EvidencePipelineRepository.recordsFlow.value
+        assertEquals(3, flowRecords.size)
+        assertTrue(MainActivityUploadProgressHooks.hasActiveSubmission(context))
+
+        // Render all 7 canonical PipelineStage rows in ImageUploadProgressPanel
+        val panel = ImageUploadProgressPanel(context)
+        val snap = PersistentUploadQueueManager.getBatchSnapshot(context, wakeSub)!!
+        panel.render(snap, flowRecords)
+        for (stage in PipelineStage.ORDERED_STAGES) {
+            val row = panel.findViewWithTag<View>("sr_pipeline_stage_${stage.name}")
+            assertNotNull("Missing row for ${stage.name}", row)
+        }
+        assertEquals(
+            listOf(
+                "Preparing Evidence",
+                "Uploading / Writing Evidence",
+                "Waiting for Backend Acknowledgement",
+                "Verifying Evidence Integrity",
+                "Queueing AI Analysis",
+                "Running AI Analysis",
+                "Saving Results and Synchronizing"
+            ),
+            PipelineStage.ORDERED_STAGES.map { it.displayName }
+        )
+
+        // Transition all 3 submissions to Stage 7 completion and verify shared state updates
+        for (subId in listOf(wakeSub, healthSub, hourlySub)) {
+            EvidencePipelineRepository.recordServerAcknowledgement(
+                context = context,
+                submissionId = subId,
+                ackString = "firestore_ack:ws_lok:$subId:1797437099000",
+                ackIso = "2026-12-16T16:04:59Z",
+                ackMs = 1_797_437_099_000L
+            )
+            EvidencePipelineRepository.queueAiAnalysisIfAcknowledged(context, subId, "ON_DEVICE_GEMMA_4_E2B")
+            EvidencePipelineRepository.completePipelineAfterAi(
+                context = context,
+                submissionId = subId,
+                finalQueueState = PersistentUploadQueueManager.States.COMPLETED,
+                pointsAwarded = if (subId == wakeSub) 15 else 0,
+                pointsTxStatus = "CREDITED",
+                aiProvider = "ON_DEVICE_GEMMA_4_E2B",
+                aiScore = 95,
+                aiReason = "Verified"
+            )
+        }
+
+        val completedFlow = EvidencePipelineRepository.recordsFlow.value
+        assertTrue(completedFlow.all { it.isTerminal && it.currentStage == PipelineStage.SAVING_RESULTS_AND_SYNCING })
+        assertFalse(MainActivityUploadProgressHooks.hasActiveSubmission(context))
     }
 }

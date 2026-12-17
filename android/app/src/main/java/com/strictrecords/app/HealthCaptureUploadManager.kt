@@ -613,6 +613,26 @@ object HealthCaptureUploadManager {
             val date = item.captureDateIso?.takeIf { it.isNotBlank() } ?: db.nowDate()
             val subId = "${appNorm.lowercase(Locale.US)}_${date.replace("-", "")}_${normCat.lowercase(Locale.US)}_${shaHex.take(8).ifBlank { item.timestamp.toString() }}"
 
+            // Ensure persistent pipeline visibility across all 6 screens
+            runCatching {
+                PersistentUploadQueueManager.enqueueSubmission(
+                    context = context,
+                    db = db,
+                    submissionId = subId,
+                    activityId = "${appNorm.lowercase(Locale.US)}_${normCat.lowercase(Locale.US)}",
+                    taskType = "HEALTH",
+                    date = date,
+                    category = "${appNorm}_$normCat",
+                    description = "$appNorm $normCat screenshot evidence",
+                    fileBytes = photoBytes,
+                    fileName = item.file.name,
+                    existingFilePath = item.file.absolutePath,
+                    evidenceId = subId,
+                    allowDerivativePreview = true,
+                    scheduleNow = false
+                )
+            }
+
             val latch = CountDownLatch(1)
             var response = JSONObject()
             val progressForward: (Long, Long) -> Unit = { uploaded, total ->
@@ -667,11 +687,30 @@ object HealthCaptureUploadManager {
             if (explicitAck) {
                 markCaptureUploaded(item, normCat, response, viaCloud = false)
                 runCatching {
+                    val ackId = receiptId.ifBlank { subId }
                     PersistentUploadQueueManager.markHealthRecordUploadedByHashOrId(
                         context = context,
                         submissionId = subId,
                         sha256 = shaHex,
-                        serverAck = receiptId.ifBlank { subId }
+                        serverAck = ackId
+                    )
+                    EvidencePipelineRepository.recordServerAcknowledgement(
+                        context = context,
+                        submissionId = subId,
+                        ackString = ackId,
+                        ackIso = db.nowIso(),
+                        ackMs = System.currentTimeMillis()
+                    )
+                    EvidencePipelineRepository.completePipelineAfterAi(
+                        context = context,
+                        submissionId = subId,
+                        finalQueueState = PersistentUploadQueueManager.States.COMPLETED,
+                        pointsAwarded = 0,
+                        pointsTxStatus = "ZERO_POINTS_COMMITTED",
+                        aiProvider = "HEALTH_CAPTURE",
+                        aiScore = null,
+                        aiReason = "$appNorm $normCat uploaded",
+                        resultRef = ackId
                     )
                 }
                 // Best-effort Firebase mirror for cross-device / Windows EXE visibility
@@ -703,44 +742,19 @@ object HealthCaptureUploadManager {
             // LAN failed/offline -> queue durable local retry (unless already running from queue) AND attempt Firebase cloud sync
             if (enqueueOnFailure) {
                 runCatching {
-                    EvidenceProcessingManager.enqueueEvidence(
-                        context = context,
-                        submissionId = subId,
-                        activityId = "${appNorm.lowercase(Locale.US)}_${normCat.lowercase(Locale.US)}",
-                        taskType = "HEALTH",
-                        date = date,
-                        category = "${appNorm}_$normCat",
-                        description = "$appNorm $normCat screenshot evidence",
-                        fileBytes = photoBytes,
-                        fileName = item.file.name,
-                        existingFilePath = item.file.absolutePath
-                    )
+                    EvidenceProcessingManager.enqueueWorkManagerJob(context, subId, replaceExisting = false)
                 }
             }
 
-            if (response.optBoolean("offline", false) &&
+            if (enqueueOnFailure &&
+                response.optBoolean("offline", false) &&
                 FirebaseConfig.isConfigured(context) &&
                 FirebaseAuthManager.isSignedIn(context)
             ) {
                 val ocr = runCatching { inspectCaptureWithMlKit(context, item) }.getOrNull()
                 val extractedCat = ocr?.detectedCategory ?: normCat
-                var cloudSynced = false
-                runCatching {
-                    FirebaseFirestoreSyncEngine.uploadProofAndSync(
-                        context = context,
-                        submissionId = subId,
-                        evidenceId = subId,
-                        date = date,
-                        taskCode = "HEALTH",
-                        validationStatus = if (ocr != null && (ocr.steps != null || ocr.activeCalories != null || ocr.sleepMinutes != null || ocr.heartRateBpm != null)) {
-                            "AI_PROVISIONAL"
-                        } else {
-                            "UPLOADED_PENDING_AI"
-                        },
-                        category = "${appNorm}_$extractedCat",
-                        description = "$appNorm $extractedCat screenshot (cloud sync)",
-                        localFiles = listOf(item.file)
-                    )
+                val cloudSynced = runCatching {
+                    val uploadOk = PersistentUploadQueueManager.processSubmissionLocked(context, subId)
                     if (ocr != null) {
                         val healthPayload = JSONObject().apply {
                             put("record_key", "${appNorm.lowercase(Locale.US)}_$date")
@@ -758,14 +772,26 @@ object HealthCaptureUploadManager {
                             action = "UPSERT",
                             payload = healthPayload
                         )
+                        FirebaseFirestoreSyncEngine.syncNowBlocking(context, "health_capture_fallback")
                     }
-                    cloudSynced = FirebaseFirestoreSyncEngine.syncNowBlocking(context, "health_capture_fallback")
-                }
+                    uploadOk
+                }.getOrDefault(false)
                 if (cloudSynced) {
                     val hasOcr = ocr != null && (ocr.steps != null || ocr.activeCalories != null || ocr.sleepMinutes != null || ocr.heartRateBpm != null)
                     item.meta.put("cloud_synced_pending_extraction", !hasOcr)
                     item.meta.put("analyzed", hasOcr)
                     markCaptureUploaded(item, extractedCat, null, viaCloud = true)
+                    EvidencePipelineRepository.completePipelineAfterAi(
+                        context = context,
+                        submissionId = subId,
+                        finalQueueState = PersistentUploadQueueManager.States.COMPLETED,
+                        pointsAwarded = 0,
+                        pointsTxStatus = "ZERO_POINTS_COMMITTED",
+                        aiProvider = if (hasOcr) "ON_DEVICE_MLKIT" else "CLOUD_SYNC",
+                        aiScore = null,
+                        aiReason = "$appNorm $extractedCat synced via Firebase",
+                        resultRef = subId
+                    )
                     return UploadOutcome(
                         success = true,
                         error = null,

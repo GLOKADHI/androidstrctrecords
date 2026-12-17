@@ -15,25 +15,21 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
-import org.json.JSONObject
-import java.io.File
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
  * Dedicated persistent evidence processing and AI validation coordinator.
- * Coordinates durable local file persistence, SQLite queue tracking,
- * and Jetpack WorkManager background job orchestration.
+ * Owns all SQLite DDL & additive migrations for `persistent_upload_queue`,
+ * `evidence_stages`, and `ai_analysis_jobs`, and orchestrates unique WorkManager jobs.
  */
 object EvidenceProcessingManager {
 
     private const val TAG = "EvidenceProcManager"
     const val TABLE_NAME = "persistent_upload_queue"
+    const val TABLE_STAGES = "evidence_stages"
+    const val TABLE_AI_JOBS = "ai_analysis_jobs"
 
     object States {
         const val SAVED_LOCALLY = "CREATED"
@@ -177,7 +173,8 @@ object EvidenceProcessingManager {
     private val tableInitLock = Any()
 
     fun ensureTable(db: StrictRecordsLocalDb) = synchronized(tableInitLock) {
-        db.writableDatabase.execSQL(
+        val wdb = db.writableDatabase
+        wdb.execSQL(
             """
             CREATE TABLE IF NOT EXISTS $TABLE_NAME (
                 submission_id TEXT PRIMARY KEY,
@@ -196,7 +193,7 @@ object EvidenceProcessingManager {
                 upload_offset INTEGER NOT NULL DEFAULT 0,
                 retry_count INTEGER NOT NULL DEFAULT 0,
                 last_upload_error TEXT NOT NULL DEFAULT '',
-                state TEXT NOT NULL DEFAULT 'SAVED_LOCALLY',
+                state TEXT NOT NULL DEFAULT 'CREATED',
                 server_acknowledgement TEXT NOT NULL DEFAULT '',
                 ai_validation_status TEXT NOT NULL DEFAULT 'PENDING',
                 points_transaction_status TEXT NOT NULL DEFAULT 'PENDING',
@@ -212,11 +209,32 @@ object EvidenceProcessingManager {
                 total_images INTEGER NOT NULL DEFAULT 1,
                 last_progress_at_ms INTEGER NOT NULL DEFAULT 0,
                 analysis_stage TEXT NOT NULL DEFAULT 'UPLOADING_IMAGES',
+                upload_provider TEXT NOT NULL DEFAULT '',
+                storage_mode TEXT NOT NULL DEFAULT '',
+                sync_fidelity TEXT NOT NULL DEFAULT '',
+                payload_format TEXT NOT NULL DEFAULT '',
+                original_byte_size INTEGER NOT NULL DEFAULT 0,
+                stored_byte_size INTEGER NOT NULL DEFAULT 0,
+                original_sha256 TEXT NOT NULL DEFAULT '',
+                derivative_sha256 TEXT NOT NULL DEFAULT '',
+                transformation_type TEXT NOT NULL DEFAULT 'NONE',
+                full_original_uploaded INTEGER NOT NULL DEFAULT 0,
+                firestore_doc_ref TEXT NOT NULL DEFAULT '',
+                firestore_op_state TEXT NOT NULL DEFAULT 'IDLE',
+                acknowledged_at TEXT NOT NULL DEFAULT '',
+                acknowledged_at_ms INTEGER NOT NULL DEFAULT 0,
+                next_retry_at_ms INTEGER NOT NULL DEFAULT 0,
+                retry_required INTEGER NOT NULL DEFAULT 0,
+                last_request_at_ms INTEGER NOT NULL DEFAULT 0,
+                failure_kind TEXT NOT NULL DEFAULT 'NONE',
+                direction TEXT NOT NULL DEFAULT '',
+                allow_derivative_preview INTEGER NOT NULL DEFAULT 0,
+                analysis_job_id TEXT NOT NULL DEFAULT '',
+                pipeline_stage TEXT NOT NULL DEFAULT 'PREPARING_EVIDENCE',
                 updated_at TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
-        // Add only missing columns; progress updates must not repeatedly throw five ALTER errors.
         val existing = mutableSetOf<String>()
         db.readableDatabase.rawQuery("PRAGMA table_info($TABLE_NAME)", null).use { cursor ->
             while (cursor.moveToNext()) existing.add(cursor.getString(1))
@@ -232,18 +250,83 @@ object EvidenceProcessingManager {
             "image_index" to "INTEGER NOT NULL DEFAULT 1",
             "total_images" to "INTEGER NOT NULL DEFAULT 1",
             "last_progress_at_ms" to "INTEGER NOT NULL DEFAULT 0",
-            "analysis_stage" to "TEXT NOT NULL DEFAULT 'UPLOADING_IMAGES'"
+            "analysis_stage" to "TEXT NOT NULL DEFAULT 'UPLOADING_IMAGES'",
+            "upload_provider" to "TEXT NOT NULL DEFAULT ''",
+            "storage_mode" to "TEXT NOT NULL DEFAULT ''",
+            "sync_fidelity" to "TEXT NOT NULL DEFAULT ''",
+            "payload_format" to "TEXT NOT NULL DEFAULT ''",
+            "original_byte_size" to "INTEGER NOT NULL DEFAULT 0",
+            "stored_byte_size" to "INTEGER NOT NULL DEFAULT 0",
+            "original_sha256" to "TEXT NOT NULL DEFAULT ''",
+            "derivative_sha256" to "TEXT NOT NULL DEFAULT ''",
+            "transformation_type" to "TEXT NOT NULL DEFAULT 'NONE'",
+            "full_original_uploaded" to "INTEGER NOT NULL DEFAULT 0",
+            "firestore_doc_ref" to "TEXT NOT NULL DEFAULT ''",
+            "firestore_op_state" to "TEXT NOT NULL DEFAULT 'IDLE'",
+            "acknowledged_at" to "TEXT NOT NULL DEFAULT ''",
+            "acknowledged_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+            "next_retry_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+            "retry_required" to "INTEGER NOT NULL DEFAULT 0",
+            "last_request_at_ms" to "INTEGER NOT NULL DEFAULT 0",
+            "failure_kind" to "TEXT NOT NULL DEFAULT 'NONE'",
+            "direction" to "TEXT NOT NULL DEFAULT ''",
+            "allow_derivative_preview" to "INTEGER NOT NULL DEFAULT 0",
+            "analysis_job_id" to "TEXT NOT NULL DEFAULT ''",
+            "pipeline_stage" to "TEXT NOT NULL DEFAULT 'PREPARING_EVIDENCE'"
         )
-        for ((column, definition) in additions) if (column !in existing) {
-            db.writableDatabase.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN $column $definition")
+        for ((column, definition) in additions) {
+            if (column !in existing) {
+                wdb.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN $column $definition")
+            }
         }
 
+        wdb.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_STAGES (
+                submission_id TEXT NOT NULL,
+                stage_id TEXT NOT NULL,
+                step_number INTEGER NOT NULL,
+                display_name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                started_at_ms INTEGER NOT NULL DEFAULT 0,
+                completed_at_ms INTEGER NOT NULL DEFAULT 0,
+                error TEXT NOT NULL DEFAULT '',
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (submission_id, stage_id)
+            )
+            """.trimIndent()
+        )
+        wdb.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_evidence_stages_sub ON $TABLE_STAGES (submission_id, step_number)"
+        )
+
+        wdb.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_AI_JOBS (
+                job_id TEXT PRIMARY KEY,
+                submission_id TEXT NOT NULL,
+                evidence_id TEXT NOT NULL,
+                model_provider TEXT NOT NULL DEFAULT '',
+                request_timestamp_ms INTEGER NOT NULL DEFAULT 0,
+                response_timestamp_ms INTEGER NOT NULL DEFAULT 0,
+                processing_state TEXT NOT NULL DEFAULT 'Analysis Queued',
+                result_ref TEXT NOT NULL DEFAULT '',
+                error_message TEXT NOT NULL DEFAULT '',
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        wdb.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_ai_jobs_sub ON $TABLE_AI_JOBS (submission_id)"
+        )
     }
 
     /**
      * Immediately persists evidence locally in app-private durable storage,
      * writes metadata to SQLite, and enqueues unique background work with WorkManager.
      */
+    @JvmOverloads
     fun enqueueEvidence(
         context: Context,
         submissionId: String,
@@ -254,40 +337,69 @@ object EvidenceProcessingManager {
         description: String,
         fileBytes: ByteArray,
         fileName: String,
-        existingFilePath: String? = null
+        existingFilePath: String? = null,
+        evidenceId: String = "ev_$submissionId",
+        direction: String = "",
+        allowDerivativePreview: Boolean = false
     ): EvidenceRecord {
         val app = context.applicationContext
         val db = StrictRecordsLocalDb.getInstance(app)
         ensureTable(db)
-        PersistentUploadQueueManager.enqueueSubmission(app, submissionId = submissionId, activityId = activityId, taskType = taskType,
-            date = date, category = category, description = description, fileBytes = fileBytes, fileName = fileName, existingFilePath = existingFilePath)
+        PersistentUploadQueueManager.enqueueSubmission(
+            context = app,
+            db = db,
+            submissionId = submissionId,
+            activityId = activityId,
+            taskType = taskType,
+            date = date,
+            category = category,
+            description = description,
+            fileBytes = fileBytes,
+            fileName = fileName,
+            existingFilePath = existingFilePath,
+            evidenceId = evidenceId,
+            direction = direction,
+            allowDerivativePreview = allowDerivativePreview
+        )
         return requireNotNull(getEvidenceRecord(app, submissionId))
     }
 
     internal fun onQueueUpdated(context: Context, submissionId: String) {
         getEvidenceRecord(context, submissionId)?.let { notifyRecordUpdated(it) }
+        EvidencePipelineRepository.refreshFromDb(context)
     }
 
-    internal fun enqueueWorkManagerJob(context: Context, submissionId: String) {
+    @JvmOverloads
+    internal fun enqueueWorkManagerJob(
+        context: Context,
+        submissionId: String,
+        replaceExisting: Boolean = false,
+        initialDelayMs: Long = 0L
+    ) {
         try {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
 
-            val workRequest = OneTimeWorkRequestBuilder<EvidenceUploadWorker>()
+            val workRequestBuilder = OneTimeWorkRequestBuilder<EvidenceUploadWorker>()
                 .setConstraints(constraints)
                 .setInputData(workDataOf(EvidenceUploadWorker.KEY_SUBMISSION_ID to submissionId))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                 .addTag("evidence_upload")
                 .addTag("submission_$submissionId")
-                .build()
+            if (initialDelayMs > 0L) {
+                workRequestBuilder.setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
+            }
+            val workRequest = workRequestBuilder.build()
 
+            val uniqueKey = "evidence_upload_$submissionId"
+            val policy = if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
-                "evidence_validation_$submissionId",
-                ExistingWorkPolicy.KEEP,
+                uniqueKey,
+                policy,
                 workRequest
             )
-            Log.i(TAG, "Enqueued unique WorkManager task: evidence_validation_$submissionId")
+            Log.i(TAG, "Enqueued unique WorkManager task: $uniqueKey (policy=$policy)")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to enqueue WorkManager task: ${e.message}", e)
         }
@@ -295,27 +407,15 @@ object EvidenceProcessingManager {
 
     /**
      * Resumes any pending uncompleted uploads and reconciles validation states with backend.
-     * Called on Application launch, Activity onCreate, and onResume.
+     * Delegates to [EvidencePipelineRepository.reconcileOnStartup].
      */
     fun reconcilePending(context: Context) {
         val app = context.applicationContext
         asyncExecutor.execute {
-            val db = StrictRecordsLocalDb.getInstance(app)
-            ensureTable(db)
-            for (record in PersistentUploadQueueManager.getPendingRecords(app)) {
-                enqueueWorkManagerJob(app, record.submissionId)
-            }
-            PersistentUploadQueueManager.triggerQueueProcessingAsync(app)
+            EvidencePipelineRepository.reconcileOnStartup(app)
         }
     }
 
-    /**
-     * Dashboard Summary Counts:
-     * - totalSubmitted: all submissions
-     * - uploaded: uploaded to backend and beyond
-     * - aiValidated: final AI result received
-     * - pendingValidation: still waiting for upload or AI review
-     */
     fun getSummaryCounts(context: Context): SummaryCounts {
         val app = context.applicationContext
         val db = StrictRecordsLocalDb.getInstance(app)
@@ -338,7 +438,7 @@ object EvidenceProcessingManager {
                             pendingValidation++
                         }
                         States.SAVED_LOCALLY, States.QUEUED_FOR_UPLOAD,
-                        States.UPLOADING, States.UPLOAD_FAILED_RETRYING -> {
+                        States.UPLOADING, States.UPLOAD_FAILED_RETRYING, "UPLOAD_PAUSED" -> {
                             pendingValidation++
                         }
                         States.VALIDATION_COMPLETED, States.POINTS_TRANSACTION_PENDING,
@@ -442,6 +542,7 @@ object EvidenceProcessingManager {
         analysisStage: String? = null
     ): EvidenceRecord? {
         val db = StrictRecordsLocalDb.getInstance(context.applicationContext)
+        ensureTable(db)
         val cv = ContentValues().apply {
             put("current_stage", stage)
             if (message.isNotEmpty()) put("stage_message", message)
@@ -452,6 +553,7 @@ object EvidenceProcessingManager {
         db.writableDatabase.update(TABLE_NAME, cv, "submission_id = ?", arrayOf(submissionId))
         val updated = getEvidenceRecord(context, submissionId)
         if (updated != null) notifyRecordUpdated(updated)
+        EvidencePipelineRepository.refreshFromDb(context)
         return updated
     }
 
@@ -474,6 +576,7 @@ object EvidenceProcessingManager {
         analysisStage: String? = null
     ): EvidenceRecord? {
         val db = StrictRecordsLocalDb.getInstance(context.applicationContext)
+        ensureTable(db)
         val cv = ContentValues().apply {
             state?.let { put("state", it) }
             uploadOffset?.let { put("upload_offset", it) }
@@ -493,6 +596,7 @@ object EvidenceProcessingManager {
         db.writableDatabase.update(TABLE_NAME, cv, "submission_id = ?", arrayOf(submissionId))
         val updated = getEvidenceRecord(context, submissionId)
         if (updated != null) notifyRecordUpdated(updated)
+        EvidencePipelineRepository.refreshFromDb(context)
         return updated
     }
 
@@ -549,27 +653,5 @@ object EvidenceProcessingManager {
             lastProgressAtMs = lng("last_progress_at_ms", 0L),
             analysisStage = str("analysis_stage", AnalysisStage.UPLOADING_IMAGES.name)
         )
-    }
-
-    private fun postJsonHttp(urlStr: String, body: JSONObject, timeoutMs: Int): JSONObject? {
-        var conn: HttpURLConnection? = null
-        return try {
-            val url = URL(urlStr)
-            conn = url.openConnection() as HttpURLConnection
-            conn.connectTimeout = timeoutMs
-            conn.readTimeout = timeoutMs
-            conn.requestMethod = "POST"
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            conn.doOutput = true
-            OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(body.toString()) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream ?: return null
-            val respStr = stream.bufferedReader().use { it.readText() }
-            if (respStr.isNotBlank()) JSONObject(respStr) else null
-        } catch (_: Exception) {
-            null
-        } finally {
-            conn?.disconnect()
-        }
     }
 }

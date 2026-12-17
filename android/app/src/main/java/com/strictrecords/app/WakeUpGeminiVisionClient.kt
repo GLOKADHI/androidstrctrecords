@@ -144,9 +144,10 @@ object WakeUpGeminiVisionClient {
     }
 
     /**
-     * Step 3A: Upload and acknowledge evidence frame (and enqueue locally for durability).
-     * Never reports uploaded=true unless explicitly acknowledged (`acknowledged: true`,
-     * `evidence_id`, `submission_id`) by backend proxy or cloud storage.
+     * Step 3A: Upload and acknowledge evidence frame via the single per-`submissionId`
+     * mutex in [PersistentUploadQueueManager] / [EvidencePipelineRepository].
+     * Never runs a parallel Cloud Storage + outbox race, and never reports uploaded=true
+     * unless Stage 3/4 server acknowledgement is verified.
      */
     fun uploadChallengeEvidence(context: Context, req: ChallengeAnalysisRequest): EvidenceUploadResult {
         val app = context.applicationContext
@@ -169,7 +170,7 @@ object WakeUpGeminiVisionClient {
             )
         }
 
-        val sha256 = req.imageChecksum.ifBlank { DisciplineScoringRules.computeSha256Hex(fileBytes) }
+        val sha256 = req.imageChecksum.ifBlank { FirestoreInlineEvidenceCodec.sha256Hex(fileBytes) }
         val resolvedSubId = req.submissionId.ifBlank { "${req.verificationSessionId}_${req.challengeId}" }
         val resolvedEvId = req.evidenceId.ifBlank {
             "wk_ev_${req.date.replace("-", "")}_${sha256.take(12)}"
@@ -185,7 +186,11 @@ object WakeUpGeminiVisionClient {
             description = "Wake-Up Head-Pose Challenge ${req.requestedDirection.name}",
             fileBytes = fileBytes,
             fileName = req.challengeFile.name,
-            existingFilePath = req.challengeFile.absolutePath
+            existingFilePath = req.challengeFile.absolutePath,
+            batchId = req.verificationSessionId.ifBlank { resolvedSubId },
+            evidenceId = resolvedEvId,
+            direction = req.requestedDirection.name,
+            scheduleNow = false
         )
 
         val accountId = runCatching {
@@ -194,96 +199,109 @@ object WakeUpGeminiVisionClient {
             }
         }.getOrNull().orEmpty().ifBlank { FirebaseConfig.getWorkspaceId(app) }.ifBlank { "user_lok" }
 
-        val uploadPayload = JSONObject().apply {
-            put("verification_session_id", req.verificationSessionId)
-            put("challenge_id", req.challengeId)
-            put("evidence_id", resolvedEvId)
-            put("submission_id", resolvedSubId)
-            put("date", req.date)
-            put("account_id", accountId)
-            put("requested_direction", req.requestedDirection.name)
-            put("capture_timestamp", req.captureTimestampIso)
-            put("frame_id", req.frameId)
-            put("image_checksum", sha256)
-            put("reference_checksum", req.referenceChecksum)
-            put("local_head_pose_result", req.localHeadPoseResult)
-            put("challenge_image_base64", Base64.encodeToString(fileBytes, Base64.NO_WRAP))
-            put("reference_image_base64", Base64.encodeToString(req.referenceFile.readBytes(), Base64.NO_WRAP))
-        }
-
-        // 1. Try local/paired backend upload endpoint
-        val nowMs = System.currentTimeMillis()
-        if (nowMs - lastLocalProxyUnreachableMs > 20_000L) {
-            var anyCandidateReached = false
-            for (base in resolveServerBaseCandidates(app)) {
-                val uploadEndpoint = "$base/api/wakeup/vision/upload"
-                val (code, resp) = postProxyJsonWithCode(app, uploadEndpoint, uploadPayload)
-                if (code > 0) anyCandidateReached = true
-                val parsedAck = parseUploadAckResponse(code, resp, base)
-                if (parsedAck.uploaded && parsedAck.acknowledged) {
-                    lastLocalProxyUnreachableMs = 0L
-                    return parsedAck
+        // 1. Primary Firebase Cloud Storage / Firestore Inline Fallback under single submission mutex
+        if (FirebaseConfig.isCloudSyncEnabled(app) && FirebaseAuthManager.isSignedIn(app)) {
+            PersistentUploadQueueManager.processSubmissionLocked(app, resolvedSubId)
+            val qRec = PersistentUploadQueueManager.getSubmissionRecord(app, resolvedSubId)
+            if (qRec != null && PersistentUploadQueueManager.isUploadConfirmed(qRec)) {
+                val channel = if (qRec.uploadProvider == UploadProvider.FIRESTORE_INLINE.name) {
+                    "FIRESTORE_INLINE"
+                } else {
+                    "FIREBASE_STORAGE"
                 }
-            }
-            if (!anyCandidateReached) {
-                lastLocalProxyUnreachableMs = System.currentTimeMillis()
-            }
-        }
-
-        // 2. Try Firebase Storage + Firestore when signed in and network is available
-        if (HardwareDeviceVerifier.isNetworkOrWifiAvailable(app) &&
-            FirebaseConfig.isCloudSyncEnabled(app) &&
-            FirebaseAuthManager.isSignedIn(app)
-        ) {
-            val uploadRes = FirebaseStorageClient.uploadEvidenceFile(
-                context = app,
-                localFile = req.challengeFile,
-                date = req.date,
-                submissionId = resolvedSubId,
-                mimeType = "image/jpeg"
-            )
-            if (uploadRes.success && uploadRes.storagePath.isNotBlank()) {
-                FirebaseStorageClient.uploadEvidenceFile(
-                    context = app,
-                    localFile = req.referenceFile,
-                    date = req.date,
-                    submissionId = "${req.verificationSessionId}_reference",
-                    mimeType = "image/jpeg"
-                )
-                val evidenceMeta = JSONObject().apply {
-                    put("evidence_id", resolvedEvId)
-                    put("submission_id", resolvedSubId)
-                    put("activity_id", "act_wakeup_${req.date}")
-                    put("session_id", req.verificationSessionId)
-                    put("task_category", "WAKE_UP_${req.requestedDirection.name}")
-                    put("evidence_date", req.date)
-                    put("storage_path", uploadRes.storagePath)
-                    if (uploadRes.downloadUrl.isNotBlank()) put("download_url", uploadRes.downloadUrl)
-                    put("file_name", req.challengeFile.name)
-                    put("mime_type", "image/jpeg")
-                    put("file_size_bytes", req.challengeFile.length())
-                    put("sha256_checksum", sha256)
-                    put("validation_status", "SUBMITTED_PENDING_EVALUATION")
-                    put("evaluator_output", req.localHeadPoseResult)
-                }
-                FirebaseFirestoreSyncEngine.enqueueEvidenceMetadata(
-                    app,
-                    resolvedEvId,
-                    evidenceMeta
-                )
                 return EvidenceUploadResult(
                     uploaded = true,
                     acknowledged = true,
                     evidenceId = resolvedEvId,
                     submissionId = resolvedSubId,
                     sha256 = sha256,
-                    storagePath = uploadRes.storagePath,
-                    targetChannel = "FIREBASE_STORAGE",
+                    storagePath = qRec.firestoreDocRef.ifBlank { "firestore_inline/${req.date}/$resolvedEvId" },
+                    targetChannel = channel,
                     retryPending = false
                 )
             }
+            if (qRec != null && PersistentUploadQueueManager.shouldAutoRetryInBackground(qRec)) {
+                EvidenceProcessingManager.enqueueWorkManagerJob(app, resolvedSubId, replaceExisting = false)
+            }
+            return EvidenceUploadResult(
+                uploaded = false,
+                acknowledged = false,
+                evidenceId = resolvedEvId,
+                submissionId = resolvedSubId,
+                sha256 = sha256,
+                retryPending = true,
+                error = qRec?.lastUploadError?.ifBlank { null }
+                    ?: "Evidence preserved locally in durable queue; awaiting backend acknowledgement"
+            )
         }
 
+        // 2. Local/paired backend proxy fallback ONLY when Cloud Sync is disabled or unsigned
+        if (SupabaseConfig.isLegacyFallbackEnabled(app)) {
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastLocalProxyUnreachableMs > 20_000L) {
+                val uploadPayload = JSONObject().apply {
+                    put("verification_session_id", req.verificationSessionId)
+                    put("challenge_id", req.challengeId)
+                    put("evidence_id", resolvedEvId)
+                    put("submission_id", resolvedSubId)
+                    put("date", req.date)
+                    put("account_id", accountId)
+                    put("requested_direction", req.requestedDirection.name)
+                    put("capture_timestamp", req.captureTimestampIso)
+                    put("frame_id", req.frameId)
+                    put("image_checksum", sha256)
+                    put("reference_checksum", req.referenceChecksum)
+                    put("local_head_pose_result", req.localHeadPoseResult)
+                    put("challenge_image_base64", Base64.encodeToString(fileBytes, Base64.NO_WRAP))
+                    put("reference_image_base64", Base64.encodeToString(req.referenceFile.readBytes(), Base64.NO_WRAP))
+                }
+                var anyCandidateReached = false
+                for (base in resolveServerBaseCandidates(app)) {
+                    val uploadEndpoint = "$base/api/wakeup/vision/upload"
+                    val (code, resp) = postProxyJsonWithCode(app, uploadEndpoint, uploadPayload)
+                    if (code > 0) anyCandidateReached = true
+                    val parsedAck = parseUploadAckResponse(code, resp, base)
+                    if (parsedAck.uploaded && parsedAck.acknowledged) {
+                        lastLocalProxyUnreachableMs = 0L
+                        val ackMs = System.currentTimeMillis()
+                        val ackIso = StrictRecordsLocalDb.getInstance(app).nowIso()
+                        val ackValues = android.content.ContentValues().apply {
+                            put("state", PersistentUploadQueueManager.States.AI_VALIDATION_PENDING)
+                            put("ai_validation_status", PersistentUploadQueueManager.States.AI_VALIDATION_PENDING)
+                            put("upload_provider", UploadProvider.LOCAL_PROXY.name)
+                            put("upload_offset", fileBytes.size.toLong())
+                            put("byte_size", fileBytes.size.toLong())
+                            put("stored_byte_size", fileBytes.size.toLong())
+                            put("firestore_op_state", FirestoreWriteOpState.COMMIT_ACKNOWLEDGED.name)
+                            put("firestore_doc_ref", parsedAck.storagePath)
+                            put("retry_required", 0)
+                            put("last_upload_error", "")
+                            put("updated_at", ackIso)
+                        }
+                        StrictRecordsLocalDb.getInstance(app).writableDatabase.update(
+                            "persistent_upload_queue",
+                            ackValues,
+                            "submission_id = ?",
+                            arrayOf(resolvedSubId)
+                        )
+                        EvidencePipelineRepository.recordServerAcknowledgement(
+                            context = app,
+                            submissionId = resolvedSubId,
+                            ackString = "proxy_ack:$resolvedSubId:$ackMs",
+                            ackIso = ackIso,
+                            ackMs = ackMs,
+                            storagePath = parsedAck.storagePath
+                        )
+                        return parsedAck
+                    }
+                }
+                if (!anyCandidateReached) {
+                    lastLocalProxyUnreachableMs = System.currentTimeMillis()
+                }
+            }
+        }
+
+        EvidenceProcessingManager.enqueueWorkManagerJob(app, resolvedSubId, replaceExisting = false)
         return EvidenceUploadResult(
             uploaded = false,
             acknowledged = false,
@@ -296,7 +314,7 @@ object WakeUpGeminiVisionClient {
     }
 
     /**
-     * Step 3B: Run Gemini Vision analysis ONLY after evidence upload has been explicitly acknowledged.
+     * Step 3B: Run Gemini/Gemma Vision analysis ONLY after evidence upload has been explicitly acknowledged.
      */
     fun analyzeUploadedChallenge(
         context: Context,
@@ -319,6 +337,16 @@ object WakeUpGeminiVisionClient {
         val fileBytes = req.challengeFile.readBytes()
         val resolvedEvId = uploadResult.evidenceId.ifBlank { req.evidenceId.ifBlank { "${req.verificationSessionId}_${req.challengeId}" } }
         val resolvedSubId = uploadResult.submissionId.ifBlank { req.submissionId.ifBlank { "${req.verificationSessionId}_${req.challengeId}" } }
+
+        val aiJob = EvidencePipelineRepository.queueAiAnalysisIfAcknowledged(
+            context = app,
+            submissionId = resolvedSubId,
+            modelProvider = if (uploadResult.targetChannel == "LOCAL_PROXY") "GEMINI_CLOUD" else "ON_DEVICE_GEMMA_4_E2B"
+        )
+        aiJob?.let {
+            EvidencePipelineRepository.updateAiAnalysisJob(app, it.jobId, AiAnalysisJobRecord.STATE_RUNNING)
+        }
+
         val payload = JSONObject().apply {
             put("verification_session_id", req.verificationSessionId)
             put("challenge_id", req.challengeId)
@@ -347,6 +375,22 @@ object WakeUpGeminiVisionClient {
                 )
                 if (parsed.verdict != Verdict.PENDING_OFFLINE) {
                     dedupCache[dedupKey] = parsed
+                    val finalQueueState = when (parsed.verdict) {
+                        Verdict.APPROVED -> PersistentUploadQueueManager.States.APPROVED
+                        Verdict.REJECTED, Verdict.NEEDS_RETRY -> PersistentUploadQueueManager.States.REJECTED
+                        else -> PersistentUploadQueueManager.States.MANUAL_REVIEW
+                    }
+                    EvidencePipelineRepository.completePipelineAfterAi(
+                        context = app,
+                        submissionId = resolvedSubId,
+                        finalQueueState = finalQueueState,
+                        pointsAwarded = 0,
+                        pointsTxStatus = "PENDING",
+                        aiProvider = "GEMINI_CLOUD",
+                        aiScore = (parsed.confidence * 100).toInt(),
+                        aiReason = parsed.explanation,
+                        resultRef = "wakeup_vision:$resolvedEvId"
+                    )
                     return parsed
                 }
             }
@@ -358,34 +402,41 @@ object WakeUpGeminiVisionClient {
         }.getOrNull()
         if (onDeviceResult != null && onDeviceResult.verdict != Verdict.PENDING_OFFLINE) {
             dedupCache[dedupKey] = onDeviceResult
+            val finalQueueState = when (onDeviceResult.verdict) {
+                Verdict.APPROVED -> PersistentUploadQueueManager.States.APPROVED
+                Verdict.REJECTED, Verdict.NEEDS_RETRY -> PersistentUploadQueueManager.States.REJECTED
+                else -> PersistentUploadQueueManager.States.MANUAL_REVIEW
+            }
+            EvidencePipelineRepository.completePipelineAfterAi(
+                context = app,
+                submissionId = resolvedSubId,
+                finalQueueState = finalQueueState,
+                pointsAwarded = 0,
+                pointsTxStatus = "PENDING",
+                aiProvider = "ON_DEVICE_GEMMA_4_E2B",
+                aiScore = (onDeviceResult.confidence * 100).toInt(),
+                aiReason = onDeviceResult.explanation,
+                resultRef = "gemma_wakeup:$resolvedEvId"
+            )
             return onDeviceResult
         }
 
-        // Cloud Gemini fallback only if authenticated with Firebase & reachable (never legacy Supabase)
-        if (HardwareDeviceVerifier.isNetworkOrWifiAvailable(app) &&
-            FirebaseConfig.isCloudSyncEnabled(app) &&
-            FirebaseAuthManager.isSignedIn(app)
-        ) {
-            runCatching {
-                FirebaseFirestoreSyncEngine.uploadProofAndSync(
-                    context = app,
-                    submissionId = resolvedSubId,
-                    evidenceId = resolvedEvId,
-                    date = req.date,
-                    taskCode = "WAKE_UP",
-                    validationStatus = "AI_PROVISIONAL",
-                    pointsAwarded = 0,
-                    category = "WAKE_UP",
-                    description = "Wake-Up Eye/Gaze Challenge ${req.requestedDirection.name}",
-                    reviewedBy = "WakeUpVision",
-                    reasonNote = "Uploaded to Firebase Storage; awaiting audit verification",
-                    localFiles = listOf(req.challengeFile).filter { it.exists() },
-                    extraFields = JSONObject()
-                        .put("verification_session_id", req.verificationSessionId)
-                        .put("direction", req.requestedDirection.name)
-                )
-            }
+        aiJob?.let {
+            EvidencePipelineRepository.updateAiAnalysisJob(
+                context = app,
+                jobId = it.jobId,
+                processingState = AiAnalysisJobRecord.STATE_RETRY_AVAILABLE,
+                errorMessage = "Vision service unavailable; uploaded evidence preserved for retry",
+                responseTimestampMs = System.currentTimeMillis()
+            )
         }
+        EvidencePipelineRepository.transitionStage(
+            context = app,
+            submissionId = resolvedSubId,
+            stage = PipelineStage.RUNNING_AI_ANALYSIS,
+            status = StageStatus.RETRY_REQUIRED,
+            error = "Vision service unavailable; uploaded evidence preserved for retry"
+        )
 
         return ChallengeAnalysisResult(
             verdict = Verdict.PENDING_OFFLINE,
@@ -394,6 +445,79 @@ object WakeUpGeminiVisionClient {
             storagePath = uploadResult.storagePath,
             uploaded = true
         )
+    }
+
+    /**
+     * Background worker dispatch for Stage 5-7 of an already-acknowledged Wake-Up submission.
+     */
+    internal fun processAcknowledgedSubmission(
+        context: Context,
+        record: PersistentUploadQueueManager.QueuedUploadRecord,
+        job: AiAnalysisJobRecord
+    ) {
+        val app = context.applicationContext
+        val photoFile = File(record.evidenceFileReference)
+        if (!photoFile.isFile || photoFile.length() <= 0L) {
+            EvidencePipelineRepository.updateAiAnalysisJob(
+                context = app,
+                jobId = job.jobId,
+                processingState = AiAnalysisJobRecord.STATE_FAILED,
+                errorMessage = ImageUploadTelemetry.MSG_MISSING_LOCAL_FILE,
+                responseTimestampMs = System.currentTimeMillis()
+            )
+            return
+        }
+        val dir = runCatching {
+            WakeUpEyeScanAnalyzer.Direction.valueOf(record.direction.ifBlank { "LEFT" })
+        }.getOrDefault(WakeUpEyeScanAnalyzer.Direction.LEFT)
+        val req = ChallengeAnalysisRequest(
+            verificationSessionId = record.sessionId.ifBlank { record.batchId },
+            challengeId = dir.name.lowercase(),
+            requestedDirection = dir,
+            captureTimestampIso = record.createdAt,
+            frameId = record.lastProgressAtMs,
+            imageChecksum = record.originalSha256.ifBlank { record.sha256Checksum },
+            localHeadPoseResult = JSONObject().put("worker_resume", true),
+            challengeFile = photoFile,
+            referenceFile = photoFile,
+            referenceChecksum = record.originalSha256.ifBlank { record.sha256Checksum },
+            date = record.date,
+            evidenceId = record.evidenceId,
+            submissionId = record.submissionId
+        )
+        val upRes = EvidenceUploadResult(
+            uploaded = true,
+            acknowledged = true,
+            evidenceId = record.evidenceId,
+            submissionId = record.submissionId,
+            sha256 = record.originalSha256.ifBlank { record.sha256Checksum },
+            storagePath = record.firestoreDocRef.ifBlank { "firestore_inline/${record.date}/${record.evidenceId}" },
+            targetChannel = if (record.uploadProvider == UploadProvider.FIRESTORE_INLINE.name) "FIRESTORE_INLINE" else "FIREBASE_STORAGE"
+        )
+        val res = analyzeUploadedChallenge(app, req, upRes)
+        if (res.verdict != Verdict.PENDING_OFFLINE && FirebaseConfig.isCloudSyncEnabled(app) && FirebaseAuthManager.isSignedIn(app)) {
+            val statusStr = when (res.verdict) {
+                Verdict.APPROVED -> "APPROVED"
+                Verdict.REJECTED, Verdict.NEEDS_RETRY -> "REJECTED"
+                else -> "NEEDS_REVIEW"
+            }
+            val nowIso = StrictRecordsLocalDb.getInstance(app).nowIso()
+            FirebaseFirestoreSyncEngine.writeEvidenceDocumentDirect(
+                context = app,
+                submissionId = record.submissionId,
+                docFields = mapOf(
+                    "evidence_id" to record.evidenceId,
+                    "submission_id" to record.submissionId,
+                    "validation_status" to statusStr,
+                    "ai_validation_status" to statusStr,
+                    "analysis_job_id" to job.jobId,
+                    "analysis_state" to AiAnalysisJobRecord.STATE_COMPLETED,
+                    "analysis_provider" to job.modelProvider,
+                    "analysis_completed_at" to nowIso,
+                    "updated_at" to nowIso
+                )
+            )
+        }
     }
 
     fun analyzeChallenge(context: Context, req: ChallengeAnalysisRequest): ChallengeAnalysisResult {

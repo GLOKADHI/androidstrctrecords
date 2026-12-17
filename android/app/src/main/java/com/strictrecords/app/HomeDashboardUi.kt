@@ -1637,6 +1637,7 @@ object HomeDashboardUi {
             }
         }
         card.addView(TextView(context).apply {
+            tag = "sr_home_pending_sync_footer"
             text = footerText
             textSize = 12f
             typeface = EverydayTropicalTheme.sansRegular(context)
@@ -1667,6 +1668,7 @@ object HomeDashboardUi {
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
+            tag = "sr_home_up_next_card"
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(context, 16f), dp(context, 14f), dp(context, 14f), dp(context, 14f))
             background = TropicalDesignComponents.cardDrawable(

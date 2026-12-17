@@ -84,8 +84,15 @@ object ScheduleTasksUi {
         val rawPairingStatus = db.getConfigValue("pairing_status", if (isRegistered) "REGISTERED" else "NOT_REGISTERED")
         val lastSync = db.getConfigValue("last_sync_time", "Never")
         val lastSyncError = db.getConfigValue("last_sync_error", "").trim().takeIf { it.isNotBlank() }
-        val pendingProofs = runCatching { db.getPendingProofs().size }.getOrDefault(0)
-        val pendingSync = st.optInt("pending_sync_events", 0).coerceAtLeast(0) + pendingProofs
+        val pendingProofsList = runCatching { db.getPendingProofs() }.getOrDefault(emptyList())
+        val pendingProofs = pendingProofsList.size
+        val pipelineRecords = runCatching { EvidencePipelineRepository.getAllRecords(context) }.getOrDefault(emptyList())
+        val pipelineBySubId = pipelineRecords.associateBy { it.submissionId }
+        val pipelineByActId = pipelineRecords.filter { it.activityId.isNotBlank() }.groupBy { it.activityId }
+        val activePipelineRecords = pipelineRecords.filter { it.hasActiveWork }
+        val pendingProofSubIds = pendingProofsList.mapNotNull { it.optString("submission_id").takeIf { id -> id.isNotBlank() } }.toSet()
+        val extraPipelinePending = activePipelineRecords.count { it.submissionId !in pendingProofSubIds }
+        val pendingSync = st.optInt("pending_sync_events", 0).coerceAtLeast(0) + pendingProofs + extraPipelinePending
 
         val winOverview = DevicesPairingState.buildWindowsOverviewState(
             isRegistered = isRegistered,
@@ -330,11 +337,32 @@ object ScheduleTasksUi {
                 actDetails.optString("reconciliation_status").contains("GYM", ignoreCase = true)
             val isExcused = rawState == "EXCUSED" || isExcusedByBath || isExcusedByExam || isExcusedByGym || isBath
 
+            val actSubId = actDetails.optString("submission_id")
+            val matchedPipeline = (if (actSubId.isNotBlank()) pipelineBySubId[actSubId] else null)
+                ?: pipelineByActId[activity.activityId]?.let { list ->
+                    list.firstOrNull { it.hasActiveWork } ?: list.firstOrNull()
+                }
+                ?: if (isWake) {
+                    pipelineRecords.firstOrNull {
+                        it.date == reportDate && (
+                            it.category.equals("WAKE_UP", ignoreCase = true) ||
+                                it.taskType.contains("WAKE_UP", ignoreCase = true) ||
+                                it.submissionId.startsWith("wk_sub_")
+                            )
+                    }
+                } else null
+            val pipeActive = matchedPipeline != null && matchedPipeline.hasActiveWork
+            val pipeFailed = matchedPipeline != null && (
+                matchedPipeline.retryRequired ||
+                    matchedPipeline.failureKind != UploadFailureKind.NONE ||
+                    matchedPipeline.stages.any { it.status == StageStatus.FAILED || it.status == StageStatus.RETRY_REQUIRED }
+                )
+
             val status = ScheduleTasksState.resolveActivityStatus(
                 rawState = rawState,
                 isExcused = isExcused,
                 isBath = isBath,
-                hasActualSubmission = submitted
+                hasActualSubmission = submitted || pipeActive
             )
 
             val start12 = windowClock12h(activity.windowStart)
@@ -383,6 +411,8 @@ object ScheduleTasksUi {
                 isExcusedByBath -> "Excused · Bath"
                 isExcusedByExam -> "Excused · Exam"
                 isExcusedByGym -> "Excused · Gym"
+                pipeActive && pipeFailed -> "Retry required"
+                pipeActive && matchedPipeline != null -> "Stage ${matchedPipeline.currentStage.stepNumber}/7"
                 rawState == "TRAVEL_IN_PROGRESS" -> "In Progress"
                 rawState == "OPEN" -> "Open Now"
                 rawState == "AI_REVIEW" || rawState == "SUBMITTED" || rawState == "VALIDATING" -> "Pending Review"
@@ -399,6 +429,17 @@ object ScheduleTasksUi {
                 isExcusedByBath -> "Overlaps scheduled bath slot · Exempt from penalty"
                 isExcusedByExam -> "Covered by prebooked exam exemption"
                 isExcusedByGym -> "Reconciled with scheduled gym session"
+                pipeActive && matchedPipeline != null -> {
+                    val pipeErr = UploadDiagnosticsPanelView.sanitizeDiagnosticError(matchedPipeline.lastError)
+                    val fidelitySuffix = if (matchedPipeline.transport.syncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW) {
+                        " · Preview Synced (Original Retained Locally)"
+                    } else ""
+                    if (pipeFailed && pipeErr.isNotBlank()) {
+                        "Stage ${matchedPipeline.currentStage.stepNumber}/7: ${matchedPipeline.currentStage.displayName} · $pipeErr"
+                    } else {
+                        "Stage ${matchedPipeline.currentStage.stepNumber}/7: ${matchedPipeline.currentStage.displayName}$fidelitySuffix"
+                    }
+                }
                 status == ScheduleTasksState.ActivityStatus.COMPLETED ->
                     if (categoryNote.isNotBlank()) "Verified · $categoryNote" else "Proof verified and credited"
                 status == ScheduleTasksState.ActivityStatus.NEEDS_REVIEW -> "Submitted · Waiting for review confirmation"
@@ -489,6 +530,13 @@ object ScheduleTasksUi {
             review?.optString("decision")?.takeIf { it.isNotBlank() }?.let {
                 details.add("Review Decision" to it)
             }
+            if (matchedPipeline != null) {
+                details.add("Pipeline Stage" to "Stage ${matchedPipeline.currentStage.stepNumber}/7: ${matchedPipeline.currentStage.displayName}")
+                details.add("Receipt" to if (matchedPipeline.isReceiptConfirmed) "Confirmed" else "Pending")
+                if (matchedPipeline.transport.syncFidelity.isNotBlank()) {
+                    details.add("Sync Fidelity" to matchedPipeline.transport.syncFidelity)
+                }
+            }
 
             ScheduleTasksState.TimelineEntry(
                 activityId = activity.activityId,
@@ -524,8 +572,20 @@ object ScheduleTasksUi {
         val trkOk = st.optInt("wakeup_track") == 1
         val wakeActivity = reportActivities.firstOrNull { it.type == "WAKE_UP" || it.activityId.contains("WAKEUP") }
         val wakeRawState = wakeActivity?.let { resolveRawState(it) } ?: cachedDayWakeStatus
+        val activeWakePipe = pipelineRecords.firstOrNull {
+            it.date == reportDate && (
+                it.category.equals("WAKE_UP", ignoreCase = true) ||
+                    it.taskType.contains("WAKE_UP", ignoreCase = true) ||
+                    it.submissionId.startsWith("wk_sub_")
+                ) && it.hasActiveWork
+        }
+        val wakePipeFailed = activeWakePipe != null && (
+            activeWakePipe.retryRequired ||
+                activeWakePipe.failureKind != UploadFailureKind.NONE ||
+                activeWakePipe.stages.any { it.status == StageStatus.FAILED || it.status == StageStatus.RETRY_REQUIRED }
+            )
         val wakeCompleted = (camOk && btOk && trkOk) || cachedWakeCompleted || wakeRawState in setOf("VERIFIED", "COMPLETED", "APPROVED")
-        val wakePending = !wakeCompleted && (cachedWakePendingSync || wakeRawState in setOf("SUBMITTED", "PENDING_SERVER", "VALIDATING", "ADMIN_REVIEW"))
+        val wakePending = !wakeCompleted && (cachedWakePendingSync || activeWakePipe != null || wakeRawState in setOf("SUBMITTED", "PENDING_SERVER", "VALIDATING", "ADMIN_REVIEW"))
         val wakeOpen = !wakeCompleted && (wakeRawState == "OPEN" || cachedGateActive || wakeActivity == null)
         val earbudsName = runCatching { db.getEarbudsConfig() }.getOrDefault("Paired earbuds").ifBlank { "Bluetooth earbuds" }
         val wakeScheduledStr = wakeActivity?.let {
@@ -536,6 +596,8 @@ object ScheduleTasksUi {
 
         val wakeStateLabel = when {
             wakeCompleted -> "Verified"
+            activeWakePipe != null && wakePipeFailed -> "Retry required · Stage ${activeWakePipe.currentStage.stepNumber}/7"
+            activeWakePipe != null -> "Stage ${activeWakePipe.currentStage.stepNumber}/7 · ${activeWakePipe.currentStage.displayName}"
             wakePending -> "Pending review"
             camOk || btOk || trkOk -> "In progress"
             wakeOpen -> "Action required"
@@ -543,6 +605,7 @@ object ScheduleTasksUi {
         }
         val wakeTone = when {
             wakeCompleted -> ScheduleTasksState.StatusTone.SUCCESS
+            wakePipeFailed -> ScheduleTasksState.StatusTone.ERROR
             wakePending -> ScheduleTasksState.StatusTone.GOLD
             camOk || btOk || trkOk || wakeOpen -> ScheduleTasksState.StatusTone.WARNING
             else -> ScheduleTasksState.StatusTone.NEUTRAL
@@ -555,7 +618,11 @@ object ScheduleTasksUi {
             isSubmittedPending = wakePending,
             isWindowOpen = wakeOpen,
             eyeScanDone = camOk,
-            eyeScanStatus = if (camOk) "Head-pose verified" else "10s face + 4-dir head",
+            eyeScanStatus = when {
+                camOk -> "Head-pose verified"
+                activeWakePipe != null -> "${activeWakePipe.currentStage.displayName} (${activeWakePipe.evidenceId})"
+                else -> "10s face + 4-dir head"
+            },
             bluetoothDone = btOk,
             bluetoothLabel = if (btOk) "Earbuds verified" else earbudsName,
             trackDone = trkOk,

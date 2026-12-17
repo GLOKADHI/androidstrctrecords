@@ -3,10 +3,13 @@
 package com.strictrecords.app
 
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.min
 
 /**
  * Pure models and deterministic byte/stage telemetry helpers for the
- * rectangular Image Upload & 7-Stage Analysis Progress Panel.
+ * rectangular Image Upload & 7-Stage Analysis Progress Panel and
+ * persistent [EvidencePipelineRepository].
  */
 enum class ImageTransferState(val label: String) {
     WAITING("Waiting to upload"),
@@ -25,9 +28,16 @@ enum class ImageTransferState(val label: String) {
 
 enum class UploadFailureKind {
     NONE,
-    SERVER_UNREACHABLE,
-    AUTH_ERROR,
+    INVALID_EVIDENCE,
     MISSING_LOCAL_FILE,
+    CHECKSUM_MISMATCH,
+    AUTH_ERROR,
+    FIRESTORE_PERMISSION_DENIED,
+    OVERSIZED_DOCUMENT,
+    STORAGE_BUCKET_UNAVAILABLE,
+    NETWORK_UNAVAILABLE,
+    SERVER_UNREACHABLE,
+    BACKEND_TIMEOUT,
     TRANSFER_ERROR
 }
 
@@ -47,17 +57,213 @@ enum class AnalysisStage(val stepNumber: Int, val title: String) {
             val clean = raw?.trim()?.uppercase(Locale.US).orEmpty()
             if (clean.isEmpty()) return null
             return when (clean) {
-                "UPLOADING_IMAGES", "STAGE_1_PERSIST_EVIDENCE", "PERSIST_EVIDENCE", "UPLOAD_EVIDENCE" -> UPLOADING_IMAGES
-                "WAITING_FOR_SERVER_ACK", "WAITING_FOR_SERVER_ACKNOWLEDGEMENT", "VERIFY_BACKEND_RECEIPT" -> WAITING_FOR_SERVER_ACK
-                "GEMMA_GEMINI_ANALYSIS", "START_AI_VALIDATION", "POLL_OR_RECEIVE_VALIDATION_RESULT" -> GEMMA_GEMINI_ANALYSIS
-                "MULTI_IMAGE_CONSISTENCY_CHECKING", "MULTI_IMAGE_CONSISTENCY" -> MULTI_IMAGE_CONSISTENCY_CHECKING
-                "DATABASE_SAVE", "UPDATE_LOCAL_DATABASE" -> DATABASE_SAVE
-                "POINTS_LEDGER_PROCESSING", "POINTS_TRANSACTION_PENDING" -> POINTS_LEDGER_PROCESSING
-                "COMPLETED", "SYNC_FINAL_STATUS" -> COMPLETED
+                "UPLOADING_IMAGES",
+                "STAGE_1_PERSIST_EVIDENCE",
+                "PERSIST_EVIDENCE",
+                "UPLOAD_EVIDENCE",
+                "PREPARING_EVIDENCE",
+                "UPLOADING_WRITING_EVIDENCE" -> UPLOADING_IMAGES
+
+                "WAITING_FOR_SERVER_ACK",
+                "WAITING_FOR_SERVER_ACKNOWLEDGEMENT",
+                "VERIFY_BACKEND_RECEIPT",
+                "WAITING_FOR_BACKEND_ACK",
+                "VERIFYING_EVIDENCE_INTEGRITY" -> WAITING_FOR_SERVER_ACK
+
+                "GEMMA_GEMINI_ANALYSIS",
+                "START_AI_VALIDATION",
+                "POLL_OR_RECEIVE_VALIDATION_RESULT",
+                "QUEUEING_AI_ANALYSIS",
+                "RUNNING_AI_ANALYSIS" -> GEMMA_GEMINI_ANALYSIS
+
+                "MULTI_IMAGE_CONSISTENCY_CHECKING",
+                "MULTI_IMAGE_CONSISTENCY" -> MULTI_IMAGE_CONSISTENCY_CHECKING
+
+                "DATABASE_SAVE",
+                "UPDATE_LOCAL_DATABASE" -> DATABASE_SAVE
+
+                "POINTS_LEDGER_PROCESSING",
+                "POINTS_TRANSACTION_PENDING" -> POINTS_LEDGER_PROCESSING
+
+                "COMPLETED",
+                "SYNC_FINAL_STATUS",
+                "SAVING_RESULTS_AND_SYNCING" -> COMPLETED
+
                 else -> values().firstOrNull { it.name == clean }
             }
         }
     }
+}
+
+/**
+ * Canonical 7-stage persistent pipeline enum (R3).
+ */
+enum class PipelineStage(val stepNumber: Int, val displayName: String) {
+    PREPARING_EVIDENCE(1, "Preparing Evidence"),
+    UPLOADING_WRITING_EVIDENCE(2, "Uploading / Writing Evidence"),
+    WAITING_FOR_BACKEND_ACK(3, "Waiting for Backend Acknowledgement"),
+    VERIFYING_EVIDENCE_INTEGRITY(4, "Verifying Evidence Integrity"),
+    QUEUEING_AI_ANALYSIS(5, "Queueing AI Analysis"),
+    RUNNING_AI_ANALYSIS(6, "Running AI Analysis"),
+    SAVING_RESULTS_AND_SYNCING(7, "Saving Results and Synchronizing");
+
+    fun toLegacyAnalysisStage(): AnalysisStage = when (this) {
+        PREPARING_EVIDENCE,
+        UPLOADING_WRITING_EVIDENCE -> AnalysisStage.UPLOADING_IMAGES
+        WAITING_FOR_BACKEND_ACK,
+        VERIFYING_EVIDENCE_INTEGRITY -> AnalysisStage.WAITING_FOR_SERVER_ACK
+        QUEUEING_AI_ANALYSIS,
+        RUNNING_AI_ANALYSIS -> AnalysisStage.GEMMA_GEMINI_ANALYSIS
+        SAVING_RESULTS_AND_SYNCING -> AnalysisStage.COMPLETED
+    }
+
+    companion object {
+        val ORDERED_STAGES: List<PipelineStage> = values().sortedBy { it.stepNumber }
+
+        fun fromWireName(raw: String?): PipelineStage? {
+            val clean = raw?.trim()?.uppercase(Locale.US).orEmpty()
+            if (clean.isEmpty()) return null
+            return values().firstOrNull { it.name == clean }
+                ?: AnalysisStage.fromWireName(clean)?.let { fromLegacyAnalysisStage(it) }
+        }
+
+        fun fromLegacyAnalysisStage(stage: AnalysisStage): PipelineStage = when (stage) {
+            AnalysisStage.UPLOADING_IMAGES -> UPLOADING_WRITING_EVIDENCE
+            AnalysisStage.WAITING_FOR_SERVER_ACK -> WAITING_FOR_BACKEND_ACK
+            AnalysisStage.GEMMA_GEMINI_ANALYSIS -> RUNNING_AI_ANALYSIS
+            AnalysisStage.MULTI_IMAGE_CONSISTENCY_CHECKING -> RUNNING_AI_ANALYSIS
+            AnalysisStage.DATABASE_SAVE -> SAVING_RESULTS_AND_SYNCING
+            AnalysisStage.POINTS_LEDGER_PROCESSING -> SAVING_RESULTS_AND_SYNCING
+            AnalysisStage.COMPLETED -> SAVING_RESULTS_AND_SYNCING
+        }
+    }
+}
+
+enum class StageStatus {
+    PENDING,
+    IN_PROGRESS,
+    COMPLETED,
+    FAILED,
+    RETRY_REQUIRED,
+    SKIPPED
+}
+
+data class StageProgressRecord(
+    val submissionId: String,
+    val stageId: PipelineStage,
+    val stepNumber: Int = stageId.stepNumber,
+    val displayName: String = stageId.displayName,
+    val status: StageStatus = StageStatus.PENDING,
+    val startedAtMs: Long = 0L,
+    val completedAtMs: Long = 0L,
+    val error: String = "",
+    val retryCount: Int = 0
+)
+
+enum class UploadProvider {
+    NONE,
+    CLOUD_STORAGE,
+    FIRESTORE_INLINE,
+    LOCAL_PROXY
+}
+
+enum class FirestoreWriteOpState(val label: String) {
+    IDLE("Idle"),
+    WRITING_EVIDENCE("Writing evidence"),
+    WAITING_FOR_COMMIT("Waiting for commit"),
+    COMMIT_ACKNOWLEDGED("Commit acknowledged"),
+    FAILED("Write failed");
+
+    companion object {
+        fun fromWireName(raw: String?): FirestoreWriteOpState {
+            val clean = raw?.trim()?.uppercase(Locale.US).orEmpty()
+            return values().firstOrNull { it.name == clean } ?: IDLE
+        }
+    }
+}
+
+data class TransportProgressState(
+    val provider: UploadProvider = UploadProvider.NONE,
+    val isDeterminateBytes: Boolean = false,
+    val bytesTransferred: Long = 0L,
+    val totalBytes: Long = 0L,
+    val transferPercent: Int? = null,
+    val transferState: ImageTransferState = ImageTransferState.WAITING,
+    val firestoreOpState: FirestoreWriteOpState = FirestoreWriteOpState.IDLE,
+    val syncFidelity: String = ""
+)
+
+data class AiAnalysisJobRecord(
+    val jobId: String,
+    val submissionId: String,
+    val evidenceId: String,
+    val modelProvider: String = "",
+    val requestTimestampMs: Long = 0L,
+    val responseTimestampMs: Long = 0L,
+    val processingState: String = STATE_QUEUED,
+    val resultRef: String = "",
+    val errorMessage: String = "",
+    val retryCount: Int = 0,
+    val updatedAtMs: Long = 0L
+) {
+    companion object {
+        const val STATE_QUEUED = "Analysis Queued"
+        const val STATE_RUNNING = "Analysis Running"
+        const val STATE_COMPLETED = "Analysis Completed"
+        const val STATE_FAILED = "Analysis Failed"
+        const val STATE_RETRY_AVAILABLE = "Retry Available"
+    }
+}
+
+data class EvidencePipelineRecord(
+    val submissionId: String,
+    val evidenceId: String,
+    val batchId: String,
+    val activityId: String,
+    val taskType: String,
+    val category: String,
+    val direction: String,
+    val date: String,
+    val fileName: String,
+    val localFilePath: String,
+    val mimeType: String,
+    val originalByteSize: Long,
+    val storedByteSize: Long,
+    val originalSha256: String,
+    val derivativeSha256: String,
+    val transformationType: String,
+    val fullOriginalUploaded: Boolean,
+    val storageMode: String,
+    val payloadFormat: String,
+    val queueState: String,
+    val currentStage: PipelineStage,
+    val stages: List<StageProgressRecord>,
+    val transport: TransportProgressState,
+    val retryCount: Int,
+    val maxAutoRetries: Int = ImageUploadTelemetry.MAX_AUTO_RETRIES_BEFORE_FAILED,
+    val nextRetryAtMs: Long,
+    val retryRequired: Boolean,
+    val failureKind: UploadFailureKind,
+    val lastError: String,
+    val serverAcknowledgement: String,
+    val acknowledgedAtIso: String,
+    val acknowledgedAtMs: Long,
+    val lastRequestAtMs: Long,
+    val updatedAtMs: Long,
+    val firestoreDocRef: String,
+    val aiJob: AiAnalysisJobRecord?,
+    val pointsAwarded: Int,
+    val pointsTransactionStatus: String
+) {
+    val isTerminal: Boolean
+        get() = queueState in PersistentUploadQueueManager.States.ALL_TERMINAL_STATES &&
+            stages.lastOrNull { it.stageId == PipelineStage.SAVING_RESULTS_AND_SYNCING }?.status == StageStatus.COMPLETED
+
+    val hasActiveWork: Boolean
+        get() = !isTerminal
+
+    val isReceiptConfirmed: Boolean
+        get() = acknowledgedAtMs > 0L && serverAcknowledgement.isNotBlank()
 }
 
 data class ImageUploadItemProgress(
@@ -81,10 +287,19 @@ data class ImageUploadItemProgress(
     val pointsAwarded: Int = 0,
     val pointsTransactionStatus: String = "PENDING",
     val queueState: String = PersistentUploadQueueManager.States.QUEUED,
-    val isStalled: Boolean = false
+    val isStalled: Boolean = false,
+    val uploadProvider: UploadProvider = UploadProvider.NONE,
+    val firestoreOpState: FirestoreWriteOpState = FirestoreWriteOpState.IDLE,
+    val syncFidelity: String = "",
+    val fullOriginalUploaded: Boolean = false,
+    val pipelineStage: PipelineStage = PipelineStage.fromLegacyAnalysisStage(analysisStage)
 ) {
     val uploadPercent: Int
-        get() = ImageUploadTelemetry.computeUploadPercent(uploadedBytes, totalBytes, transferState)
+        get() = if (syncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW) {
+            ImageUploadTelemetry.computeUploadPercent(uploadedBytes, totalBytes, null)
+        } else {
+            ImageUploadTelemetry.computeUploadPercent(uploadedBytes, totalBytes, transferState)
+        }
 
     val formattedProgressLine: String
         get() = ImageUploadTelemetry.formatItemProgressLine(this)
@@ -119,7 +334,8 @@ data class BatchUploadProgressSnapshot(
     val aiReason: String,
     val verdictState: String,
     val primaryFailureKind: UploadFailureKind = UploadFailureKind.NONE,
-    val shortErrorDescription: String = ""
+    val shortErrorDescription: String = "",
+    val pipelineStage: PipelineStage = PipelineStage.fromLegacyAnalysisStage(analysisStage)
 ) {
     val formattedBytesSummary: String
         get() = "${ImageUploadTelemetry.formatBytes(uploadedBytes)} / ${ImageUploadTelemetry.formatBytes(totalBytes)} · $overallUploadPercent%"
@@ -131,44 +347,140 @@ data class BatchUploadProgressSnapshot(
 object ImageUploadTelemetry {
     const val STALL_THRESHOLD_MS = 20_000L
     const val MAX_AUTO_RETRIES_BEFORE_FAILED = 5
-    const val MSG_SERVER_UNREACHABLE = "Upload paused — waiting for server connection."
+
+    const val MSG_INVALID_EVIDENCE = "Local evidence file is missing or invalid — reconciliation required."
     const val MSG_MISSING_LOCAL_FILE = "Local evidence file missing — reconciliation required."
-    const val MSG_AUTH_FALLBACK = "Authentication failed — sign in again to upload evidence."
+    const val MSG_CHECKSUM_MISMATCH = "Evidence checksum verification failed — original file preserved for manual retry."
+    const val MSG_AUTH_FALLBACK = "Authentication expired or required — sign in again to continue upload."
+    const val MSG_FIRESTORE_PERMISSION_DENIED = "Cloud permission denied by security rules — check account workspace ownership."
+    const val MSG_OVERSIZED_DOCUMENT = "Evidence exceeds Firestore inline document limit (1 MiB) — local original preserved."
+    const val MSG_STORAGE_BUCKET_UNAVAILABLE = "Cloud Storage unavailable — switching to Firestore inline evidence."
+    const val MSG_NETWORK_UNAVAILABLE = "Network unavailable — evidence saved locally and queued for reconnect."
+    const val MSG_SERVER_UNREACHABLE = "Upload paused — waiting for server connection."
+    const val MSG_BACKEND_TIMEOUT = "Backend request timed out — evidence preserved for retry."
+
+    fun isRetryableAutomatically(kind: UploadFailureKind): Boolean = when (kind) {
+        UploadFailureKind.NETWORK_UNAVAILABLE,
+        UploadFailureKind.SERVER_UNREACHABLE,
+        UploadFailureKind.BACKEND_TIMEOUT,
+        UploadFailureKind.TRANSFER_ERROR -> true
+        else -> false
+    }
+
+    fun isPermanentFailure(kind: UploadFailureKind): Boolean = when (kind) {
+        UploadFailureKind.INVALID_EVIDENCE,
+        UploadFailureKind.MISSING_LOCAL_FILE,
+        UploadFailureKind.CHECKSUM_MISMATCH,
+        UploadFailureKind.AUTH_ERROR,
+        UploadFailureKind.FIRESTORE_PERMISSION_DENIED,
+        UploadFailureKind.OVERSIZED_DOCUMENT -> true
+        else -> false
+    }
+
+    fun computeBackoffWithJitterMs(retryCount: Int, seed: String = ""): Long {
+        val safeRetry = retryCount.coerceIn(0, 10)
+        val exp = 15_000L * (1L shl safeRetry.coerceAtMost(4))
+        val bounded = min(300_000L, exp)
+        val rawHash = if (seed.isNotBlank()) seed.hashCode() else (System.nanoTime().toInt())
+        val jitterMs = abs(rawHash % 4_001).toLong()
+        return bounded + jitterMs
+    }
 
     fun classifyUploadError(rawError: String, httpCode: Int? = null): UploadFailureKind {
-        if (httpCode == 401 || httpCode == 403) return UploadFailureKind.AUTH_ERROR
         val clean = rawError.trim()
-        if (clean.isEmpty()) return UploadFailureKind.NONE
         val lower = clean.lowercase(Locale.US)
 
+        if (clean.isEmpty() && httpCode == null) return UploadFailureKind.NONE
         if (lower.startsWith("connecting:")) return UploadFailureKind.NONE
 
-        val isMissingFile = (lower.contains("missing") && (lower.contains("file") || lower.contains("evidence") || lower.contains("local") || lower.contains("reconciliation"))) ||
-            lower.contains("filenotfound") ||
-            lower.contains("enoent") ||
-            lower.contains("no such file")
-        if (isMissingFile) return UploadFailureKind.MISSING_LOCAL_FILE
+        if (lower.contains("checksum_mismatch") ||
+            (lower.contains("checksum") && (lower.contains("mismatch") || lower.contains("verification failed") || lower.contains("differ")))
+        ) {
+            return UploadFailureKind.CHECKSUM_MISMATCH
+        }
 
-        val isAuthError = lower.startsWith("auth_error:") ||
+        if (lower.contains("firestore_permission_denied") ||
+            lower.contains("permission_denied") ||
+            lower.contains("permission denied") ||
+            lower.contains("security rules")
+        ) {
+            return UploadFailureKind.FIRESTORE_PERMISSION_DENIED
+        }
+
+        if (httpCode == 401 || httpCode == 403 ||
+            lower.startsWith("auth_error:") ||
             lower.contains("auth_error:") ||
             lower.contains("unauthorized") ||
             lower.contains("unauthenticated") ||
-            lower.contains("permission denied") ||
-            lower.contains("permission_denied") ||
-            lower.contains("forbidden") ||
             lower.contains("not_authorized") ||
             lower.contains("not_authenticated") ||
             lower.contains("sign-in required") ||
             lower.contains("sign in required") ||
             lower.contains("authentication required") ||
             lower.contains("authentication failed") ||
+            lower.contains("authentication expired") ||
             lower.contains("invalid token") ||
             lower.contains("token expired") ||
             lower.contains("http 401") ||
             lower.contains("http 403") ||
             lower.contains("code 401") ||
             lower.contains("code 403")
-        if (isAuthError) return UploadFailureKind.AUTH_ERROR
+        ) {
+            return UploadFailureKind.AUTH_ERROR
+        }
+
+        if (lower.contains("oversized_document") ||
+            lower.contains("exceeds firestore") ||
+            lower.contains("1 mib") ||
+            (lower.contains("invalid_argument") && lower.contains("size"))
+        ) {
+            return UploadFailureKind.OVERSIZED_DOCUMENT
+        }
+
+        if (lower.contains("storage_bucket_unavailable") ||
+            lower.contains("error_bucket_not_found") ||
+            lower.contains("bucket not found") ||
+            lower.contains("bucket unavailable") ||
+            lower.contains("firebase storage not configured") ||
+            lower.contains("storage bucket missing") ||
+            (httpCode == 404 && lower.contains("bucket"))
+        ) {
+            return UploadFailureKind.STORAGE_BUCKET_UNAVAILABLE
+        }
+
+        val isMissingFile = (lower.contains("missing") && (lower.contains("file") || lower.contains("evidence") || lower.contains("local") || lower.contains("reconciliation"))) ||
+            lower.contains("missing_local_file") ||
+            lower.contains("filenotfound") ||
+            lower.contains("enoent") ||
+            lower.contains("no such file")
+        if (isMissingFile) return UploadFailureKind.MISSING_LOCAL_FILE
+
+        if (lower.contains("invalid_evidence") ||
+            lower.contains("invalid image") ||
+            lower.contains("unsupported mime") ||
+            lower.contains("corrupt image") ||
+            lower.contains("0-byte") ||
+            lower.contains("file is empty")
+        ) {
+            return UploadFailureKind.INVALID_EVIDENCE
+        }
+
+        if (lower.contains("network_unavailable") ||
+            lower.contains("network unavailable") ||
+            lower.contains("no internet")
+        ) {
+            return UploadFailureKind.NETWORK_UNAVAILABLE
+        }
+
+        if (lower.contains("backend_timeout") ||
+            lower.contains("deadline_exceeded") ||
+            lower.contains("sockettimeout") ||
+            lower.contains("timeoutexception") ||
+            lower.contains("timed out") ||
+            lower.contains("timeout")
+        ) {
+            return UploadFailureKind.BACKEND_TIMEOUT
+        }
 
         val isUnreachable = lower.startsWith("server_unreachable:") ||
             lower.contains("server_unreachable:") ||
@@ -185,9 +497,6 @@ object ImageUploadTelemetry {
             lower.contains("econnrefused") ||
             lower.contains("enetunreach") ||
             lower.contains("no route to host") ||
-            lower.contains("timed out") ||
-            lower.contains("timeout") ||
-            lower.contains("sockettimeout") ||
             lower.contains("offline")
         if (isUnreachable) return UploadFailureKind.SERVER_UNREACHABLE
 
@@ -201,6 +510,14 @@ object ImageUploadTelemetry {
             "STALLED_RETRYING:",
             "QUEUED_OFFLINE:",
             "SERVER_UNREACHABLE:",
+            "NETWORK_UNAVAILABLE:",
+            "BACKEND_TIMEOUT:",
+            "STORAGE_BUCKET_UNAVAILABLE:",
+            "FIRESTORE_PERMISSION_DENIED:",
+            "OVERSIZED_DOCUMENT:",
+            "CHECKSUM_MISMATCH:",
+            "INVALID_EVIDENCE:",
+            "MISSING_LOCAL_FILE:",
             "AUTH_ERROR:",
             "CONNECTING:"
         )
@@ -220,9 +537,16 @@ object ImageUploadTelemetry {
     fun formatUserFacingError(rawError: String, httpCode: Int? = null): String {
         return when (classifyUploadError(rawError, httpCode)) {
             UploadFailureKind.NONE -> ""
+            UploadFailureKind.INVALID_EVIDENCE -> MSG_INVALID_EVIDENCE
             UploadFailureKind.MISSING_LOCAL_FILE -> MSG_MISSING_LOCAL_FILE
-            UploadFailureKind.SERVER_UNREACHABLE -> MSG_SERVER_UNREACHABLE
+            UploadFailureKind.CHECKSUM_MISMATCH -> MSG_CHECKSUM_MISMATCH
             UploadFailureKind.AUTH_ERROR -> stripInternalErrorPrefixes(rawError).ifBlank { MSG_AUTH_FALLBACK }
+            UploadFailureKind.FIRESTORE_PERMISSION_DENIED -> MSG_FIRESTORE_PERMISSION_DENIED
+            UploadFailureKind.OVERSIZED_DOCUMENT -> MSG_OVERSIZED_DOCUMENT
+            UploadFailureKind.STORAGE_BUCKET_UNAVAILABLE -> MSG_STORAGE_BUCKET_UNAVAILABLE
+            UploadFailureKind.NETWORK_UNAVAILABLE -> MSG_NETWORK_UNAVAILABLE
+            UploadFailureKind.SERVER_UNREACHABLE -> MSG_SERVER_UNREACHABLE
+            UploadFailureKind.BACKEND_TIMEOUT -> MSG_BACKEND_TIMEOUT
             UploadFailureKind.TRANSFER_ERROR -> stripInternalErrorPrefixes(rawError)
         }
     }
@@ -264,12 +588,7 @@ object ImageUploadTelemetry {
         state: ImageTransferState? = null
     ): Int {
         if (state == ImageTransferState.UPLOADED) {
-            return if (totalBytes > 0L) {
-                ((uploadedBytes.coerceIn(0L, totalBytes) * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                    .let { if (uploadedBytes >= totalBytes) 100 else 100 }
-            } else {
-                100
-            }
+            return if (totalBytes > 0L) 100 else 100
         }
         if (totalBytes <= 0L) return 0
         val clamped = uploadedBytes.coerceIn(0L, totalBytes)
@@ -304,10 +623,11 @@ object ImageUploadTelemetry {
             return ImageTransferState.UPLOADED
         }
         val failureKind = classifyUploadError(lastError)
-        if (failureKind == UploadFailureKind.MISSING_LOCAL_FILE || failureKind == UploadFailureKind.AUTH_ERROR) {
+        if (isPermanentFailure(failureKind)) {
             return ImageTransferState.FAILED
         }
         if (queueState == PersistentUploadQueueManager.States.UPLOAD_PAUSED ||
+            failureKind == UploadFailureKind.NETWORK_UNAVAILABLE ||
             lastError.contains("QUEUED_OFFLINE", ignoreCase = true) ||
             lastError.startsWith("SERVER_UNREACHABLE:", ignoreCase = true) ||
             (!isNetworkAvailable && queueState in setOf(
@@ -359,6 +679,23 @@ object ImageUploadTelemetry {
         }
         val up = formatBytes(item.uploadedBytes)
         val total = formatBytes(item.totalBytes)
+        if (item.syncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW &&
+            (item.firestoreOpState == FirestoreWriteOpState.COMMIT_ACKNOWLEDGED ||
+                item.transferState == ImageTransferState.UPLOADED)
+        ) {
+            return "$label — Preview Synced (Original Retained Locally)"
+        }
+        if (item.uploadProvider == UploadProvider.FIRESTORE_INLINE) {
+            return when {
+                item.transferState == ImageTransferState.FAILED -> "$label — $total — Failed"
+                item.transferState == ImageTransferState.QUEUED_OFFLINE -> "$label — $total — Queued offline"
+                item.firestoreOpState == FirestoreWriteOpState.COMMIT_ACKNOWLEDGED ->
+                    "$label — Committed ($total)"
+                item.firestoreOpState != FirestoreWriteOpState.IDLE ->
+                    "$label — ${item.firestoreOpState.label} ($total)"
+                else -> "$label — Waiting to upload ($total)"
+            }
+        }
         return when (item.transferState) {
             ImageTransferState.WAITING -> "$label — Waiting to upload"
             ImageTransferState.QUEUED_OFFLINE -> {
@@ -454,11 +791,13 @@ object ImageUploadTelemetry {
         val items = sorted.mapIndexed { idx, rec ->
             val ev = evidenceRecordsById[rec.submissionId]
             val totalBytes = rec.fileSize.coerceAtLeast(0L)
+            val isPreviewSynced = rec.syncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW
             val isUploadedState = rec.state in UPLOADED_QUEUE_STATES
-            val uploadedBytes = if (isUploadedState) {
-                totalBytes
-            } else {
-                rec.uploadOffset.coerceIn(0L, totalBytes)
+            val uploadedBytes = when {
+                isPreviewSynced -> rec.storedByteSize.takeIf { it > 0L }?.coerceAtMost(totalBytes)
+                    ?: rec.uploadOffset.coerceIn(0L, totalBytes)
+                isUploadedState -> totalBytes
+                else -> rec.uploadOffset.coerceIn(0L, totalBytes)
             }
             val transferState = resolveTransferState(
                 queueState = rec.state,
@@ -481,6 +820,12 @@ object ImageUploadTelemetry {
                 evidenceStage = ev?.currentStage.orEmpty(),
                 hasMultiImageBatch = isMultiImage
             )
+            val provider = runCatching {
+                if (rec.uploadProvider.isNotBlank()) UploadProvider.valueOf(rec.uploadProvider) else UploadProvider.NONE
+            }.getOrDefault(UploadProvider.NONE)
+            val opState = FirestoreWriteOpState.fromWireName(rec.firestoreOpState)
+            val pipeStage = PipelineStage.fromWireName(rec.pipelineStage)
+                ?: PipelineStage.fromLegacyAnalysisStage(stage)
             ImageUploadItemProgress(
                 submissionId = rec.submissionId,
                 evidenceId = rec.evidenceId.ifBlank { rec.submissionId },
@@ -502,7 +847,12 @@ object ImageUploadTelemetry {
                 pointsAwarded = rec.pointsAwarded,
                 pointsTransactionStatus = rec.pointsTransactionStatus,
                 queueState = rec.state,
-                isStalled = transferState == ImageTransferState.STALLED_RETRYING
+                isStalled = transferState == ImageTransferState.STALLED_RETRYING,
+                uploadProvider = provider,
+                firestoreOpState = opState,
+                syncFidelity = rec.syncFidelity,
+                fullOriginalUploaded = rec.fullOriginalUploaded,
+                pipelineStage = pipeStage
             )
         }
 
@@ -515,18 +865,29 @@ object ImageUploadTelemetry {
 
         val totalBytes = items.sumOf { it.totalBytes.coerceAtLeast(0L) }
         val uploadedBytes = items.sumOf { item ->
-            if (item.transferState == ImageTransferState.UPLOADED) item.totalBytes else item.uploadedBytes.coerceIn(0L, item.totalBytes)
+            if (item.transferState == ImageTransferState.UPLOADED &&
+                item.syncFidelity != FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW
+            ) {
+                item.totalBytes
+            } else {
+                item.uploadedBytes.coerceIn(0L, item.totalBytes)
+            }
         }
+        val allFullOriginalsUploaded = remainingImages == 0 &&
+            totalImages > 0 &&
+            items.none { it.syncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW }
         val overallPercent = computeUploadPercent(
             uploadedBytes = uploadedBytes,
             totalBytes = totalBytes,
-            state = if (remainingImages == 0 && totalImages > 0) ImageTransferState.UPLOADED else null
+            state = if (allFullOriginalsUploaded) ImageTransferState.UPLOADED else null
         )
 
         val batchStage = when {
             remainingImages > 0 -> AnalysisStage.UPLOADING_IMAGES
             else -> items.minByOrNull { it.analysisStage.stepNumber }?.analysisStage ?: AnalysisStage.UPLOADING_IMAGES
         }
+        val batchPipelineStage = items.minByOrNull { it.pipelineStage.stepNumber }?.pipelineStage
+            ?: PipelineStage.fromLegacyAnalysisStage(batchStage)
 
         val primaryItem = items.first()
         val primaryRec = sorted.first()
@@ -542,11 +903,18 @@ object ImageUploadTelemetry {
             .filter { it.transferState != ImageTransferState.UPLOADED && it.lastError.isNotBlank() }
             .minByOrNull { item ->
                 when (classifyUploadError(item.lastError)) {
+                    UploadFailureKind.INVALID_EVIDENCE,
                     UploadFailureKind.MISSING_LOCAL_FILE -> 0
-                    UploadFailureKind.AUTH_ERROR -> 1
-                    UploadFailureKind.SERVER_UNREACHABLE -> 2
-                    UploadFailureKind.TRANSFER_ERROR -> 3
-                    UploadFailureKind.NONE -> 4
+                    UploadFailureKind.CHECKSUM_MISMATCH -> 1
+                    UploadFailureKind.FIRESTORE_PERMISSION_DENIED,
+                    UploadFailureKind.AUTH_ERROR -> 2
+                    UploadFailureKind.OVERSIZED_DOCUMENT -> 3
+                    UploadFailureKind.NETWORK_UNAVAILABLE,
+                    UploadFailureKind.SERVER_UNREACHABLE -> 4
+                    UploadFailureKind.BACKEND_TIMEOUT -> 5
+                    UploadFailureKind.STORAGE_BUCKET_UNAVAILABLE,
+                    UploadFailureKind.TRANSFER_ERROR -> 6
+                    UploadFailureKind.NONE -> 7
                 }
             }
         val primaryFailureKind = when {
@@ -562,13 +930,21 @@ object ImageUploadTelemetry {
 
         val stageDetail = when {
             primaryFailureKind == UploadFailureKind.MISSING_LOCAL_FILE -> MSG_MISSING_LOCAL_FILE
+            primaryFailureKind == UploadFailureKind.INVALID_EVIDENCE -> MSG_INVALID_EVIDENCE
+            primaryFailureKind == UploadFailureKind.CHECKSUM_MISMATCH -> MSG_CHECKSUM_MISMATCH
+            primaryFailureKind == UploadFailureKind.FIRESTORE_PERMISSION_DENIED -> MSG_FIRESTORE_PERMISSION_DENIED
+            primaryFailureKind == UploadFailureKind.OVERSIZED_DOCUMENT -> MSG_OVERSIZED_DOCUMENT
             primaryFailureKind == UploadFailureKind.AUTH_ERROR -> shortErrorDescription
+            primaryFailureKind == UploadFailureKind.NETWORK_UNAVAILABLE -> MSG_NETWORK_UNAVAILABLE
             queuedOfflineImages > 0 -> MSG_SERVER_UNREACHABLE
             stalledImages > 0 -> "Transfer stalled — retrying $stalledImages image(s) without re-uploading completed ones"
             failedImages > 0 -> {
                 if (shortErrorDescription.isNotBlank()) "$failedImages image(s) failed — $shortErrorDescription"
                 else "$failedImages image(s) failed — tap Retry on failed image(s)"
             }
+            primaryItem.uploadProvider == UploadProvider.FIRESTORE_INLINE &&
+                primaryItem.firestoreOpState != FirestoreWriteOpState.IDLE &&
+                remainingImages > 0 -> primaryItem.firestoreOpState.label
             remainingImages > 0 -> "Uploading $uploadedImages of $totalImages images (${formatBytes(uploadedBytes)} / ${formatBytes(totalBytes)})"
             batchStage == AnalysisStage.WAITING_FOR_SERVER_ACK -> "All bytes uploaded — waiting for server receipt acknowledgement"
             batchStage == AnalysisStage.GEMMA_GEMINI_ANALYSIS -> {
@@ -620,7 +996,8 @@ object ImageUploadTelemetry {
             aiReason = items.firstOrNull { it.aiReason.isNotBlank() }?.aiReason.orEmpty(),
             verdictState = verdictState,
             primaryFailureKind = primaryFailureKind,
-            shortErrorDescription = shortErrorDescription
+            shortErrorDescription = shortErrorDescription,
+            pipelineStage = batchPipelineStage
         )
     }
 }
