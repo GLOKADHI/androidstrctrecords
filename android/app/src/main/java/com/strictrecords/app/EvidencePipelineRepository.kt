@@ -709,7 +709,8 @@ object EvidencePipelineRepository {
                 queueRows.add(PersistentUploadQueueManager.readCursorRowPublic(cursor))
             }
         }
-        return queueRows.map { buildPipelineRecord(context, it) }
+        val isNet = HardwareDeviceVerifier.isNetworkOrWifiAvailable(context)
+        return queueRows.map { buildPipelineRecord(context, it, isNet) }
     }
 
     fun refreshFromDb(context: Context): List<EvidencePipelineRecord> {
@@ -721,7 +722,8 @@ object EvidencePipelineRepository {
 
     private fun buildPipelineRecord(
         context: Context,
-        q: PersistentUploadQueueManager.QueuedUploadRecord
+        q: PersistentUploadQueueManager.QueuedUploadRecord,
+        isNet: Boolean = HardwareDeviceVerifier.isNetworkOrWifiAvailable(context)
     ): EvidencePipelineRecord {
         val stages = getStageRecords(context, q.submissionId)
         val aiJob = getAiJob(context, q.submissionId)
@@ -729,7 +731,6 @@ object EvidencePipelineRepository {
             if (q.uploadProvider.isNotBlank()) UploadProvider.valueOf(q.uploadProvider) else UploadProvider.NONE
         }.getOrDefault(UploadProvider.NONE)
         val opState = FirestoreWriteOpState.fromWireName(q.firestoreOpState)
-        val isNet = HardwareDeviceVerifier.isNetworkOrWifiAvailable(context)
         val transferState = ImageUploadTelemetry.resolveTransferState(
             queueState = q.state,
             uploadedBytes = q.uploadOffset,

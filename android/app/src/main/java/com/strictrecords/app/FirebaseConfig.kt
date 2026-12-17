@@ -350,8 +350,12 @@ object FirebaseConfig {
                     fs.firestoreSettings = FirebaseFirestoreSettings.Builder()
                         .setLocalCacheSettings(PersistentCacheSettings.newBuilder().build())
                         .build()
+                    firestorePersistenceConfigured = true
+                }.onFailure { err ->
+                    if (err.message?.contains("terminated", ignoreCase = true) == true) {
+                        firestorePersistenceConfigured = false
+                    }
                 }
-                firestorePersistenceConfigured = true
             }
             fs
         }.getOrNull()
