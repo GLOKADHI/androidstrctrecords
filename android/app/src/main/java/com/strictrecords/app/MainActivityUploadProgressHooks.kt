@@ -2,10 +2,15 @@
 
 package com.strictrecords.app
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -43,6 +48,62 @@ object MainActivityUploadProgressHooks {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private const val BANNER_TAG = "sr_persistent_upload_progress_banner"
+    private const val UPLOAD_NOTIF_CHANNEL_ID = "sr_upload_progress"
+    private const val UPLOAD_NOTIF_ID = 9401
+
+    private fun postOrUpdateUploadNotification(
+        context: Context,
+        title: String,
+        body: String,
+        isFailure: Boolean
+    ) {
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(
+                    UPLOAD_NOTIF_CHANNEL_ID,
+                    "Evidence Upload Progress",
+                    if (isFailure) NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Shows evidence upload and 7-stage sync status"
+                    setShowBadge(isFailure)
+                }
+                nm.createNotificationChannel(ch)
+            }
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                UPLOAD_NOTIF_ID,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                android.app.Notification.Builder(context, UPLOAD_NOTIF_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                android.app.Notification.Builder(context)
+            }
+            val notif = builder
+                .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(android.app.Notification.BigTextStyle().bigText(body))
+                .setContentIntent(pi)
+                .setOnlyAlertOnce(true)
+                .setOngoing(!isFailure)
+                .build()
+            nm.notify(UPLOAD_NOTIF_ID, notif)
+        }
+    }
+
+    private fun cancelUploadNotification(context: Context) {
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.cancel(UPLOAD_NOTIF_ID)
+        }
+    }
     private val collapsedStateByBanner = WeakHashMap<LinearLayout, Boolean>()
     private val diagExpandedByBanner = WeakHashMap<LinearLayout, Boolean>()
     private val collectorScopeByBanner = WeakHashMap<LinearLayout, CoroutineScope>()
@@ -274,6 +335,7 @@ object MainActivityUploadProgressHooks {
         }
 
         if (primaryRecord == null && primarySnapshot == null) {
+            cancelUploadNotification(context)
             banner.visibility = View.GONE
             banner.removeAllViews()
             collapsedStateByBanner.remove(banner)
@@ -284,7 +346,7 @@ object MainActivityUploadProgressHooks {
         val p = EverydayTropicalTheme.palette(context)
         val collapsed = isBannerCollapsed(banner)
         val diagExpanded = isDiagnosticsExpanded(banner)
-        banner.visibility = View.VISIBLE
+        banner.visibility = View.GONE
         banner.removeAllViews()
 
         val failedCount = primarySnapshot?.failedImages ?: if (primaryRecord != null && isFailureOrRetry(primaryRecord) && primaryRecord.transport.transferState == ImageTransferState.FAILED) 1 else 0
@@ -294,6 +356,18 @@ object MainActivityUploadProgressHooks {
             primaryRecord?.stages?.any { it.status == StageStatus.FAILED || it.status == StageStatus.RETRY_REQUIRED } == true
         val hasWarning = !hasFailure && (offlineCount > 0 || stalledCount > 0 ||
             primaryRecord?.transport?.syncFidelity == FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW)
+
+        val evLabel = primaryRecord?.evidenceId?.takeIf { it.isNotBlank() } ?: primaryRecord?.submissionId ?: "Evidence"
+        val notifTitle = when {
+            failedCount > 0 -> "$failedCount image(s) failed · $evLabel"
+            hasFailure -> "Upload retry required · $evLabel"
+            offlineCount > 0 -> "Queued offline · $evLabel"
+            stalledCount > 0 -> "Upload stalled · $evLabel"
+            else -> "Uploading · $evLabel"
+        }
+        val notifStage = primaryRecord?.currentStage?.let { "Stage ${it.ordinal + 1}/7 · ${it.displayName}" } ?: "Syncing"
+        val notifErr = primaryRecord?.lastError?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+        postOrUpdateUploadNotification(context, notifTitle, "$notifStage$notifErr", hasFailure)
 
         val (strokeHex, fillHex) = when {
             hasFailure -> p.error to p.errorSoft
