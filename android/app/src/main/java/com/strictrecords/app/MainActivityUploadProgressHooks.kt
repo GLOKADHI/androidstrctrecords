@@ -305,7 +305,9 @@ object MainActivityUploadProgressHooks {
 
     @JvmStatic
     fun refreshBanner(banner: LinearLayout, context: Context) {
-        val records = EvidencePipelineRepository.getAllRecords(context)
+        val records = EvidencePipelineRepository.recordsFlow.value.ifEmpty {
+            EvidencePipelineRepository.getAllRecords(context)
+        }
         renderFromRecords(banner, context, records)
     }
 
