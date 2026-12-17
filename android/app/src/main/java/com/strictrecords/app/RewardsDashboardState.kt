@@ -45,7 +45,7 @@ object RewardsDashboardState {
         val hasCoinDebt: Boolean get() = coinDebt > 0
     }
 
-    enum class ProductKind { YOUTUBE, INSTAGRAM, SOCIAL_COMBO, GENERIC }
+    enum class ProductKind { YOUTUBE, INSTAGRAM, SOCIAL_COMBO, GYM_HEART, GENERIC }
 
     data class MarketplaceProductItem(
         val productId: String,
@@ -55,7 +55,9 @@ object RewardsDashboardState {
         val priceCoins: Int,
         val kind: ProductKind,
         val canPurchase: Boolean,
-        val unavailableReason: String?
+        val unavailableReason: String?,
+        val activationMode: String = CoinsMarketplaceManager.ACTIVATION_MODE_FIRST_USE,
+        val quantityGranted: Int = 1
     )
 
     data class PurchasedPackageItem(
@@ -65,7 +67,60 @@ object RewardsDashboardState {
         val remainingSeconds: Int,
         val consumedSeconds: Int,
         val activationDeadline: String,
-        val canRefund: Boolean
+        val canRefund: Boolean,
+        val productId: String = "",
+        val activationMode: String = CoinsMarketplaceManager.ACTIVATION_MODE_FIRST_USE,
+        val priceCoinsPaid: Int = 0,
+        val txId: String = ""
+    )
+
+    data class GymHeartInventoryState(
+        val weeklyIncludedHearts: Int = 3,
+        val usedWeeklyHearts: Int = 0,
+        val remainingWeeklyHearts: Int = 3,
+        val lifetimePurchasedHearts: Int = 0,
+        val lifetimePurchasedHeartsConsumed: Int = 0,
+        val availablePurchasedHearts: Int = 0,
+        val totalAvailableHearts: Int = 3,
+        val lastResetWeekKey: String = ""
+    ) {
+        companion object {
+            fun fromInventory(inv: CoinsMarketplaceManager.GymHeartInventory): GymHeartInventoryState =
+                GymHeartInventoryState(
+                    weeklyIncludedHearts = inv.weeklyIncludedHearts,
+                    usedWeeklyHearts = inv.usedWeeklyHearts,
+                    remainingWeeklyHearts = inv.remainingWeeklyHearts,
+                    lifetimePurchasedHearts = inv.lifetimePurchasedHearts,
+                    lifetimePurchasedHeartsConsumed = inv.lifetimePurchasedHeartsConsumed,
+                    availablePurchasedHearts = inv.availablePurchasedHearts,
+                    totalAvailableHearts = inv.totalAvailableHearts,
+                    lastResetWeekKey = inv.lastResetWeekKey
+                )
+
+            fun fromSnapshot(snap: StrictRecordsLocalDb.GymHeartInventorySnapshot): GymHeartInventoryState =
+                GymHeartInventoryState(
+                    weeklyIncludedHearts = snap.weeklyIncludedHearts,
+                    usedWeeklyHearts = snap.usedWeeklyHearts,
+                    remainingWeeklyHearts = snap.remainingWeeklyHearts,
+                    lifetimePurchasedHearts = snap.lifetimePurchasedHearts,
+                    lifetimePurchasedHeartsConsumed = snap.lifetimePurchasedHeartsConsumed,
+                    availablePurchasedHearts = snap.availablePurchasedHearts,
+                    totalAvailableHearts = snap.totalAvailableHearts,
+                    lastResetWeekKey = snap.lastResetWeekKey
+                )
+        }
+    }
+
+    data class GymHeartReceiptItem(
+        val purchaseId: String,
+        val txId: String,
+        val idempotencyKey: String,
+        val productName: String,
+        val coinsSpent: Int,
+        val heartsReceived: Int,
+        val purchasedAtLabel: String,
+        val status: String,
+        val balanceAfter: GymHeartInventoryState? = null
     )
 
     data class CoinTransactionItem(
@@ -112,7 +167,11 @@ object RewardsDashboardState {
         val deltaLabel: String,
         val reason: String,
         val timestampLabel: String,
-        val isDeduction: Boolean
+        val isDeduction: Boolean,
+        val heartSource: String = "",
+        val purchaseId: String = "",
+        val txId: String = "",
+        val currentInventoryLabel: String = ""
     )
 
     data class GymModeSummaryState(
@@ -134,19 +193,15 @@ object RewardsDashboardState {
         val policyDetailsText: String,
         val selectedActivityText: String = "No gym activity scheduled",
         val verificationStatusText: String = "Not started",
-        val heartHistory: List<GymHeartHistoryItem> = emptyList()
+        val heartHistory: List<GymHeartHistoryItem> = emptyList(),
+        val weeklyFreeHearts: Int = heartsRemaining.coerceIn(0, ThreeHeartAccountabilityEngine.MAX_HEARTS),
+        val weeklyMaxHearts: Int = ThreeHeartAccountabilityEngine.MAX_HEARTS,
+        val availablePurchasedHearts: Int = (heartsRemaining - ThreeHeartAccountabilityEngine.MAX_HEARTS).coerceAtLeast(0),
+        val totalAvailableHearts: Int = heartsRemaining.coerceAtLeast(0),
+        val receipts: List<GymHeartReceiptItem> = emptyList()
     )
 
-    data class StreakMilestoneItem(
-        val daysRequired: Int,
-        val tierTitle: String,
-        val currentDays: Int,
-        val achieved: Boolean,
-        val progressRatio: Float,
-        val progressText: String,
-        val statusText: String,
-        val configuredRewardText: String? = null
-    )
+    // ── Today's Point Activity Evaluator & Humanizer ──────────────────────
 
     data class PointActivityItem(
         val title: String,
@@ -290,9 +345,21 @@ object RewardsDashboardState {
             val rawName = obj.optString("name", "").trim()
             if (id.isEmpty() && rawName.isEmpty()) continue
             val price = obj.optInt("price_coins", 0).coerceAtLeast(0)
-            val durationMin = obj.optInt("duration_minutes", 15).coerceAtLeast(1)
             val kind = classifyProductKind(id, rawName)
+            val actMode = obj.optString(
+                "activation_mode",
+                if (kind == ProductKind.GYM_HEART) {
+                    CoinsMarketplaceManager.ACTIVATION_MODE_IMMEDIATE_INVENTORY
+                } else {
+                    CoinsMarketplaceManager.ACTIVATION_MODE_FIRST_USE
+                }
+            )
+            val isImmediate = actMode.equals(CoinsMarketplaceManager.ACTIVATION_MODE_IMMEDIATE_INVENTORY, ignoreCase = true) ||
+                kind == ProductKind.GYM_HEART
+            val qtyGranted = obj.optInt("quantity_granted", 1).coerceAtLeast(1)
+            val durationMin = if (isImmediate) 0 else obj.optInt("duration_minutes", 15).coerceAtLeast(1)
             val durationLabel = when (kind) {
+                ProductKind.GYM_HEART -> "+$qtyGranted Purchased Heart"
                 ProductKind.SOCIAL_COMBO -> "$durationMin min per app"
                 else -> "$durationMin min"
             }
@@ -315,7 +382,9 @@ object RewardsDashboardState {
                     priceCoins = price,
                     kind = kind,
                     canPurchase = canPurchase,
-                    unavailableReason = reason
+                    unavailableReason = reason,
+                    activationMode = actMode,
+                    quantityGranted = qtyGranted
                 )
             )
         }
@@ -325,6 +394,7 @@ object RewardsDashboardState {
     private fun classifyProductKind(productId: String, name: String): ProductKind {
         val key = (productId + " " + name).lowercase(Locale.US)
         return when {
+            key.contains("gym_heart") || key.contains("mkt_gym_heart") || key.contains("gym-mode-heart") || key.contains("gym mode heart") -> ProductKind.GYM_HEART
             key.contains("combo") || (key.contains("youtube") && key.contains("instagram")) -> ProductKind.SOCIAL_COMBO
             key.contains("youtube") -> ProductKind.YOUTUBE
             key.contains("instagram") -> ProductKind.INSTAGRAM
@@ -336,7 +406,59 @@ object RewardsDashboardState {
         ProductKind.YOUTUBE -> "YouTube"
         ProductKind.INSTAGRAM -> "Instagram"
         ProductKind.SOCIAL_COMBO -> "Social Combo"
+        ProductKind.GYM_HEART -> "Gym Mode Heart (+1)"
         ProductKind.GENERIC -> "App Pass"
+    }
+
+    fun extractGymHeartInventory(overview: JSONObject?): GymHeartInventoryState {
+        val obj = overview?.optJSONObject("gym_hearts") ?: return GymHeartInventoryState()
+        return GymHeartInventoryState.fromInventory(CoinsMarketplaceManager.GymHeartInventory.fromJson(obj))
+    }
+
+    fun extractGymHeartReceipts(
+        overview: JSONObject?,
+        cachedReceipts: List<JSONObject> = emptyList()
+    ): List<GymHeartReceiptItem> {
+        val merged = LinkedHashMap<String, JSONObject>()
+        cachedReceipts.forEach { r ->
+            val pid = r.optString("purchase_id", "").trim()
+            if (pid.isNotBlank()) merged[pid] = r
+        }
+        val purchases = overview?.optJSONArray("purchases")
+        if (purchases != null) {
+            for (i in 0 until purchases.length()) {
+                val p = purchases.optJSONObject(i) ?: continue
+                val pid = p.optString("purchase_id", "").trim()
+                val prodId = p.optString("product_id", "")
+                val actMode = p.optString("activation_mode", "")
+                val isHeart = prodId == CoinsMarketplaceManager.PRODUCT_GYM_HEART_1 ||
+                    actMode.equals(CoinsMarketplaceManager.ACTIVATION_MODE_IMMEDIATE_INVENTORY, ignoreCase = true)
+                if (pid.isNotBlank() && isHeart && !merged.containsKey(pid)) {
+                    merged[pid] = p
+                }
+            }
+        }
+        return merged.values.filter { obj ->
+            obj.optString("product_id", "") == CoinsMarketplaceManager.PRODUCT_GYM_HEART_1 ||
+                obj.optString("activation_mode", "").equals(CoinsMarketplaceManager.ACTIVATION_MODE_IMMEDIATE_INVENTORY, ignoreCase = true)
+        }.map { obj ->
+            val balObj = obj.optJSONObject("balance_after")
+            val balAfter = balObj?.let {
+                GymHeartInventoryState.fromInventory(CoinsMarketplaceManager.GymHeartInventory.fromJson(it))
+            }
+            val paid = kotlin.math.abs(obj.optInt("price_coins_paid", kotlin.math.abs(obj.optInt("coins", obj.optInt("coin_delta", 3)))))
+            GymHeartReceiptItem(
+                purchaseId = obj.optString("purchase_id", ""),
+                txId = obj.optString("tx_id", ""),
+                idempotencyKey = obj.optString("idempotency_key", ""),
+                productName = obj.optString("product_name", "Gym Mode Heart (+1)").ifBlank { "Gym Mode Heart (+1)" },
+                coinsSpent = paid,
+                heartsReceived = obj.optInt("gym_hearts_granted", 1).coerceAtLeast(1),
+                purchasedAtLabel = formatShortTimestamp(obj.optString("purchased_at", "")),
+                status = obj.optString("status", "PURCHASED"),
+                balanceAfter = balAfter
+            )
+        }
     }
 
     fun extractPurchasedPackages(overview: JSONObject?): List<PurchasedPackageItem> {
@@ -346,9 +468,23 @@ object RewardsDashboardState {
             val obj = arr.optJSONObject(i) ?: continue
             val status = obj.optString("status", "UNKNOWN").uppercase(Locale.US)
             val consumed = obj.optInt("total_consumed_seconds", 0).coerceAtLeast(0)
-            val remaining = obj.optInt("remaining_seconds", 0).coerceAtLeast(0)
+            val remaining = obj.optInt("remaining_seconds", obj.optInt("total_remaining_seconds", 0)).coerceAtLeast(0)
             val purchaseId = obj.optString("purchase_id", "")
-            val canRefund = status == "PURCHASED_UNUSED" && consumed == 0 && purchaseId.isNotBlank()
+            val productId = obj.optString("product_id", "")
+            val activationMode = obj.optString(
+                "activation_mode",
+                if (productId == CoinsMarketplaceManager.PRODUCT_GYM_HEART_1) {
+                    CoinsMarketplaceManager.ACTIVATION_MODE_IMMEDIATE_INVENTORY
+                } else {
+                    CoinsMarketplaceManager.ACTIVATION_MODE_FIRST_USE
+                }
+            )
+            val isImmediate = activationMode.equals(CoinsMarketplaceManager.ACTIVATION_MODE_IMMEDIATE_INVENTORY, ignoreCase = true) ||
+                productId == CoinsMarketplaceManager.PRODUCT_GYM_HEART_1
+            val canRefund = !isImmediate &&
+                status in setOf("PURCHASED_UNUSED", "ACTIVATION_PENDING") &&
+                consumed == 0 &&
+                purchaseId.isNotBlank()
             result.add(
                 PurchasedPackageItem(
                     purchaseId = purchaseId,
@@ -356,8 +492,12 @@ object RewardsDashboardState {
                     status = status,
                     remainingSeconds = remaining,
                     consumedSeconds = consumed,
-                    activationDeadline = obj.optString("activation_deadline", ""),
-                    canRefund = canRefund
+                    activationDeadline = obj.optString("activation_deadline", obj.optString("activation_expires_at", "")),
+                    canRefund = canRefund,
+                    productId = productId,
+                    activationMode = activationMode,
+                    priceCoinsPaid = obj.optInt("price_coins_paid", 0).coerceAtLeast(0),
+                    txId = obj.optString("tx_id", "")
                 )
             )
         }
@@ -372,8 +512,11 @@ object RewardsDashboardState {
         val out = mutableListOf<CoinTransactionItem>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            val delta = obj.optInt("coins_delta", obj.optInt("amount", 0))
-            val eventType = obj.optString("event_type", obj.optString("type", "Coin event"))
+            val delta = obj.optInt("coins_delta", obj.optInt("coins", obj.optInt("amount", 0)))
+            val rawType = obj.optString("tx_type", "").ifBlank {
+                obj.optString("event_type", obj.optString("type", "Coin event"))
+            }
+            val eventType = rawType
                 .replace("_", " ")
                 .lowercase(Locale.US)
                 .replaceFirstChar { it.uppercase(Locale.US) }
@@ -598,9 +741,28 @@ object RewardsDashboardState {
         syncStatus: String,
         nextResetLabel: String,
         selectedActivityTitle: String = "",
-        heartHistory: List<GymHeartHistoryItem> = emptyList()
+        heartHistory: List<GymHeartHistoryItem> = emptyList(),
+        weeklyFreeHearts: Int? = null,
+        availablePurchasedHearts: Int? = null,
+        receipts: List<GymHeartReceiptItem> = emptyList()
     ): GymModeSummaryState {
-        val safeHearts = heartsRemaining.coerceIn(0, ThreeHeartAccountabilityEngine.MAX_HEARTS)
+        val resolvedWeekly = if (weeklyFreeHearts != null) {
+            weeklyFreeHearts.coerceIn(0, ThreeHeartAccountabilityEngine.MAX_HEARTS)
+        } else {
+            heartsRemaining.coerceIn(0, ThreeHeartAccountabilityEngine.MAX_HEARTS)
+        }
+        val resolvedPurchased = if (availablePurchasedHearts != null) {
+            availablePurchasedHearts.coerceAtLeast(0)
+        } else if (weeklyFreeHearts != null) {
+            0
+        } else {
+            (heartsRemaining - ThreeHeartAccountabilityEngine.MAX_HEARTS).coerceAtLeast(0)
+        }
+        val safeHearts = if (weeklyFreeHearts != null || availablePurchasedHearts != null) {
+            resolvedWeekly + resolvedPurchased
+        } else {
+            heartsRemaining.coerceAtLeast(0)
+        }
         val safeLives = livesRemaining.coerceAtLeast(0)
 
         val phase = when {
@@ -655,7 +817,13 @@ object RewardsDashboardState {
         val policyDetails = buildString {
             append("Permitted apps while active: Samsung Music & Spotify only. YouTube, Instagram, and web browsing remain locked.\n\n")
             append("Activation opens 5 minutes before scheduled start (${timing.activationAvailableFormatted}) and ends at ${timing.scheduledExpiryFormatted}.\n\n")
-            append("Early exit revokes music immediately while keeping today's Gym proof obligation active. 1 heart/life is deducted only on confirmed fraud or missed proof deadline. Resets Mondays at 12:00 AM.")
+            append("Early exit revokes music immediately while keeping today's Gym proof obligation active. Weekly free hearts (3) are used first; purchased hearts persist across Monday 12:00 AM resets.")
+        }
+
+        val summaryText = if (resolvedPurchased > 0) {
+            "$resolvedWeekly/${ThreeHeartAccountabilityEngine.MAX_HEARTS} weekly free + $resolvedPurchased purchased ($safeHearts total) · Resets $nextResetLabel"
+        } else {
+            "$safeHearts of ${ThreeHeartAccountabilityEngine.MAX_HEARTS} hearts remaining · Resets $nextResetLabel"
         }
 
         return GymModeSummaryState(
@@ -672,7 +840,7 @@ object RewardsDashboardState {
             heartsRemaining = safeHearts,
             maxHearts = ThreeHeartAccountabilityEngine.MAX_HEARTS,
             livesRemaining = safeLives,
-            heartsSummaryText = "$safeHearts of ${ThreeHeartAccountabilityEngine.MAX_HEARTS} hearts remaining · Resets $nextResetLabel",
+            heartsSummaryText = summaryText,
             syncLabel = syncLabel,
             syncTone = syncTone,
             canActivateNow = phase == GymModePhase.READY,
@@ -681,7 +849,12 @@ object RewardsDashboardState {
             policyDetailsText = policyDetails,
             selectedActivityText = resolvedActivity,
             verificationStatusText = verificationStatus,
-            heartHistory = heartHistory
+            heartHistory = heartHistory,
+            weeklyFreeHearts = resolvedWeekly,
+            weeklyMaxHearts = ThreeHeartAccountabilityEngine.MAX_HEARTS,
+            availablePurchasedHearts = resolvedPurchased,
+            totalAvailableHearts = safeHearts,
+            receipts = receipts
         )
     }
 
@@ -691,14 +864,20 @@ object RewardsDashboardState {
         return entries.take(maxItems.coerceAtLeast(1)).map { entry ->
             val actionLabel = when (entry.action.uppercase(Locale.US)) {
                 "DEDUCTION" -> "Heart deducted"
+                "PURCHASE_CREDIT" -> "Purchased heart added"
                 "VERIFICATION_PRESERVED" -> "Proof verified · Heart preserved"
                 "ADMIN_RESET", "WEEKLY_RESET" -> "Hearts restored"
                 else -> entry.action.replace("_", " ").lowercase(Locale.US).replaceFirstChar { it.uppercase(Locale.US) }
             }
+            val balLabel = if (entry.newHearts > ThreeHeartAccountabilityEngine.MAX_HEARTS) {
+                "${entry.newHearts} total"
+            } else {
+                "${entry.newHearts}/3"
+            }
             val deltaLabel = when {
-                entry.heartsChanged < 0 -> "${entry.heartsChanged} heart (${entry.newHearts}/3)"
-                entry.heartsChanged > 0 -> "+${entry.heartsChanged} hearts (${entry.newHearts}/3)"
-                else -> "${entry.newHearts}/3 hearts"
+                entry.heartsChanged < 0 -> "${entry.heartsChanged} heart ($balLabel)"
+                entry.heartsChanged > 0 -> "+${entry.heartsChanged} ${if (entry.heartsChanged == 1) "heart" else "hearts"} ($balLabel)"
+                else -> "$balLabel hearts"
             }
             val ts = if (entry.timestampMs > 0L) sdf.format(Date(entry.timestampMs)) else ""
             GymHeartHistoryItem(
@@ -707,33 +886,6 @@ object RewardsDashboardState {
                 reason = entry.reason.ifBlank { entry.decision },
                 timestampLabel = ts,
                 isDeduction = entry.heartsChanged < 0
-            )
-        }
-    }
-
-    // ── Streak Milestones Evaluator ───────────────────────────────────────
-
-    fun buildStreakMilestones(currentStreakDays: Int): List<StreakMilestoneItem> {
-        val streak = currentStreakDays.coerceAtLeast(0)
-        val specs = listOf(
-            7 to "Recruit",
-            14 to "Enforcer",
-            30 to "Iron Will"
-        )
-        return specs.map { (days, title) ->
-            val achieved = streak >= days
-            val clamped = streak.coerceAtMost(days)
-            val ratio = (clamped.toFloat() / days.toFloat()).coerceIn(0f, 1f)
-            val status = if (achieved) "Achieved" else "${days - clamped}d left"
-            StreakMilestoneItem(
-                daysRequired = days,
-                tierTitle = title,
-                currentDays = clamped,
-                achieved = achieved,
-                progressRatio = ratio,
-                progressText = "$clamped/$days",
-                statusText = status,
-                configuredRewardText = null
             )
         }
     }
@@ -976,7 +1128,6 @@ object RewardsDashboardState {
 
     fun buildRewardPathState(
         verifiedScore: Int,
-        currentStreakDays: Int,
         privileges: List<PrivilegeUnlockEntry>
     ): RewardPathState {
         val safeScore = verifiedScore.coerceIn(0, 100)
@@ -1003,25 +1154,9 @@ object RewardsDashboardState {
             )
         }
 
-        val nextStreak = buildStreakMilestones(currentStreakDays).firstOrNull { !it.achieved }
-        if (nextStreak != null) {
-            val remainingDays = (nextStreak.daysRequired - currentStreakDays.coerceAtLeast(0)).coerceAtLeast(0)
-            return RewardPathState(
-                nextUnlockTitle = "${nextStreak.daysRequired}-Day ${nextStreak.tierTitle} Streak",
-                nextUnlockSubtitle = "$remainingDays more disciplined day(s) to achieve ${nextStreak.tierTitle}",
-                currentProgress = currentStreakDays.coerceAtLeast(0),
-                requiredTarget = nextStreak.daysRequired,
-                remainingAmount = remainingDays,
-                unitLabel = "days",
-                progressRatio = nextStreak.progressRatio,
-                allUnlocked = false,
-                privileges = sortedPrivs
-            )
-        }
-
         return RewardPathState(
-            nextUnlockTitle = "All configured milestones unlocked",
-            nextUnlockSubtitle = "Maintain your daily score and streak to keep privileges open",
+            nextUnlockTitle = "All configured privileges unlocked",
+            nextUnlockSubtitle = "Maintain your daily discipline score to keep privileges open",
             currentProgress = safeScore,
             requiredTarget = 100,
             remainingAmount = 0,

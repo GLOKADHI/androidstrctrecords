@@ -46,16 +46,7 @@ class StrictMediaNotificationListener : NotificationListenerService() {
         }
 
         fun getActiveMediaControllers(context: Context): List<MediaController> {
-            if (isNotificationAccessGranted(context)) {
-                try {
-                    val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
-                    val sessions = msm?.getActiveSessions(getComponentName(context))
-                    if (sessions != null) return sessions
-                } catch (e: Exception) {
-                    Log.w(TAG, "getActiveSessions error: ${e.message}")
-                }
-            }
-            return emptyList()
+            return MediaAccessProbe.inspect(context).activeSessions
         }
     }
 
@@ -76,9 +67,19 @@ class StrictMediaNotificationListener : NotificationListenerService() {
                 getComponentName(this)
             )
             val initialSessions = sessionManager?.getActiveSessions(getComponentName(this))
-            BackgroundMusicRestrictionManager.onActiveSessionsChanged(applicationContext, initialSessions)
+            BackgroundMusicRestrictionManager.onListenerConnected(applicationContext, initialSessions)
+        } catch (se: SecurityException) {
+            Log.w(TAG, "SecurityException registering active sessions listener: ${se.message}")
+            BackgroundMusicRestrictionManager.onListenerAccessUnavailable(
+                applicationContext,
+                MediaAccessProbe.MediaAccessStatus.LISTENER_PERMISSION_MISSING
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Error registering active sessions listener: ${e.message}", e)
+            BackgroundMusicRestrictionManager.onListenerAccessUnavailable(
+                applicationContext,
+                MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED
+            )
         }
     }
 
@@ -88,14 +89,17 @@ class StrictMediaNotificationListener : NotificationListenerService() {
             sessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
         } catch (_: Exception) {}
         activeInstance = null
-        BackgroundMusicRestrictionManager.onListenerDisconnected()
+        BackgroundMusicRestrictionManager.onListenerDisconnected(applicationContext)
         Log.i(TAG, "StrictMediaNotificationListener disconnected")
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
         if (pkg == packageName) return // Never monitor our own notifications
-        if (BackgroundMusicRestrictionManager.isMonitoredPlaybackPackage(pkg)) {
+        if (
+            BackgroundMusicRestrictionManager.isMonitoredPlaybackPackage(pkg) ||
+            pkg in CollegeMusicPassManager.resolveAllowedMusicPackages(applicationContext)
+        ) {
             BackgroundMusicRestrictionManager.onMusicAppNotificationPosted(applicationContext, pkg)
         }
     }
@@ -103,7 +107,10 @@ class StrictMediaNotificationListener : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
         if (pkg == packageName) return
-        if (BackgroundMusicRestrictionManager.isMonitoredPlaybackPackage(pkg)) {
+        if (
+            BackgroundMusicRestrictionManager.isMonitoredPlaybackPackage(pkg) ||
+            pkg in CollegeMusicPassManager.resolveAllowedMusicPackages(applicationContext)
+        ) {
             BackgroundMusicRestrictionManager.onMusicAppNotificationRemoved(applicationContext, pkg)
         }
     }
@@ -113,7 +120,7 @@ class StrictMediaNotificationListener : NotificationListenerService() {
             sessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
         } catch (_: Exception) {}
         if (activeInstance === this) activeInstance = null
-        BackgroundMusicRestrictionManager.onListenerDisconnected()
+        BackgroundMusicRestrictionManager.onListenerDisconnected(applicationContext)
         super.onDestroy()
     }
 }

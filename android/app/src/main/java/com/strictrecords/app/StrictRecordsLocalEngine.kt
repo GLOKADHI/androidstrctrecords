@@ -295,11 +295,11 @@ object DisciplineScoringRules {
         return requiredDependencies.all { completedTasks.contains(it) }
     }
 
-    fun evaluateDisciplineLevel(totalXp: Int, currentStreak: Int = 0): String {
+    fun evaluateDisciplineLevel(totalXp: Int, @Suppress("UNUSED_PARAMETER") currentStreak: Int = 0): String {
         return when {
-            totalXp >= 2500 || currentStreak >= 14 -> "ELITE"
-            totalXp >= 1500 || currentStreak >= 7 -> "FOCUSED"
-            totalXp >= 800 || currentStreak >= 3 -> "CONSISTENT"
+            totalXp >= 2500 -> "ELITE"
+            totalXp >= 1500 -> "FOCUSED"
+            totalXp >= 800 -> "CONSISTENT"
             totalXp >= 300 -> "DISCIPLINED"
             else -> "STARTER"
         }
@@ -569,7 +569,7 @@ object DisciplineScoringRules {
             "ACTIVITY_MISSED", "WARNING", "PROOF_REJECTED", "RESTRICTION_ENFORCED", "WINDOW_EXPIRED",
             "PC_SHUTDOWN_INELIGIBLE" -> "WARNING"
             "PROOF_ACCEPTED", "PROOF_APPROVED", "TASK_VERIFIED", "WAKEUP_SUBMITTED",
-            "WAKEUP_COMPLETE", "STREAK_MILESTONE", "REWARD_UNLOCKED", "SUCCESS",
+            "WAKEUP_COMPLETE", "REWARD_UNLOCKED", "SUCCESS",
             "PC_SHUTDOWN_BONUS_CREDITED" -> "SUCCESS"
             else -> "IDLE"
         }
@@ -1272,7 +1272,7 @@ object HardwareDeviceVerifier {
  * Offline-First SQLite Database for Android (Sections 1, 20-26, 34, 35, 42, 43, 140)
  */
 class StrictRecordsLocalDb(private val appContext: Context) :
-    SQLiteOpenHelper(appContext, "strictrecords_android.db", null, 9) {
+    SQLiteOpenHelper(appContext, "strictrecords_android.db", null, 10) {
 
     init {
         try {
@@ -1772,6 +1772,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             """.trimIndent()
         )
         SupabaseOutboxStore.ensureTables(db)
+        ensureCollegeCheckpointTables(db)
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -1905,6 +1906,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             } catch (_: Exception) {}
             createIntelligenceTables(db)
             SupabaseOutboxStore.ensureTables(db)
+            ensureCollegeCheckpointTables(db)
         } catch (_: Exception) {}
     }
 
@@ -1999,6 +2001,9 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             if (!hasColumn(db, "proof_reviews", "category")) {
                 try { db.execSQL("ALTER TABLE proof_reviews ADD COLUMN category TEXT NOT NULL DEFAULT ''") } catch (_: Exception) {}
             }
+        }
+        if (oldVersion < 10) {
+            ensureCollegeCheckpointTables(db)
         }
     }
 
@@ -2306,7 +2311,6 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             setConfigValue("server_shared_score", "0", syncToCloud = false)
             setConfigValue("server_verified_points", "0", syncToCloud = false)
             setConfigValue("server_provisional_points", "0", syncToCloud = false)
-            setConfigValue("server_streak_days", "0", syncToCloud = false)
             setConfigValue("server_shared_score_date", nowDate(), syncToCloud = false)
             setConfigValue(genKey, gen.toString(), syncToCloud = false)
             logStructured(
@@ -8455,34 +8459,9 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         ).use { it.moveToFirst() }
     }
 
-    fun calculateStreakDays(isDevMode: Boolean): Int {
-        val dev = if (isDevMode) 1 else 0
-        var localStreak = 0
-        try {
-            readableDatabase.rawQuery(
-                "SELECT DISTINCT date FROM score_events WHERE is_dev_mode = ? AND COALESCE(hidden_by_reset_gen, 0) = 0 AND points > 0 ORDER BY date DESC LIMIT 365",
-                arrayOf(dev.toString())
-            ).use { c ->
-                val activeDates = mutableSetOf<String>()
-                while (c.moveToNext()) {
-                    val date = c.getString(0)
-                    if (getScore(date, isDevMode) > 0) activeDates.add(date)
-                }
-                val cal = Calendar.getInstance()
-                val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-                for (i in 0 until 365) {
-                    val dStr = fmt.format(cal.time)
-                    if (activeDates.contains(dStr)) {
-                        localStreak++
-                    } else if (i > 0) {
-                        break
-                    }
-                    cal.add(Calendar.DAY_OF_YEAR, -1)
-                }
-            }
-        } catch (_: Exception) {}
-        val serverStreak = if (!isDevMode) (getConfigValue("server_streak_days", "0").toIntOrNull() ?: 0) else 0
-        return maxOf(localStreak, serverStreak)
+    fun calculateStreakDays(@Suppress("UNUSED_PARAMETER") isDevMode: Boolean): Int {
+        // R4: Streak milestone feature removed; return 0 without computing active streak metrics.
+        return 0
     }
 
     fun getScoreEvents(date: String, isDevMode: Boolean): JSONArray {
@@ -8542,7 +8521,6 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         ).use { c ->
             if (c.moveToFirst()) {
                 val score = getScore(date, isDevMode)
-                val streakDays = calculateStreakDays(isDevMode)
                 val scoreEvents = getScoreEvents(date, isDevMode)
                 val eventPoints = (0 until scoreEvents.length()).map { scoreEvents.getJSONObject(it) }
                     .filterNot { it.optJSONObject("audit")?.optString("action") == "DUPLICATE_PROOF_REWARD_REVERSAL" }
@@ -8566,7 +8544,6 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     put("gym_penalty_points", gymPenaltyPoints)
                     put("verified_points", verifiedPts)
                     put("provisional_points", provisionalPts)
-                    put("streak_days", streakDays)
                     put("score_mode", DisciplineScoringRules.evaluateScoreMode(score))
                     put("score_state", DisciplineScoringRules.evaluateScoreState(score))
                     put("wakeup_camera", c.getInt(c.getColumnIndexOrThrow("wakeup_camera")))
@@ -10182,30 +10159,61 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         setConfigValue("educational_unlock_expires_at", "0")
     }
 
-    // ── GYM Mode: Temporary Music Access & Three Lives ──
+    // ── GYM Mode: Temporary Music Access & Separate Weekly + Purchased Hearts ──
+
+    data class GymHeartInventorySnapshot(
+        val weeklyIncludedHearts: Int = GymModeRules.MAX_WEEKLY_LIVES,
+        val usedWeeklyHearts: Int = 0,
+        val remainingWeeklyHearts: Int = GymModeRules.MAX_WEEKLY_LIVES,
+        val lifetimePurchasedHearts: Int = 0,
+        val lifetimePurchasedHeartsConsumed: Int = 0,
+        val availablePurchasedHearts: Int = 0,
+        val totalAvailableHearts: Int = GymModeRules.MAX_WEEKLY_LIVES,
+        val lastResetWeekKey: String = ""
+    ) {
+        val purchasedHearts: Int get() = availablePurchasedHearts
+
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("weekly_included_hearts", weeklyIncludedHearts)
+            put("used_weekly_hearts", usedWeeklyHearts)
+            put("remaining_weekly_hearts", remainingWeeklyHearts)
+            put("lifetime_purchased_hearts", lifetimePurchasedHearts)
+            put("lifetime_purchased_hearts_consumed", lifetimePurchasedHeartsConsumed)
+            put("available_purchased_hearts", availablePurchasedHearts)
+            put("purchased_hearts", availablePurchasedHearts)
+            put("total_available_hearts", totalAvailableHearts)
+            put("last_reset_week_key", lastResetWeekKey)
+        }
+    }
 
     fun getGymModeLives(): Int {
+        if (getConfigValue("gym_heart_inv_initialized", "false") == "true") {
+            return getGymHeartInventory().totalAvailableHearts
+        }
         val raw = getConfigValue("gym_mode_lives_balance", "3")
-        return (raw.toIntOrNull() ?: 3).coerceIn(0, GymModeRules.MAX_LIVES)
+        return (raw.toIntOrNull() ?: 3).coerceAtLeast(0)
     }
 
     fun setGymModeLives(lives: Int) {
-        val clamped = lives.coerceIn(0, GymModeRules.MAX_LIVES)
-        setConfigValue("gym_mode_lives_balance", clamped.toString())
+        val safe = lives.coerceAtLeast(0)
+        setConfigValue("gym_mode_lives_balance", safe.toString())
+        setConfigValue("gym_hearts_balance", safe.toString())
     }
 
     /**
      * Updates the persisted heart/lives balance from a synchronized snapshot only if it is
      * newer than or equal to our last accepted authoritative sync timestamp, preventing
      * stale snapshots from silently overwriting newer heart ledger states.
+     * Purchased hearts are never clamped to 3.
      */
     fun updateGymModeLivesAuthoritative(lives: Int, serverTimeMs: Long = 0L, weekKey: String = ""): Boolean = synchronized(deductionLock) {
         val lastServerMs = getConfigValue("gym_mode_lives_server_ms", "0").toLongOrNull() ?: 0L
         if (serverTimeMs in 1 until lastServerMs) {
             return false // Stale snapshot rejected
         }
-        val clamped = lives.coerceIn(0, GymModeRules.MAX_LIVES)
-        setConfigValue("gym_mode_lives_balance", clamped.toString())
+        val safe = lives.coerceAtLeast(0)
+        setConfigValue("gym_mode_lives_balance", safe.toString())
+        setConfigValue("gym_hearts_balance", safe.toString())
         setConfigValue("gym_mode_lives_untrusted", "false")
         if (serverTimeMs > 0L) setConfigValue("gym_mode_lives_server_ms", serverTimeMs.toString())
         if (weekKey.isNotBlank()) setGymModeLastResetWeek(weekKey)
@@ -10214,9 +10222,10 @@ class StrictRecordsLocalDb(private val appContext: Context) :
 
     fun isGymModeLivesTrustworthy(): Boolean {
         if (getConfigValue("gym_mode_lives_untrusted", "false") == "true") return false
+        if (getConfigValue("gym_heart_inv_initialized", "false") == "true") return true
         val raw = getConfigValue("gym_mode_lives_balance", "3")
         val parsed = raw.toIntOrNull()
-        return parsed != null && parsed in 0..GymModeRules.MAX_LIVES
+        return parsed != null && parsed >= 0
     }
 
     fun getDailyGymChoice(date: String = nowDate()): String {
@@ -10855,7 +10864,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 )
                 """.trimIndent()
             )
-            writableDatabase.execSQL(
+            target.execSQL(
                 """
                 CREATE TABLE IF NOT EXISTS travel_heart_ledger (
                     ledger_id TEXT PRIMARY KEY,
@@ -10871,7 +10880,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 )
                 """.trimIndent()
             )
-            writableDatabase.execSQL(
+            target.execSQL(
                 """
                 CREATE TABLE IF NOT EXISTS gym_heart_ledger (
                     ledger_id TEXT PRIMARY KEY,
@@ -10883,14 +10892,37 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     hearts_changed INTEGER NOT NULL,
                     reason TEXT NOT NULL,
                     decision TEXT NOT NULL,
-                    timestamp_ms INTEGER NOT NULL
+                    timestamp_ms INTEGER NOT NULL,
+                    event_type TEXT NOT NULL DEFAULT '',
+                    heart_source TEXT NOT NULL DEFAULT 'WEEKLY_INCLUDED',
+                    purchase_id TEXT NOT NULL DEFAULT '',
+                    tx_id TEXT NOT NULL DEFAULT '',
+                    weekly_included_after INTEGER NOT NULL DEFAULT 3,
+                    used_weekly_after INTEGER NOT NULL DEFAULT 0,
+                    available_purchased_after INTEGER NOT NULL DEFAULT 0,
+                    total_available_after INTEGER NOT NULL DEFAULT 0
                 )
                 """.trimIndent()
             )
+            listOf(
+                "event_type TEXT NOT NULL DEFAULT ''",
+                "heart_source TEXT NOT NULL DEFAULT 'WEEKLY_INCLUDED'",
+                "purchase_id TEXT NOT NULL DEFAULT ''",
+                "tx_id TEXT NOT NULL DEFAULT ''",
+                "weekly_included_after INTEGER NOT NULL DEFAULT 3",
+                "used_weekly_after INTEGER NOT NULL DEFAULT 0",
+                "available_purchased_after INTEGER NOT NULL DEFAULT 0",
+                "total_available_after INTEGER NOT NULL DEFAULT 0"
+            ).forEach { colDef ->
+                val colName = colDef.substringBefore(" ")
+                if (!hasColumn(target, "gym_heart_ledger", colName)) {
+                    try { target.execSQL("ALTER TABLE gym_heart_ledger ADD COLUMN $colDef") } catch (_: Exception) {}
+                }
+            }
         } catch (_: Exception) {}
     }
 
-    // ── Three-Heart Accessors & Ledger ──
+    // ── Three-Heart & Gym Marketplace Inventory Accessors & Ledger ──
 
     fun getTravelHearts(): Int {
         val raw = getConfigValue("travel_hearts_balance", "3")
@@ -10903,16 +10935,275 @@ class StrictRecordsLocalDb(private val appContext: Context) :
     }
 
     fun getGymHearts(): Int {
+        if (getConfigValue("gym_heart_inv_initialized", "false") == "true") {
+            return getGymHeartInventory().totalAvailableHearts
+        }
         val raw = getConfigValue("gym_hearts_balance", "").ifBlank {
             getConfigValue("gym_mode_lives_balance", "3")
         }
-        return (raw.toIntOrNull() ?: 3).coerceIn(0, ThreeHeartAccountabilityEngine.MAX_HEARTS)
+        return (raw.toIntOrNull() ?: 3).coerceAtLeast(0)
     }
 
     fun setGymHearts(hearts: Int) {
-        val clamped = hearts.coerceIn(0, ThreeHeartAccountabilityEngine.MAX_HEARTS)
-        setConfigValue("gym_hearts_balance", clamped.toString())
-        setConfigValue("gym_mode_lives_balance", clamped.toString())
+        val safe = hearts.coerceAtLeast(0)
+        setConfigValue("gym_hearts_balance", safe.toString())
+        setConfigValue("gym_mode_lives_balance", safe.toString())
+        if (getConfigValue("gym_heart_inv_initialized", "false") == "true") {
+            val cur = getGymHeartInventory()
+            val weeklyQuota = cur.weeklyIncludedHearts.coerceIn(1, GymModeRules.MAX_WEEKLY_LIVES)
+            val newRemWeekly = safe.coerceIn(0, weeklyQuota)
+            val newUsedWeekly = (weeklyQuota - newRemWeekly).coerceIn(0, weeklyQuota)
+            val extraPurchased = (safe - newRemWeekly).coerceAtLeast(0)
+            val newLifetimePurchased = maxOf(cur.lifetimePurchasedHearts, cur.lifetimePurchasedHeartsConsumed + extraPurchased)
+            val newLifetimeConsumed = (newLifetimePurchased - extraPurchased).coerceIn(0, newLifetimePurchased)
+            applyAuthoritativeGymHeartInventory(
+                weeklyIncludedHearts = weeklyQuota,
+                usedWeeklyHearts = newUsedWeekly,
+                lifetimePurchasedHearts = newLifetimePurchased,
+                lifetimePurchasedHeartsConsumed = newLifetimeConsumed,
+                lastResetWeekKey = cur.lastResetWeekKey,
+                syncWeeklyManager = true
+            )
+        }
+    }
+
+    fun getGymHeartInventory(): GymHeartInventorySnapshot = synchronized(deductionLock) {
+        val initialized = getConfigValue("gym_heart_inv_initialized", "false") == "true"
+        if (!initialized) {
+            val rawTotal = getConfigValue("gym_hearts_balance", "").ifBlank {
+                getConfigValue("gym_mode_lives_balance", "3")
+            }.toIntOrNull()?.coerceAtLeast(0) ?: GymModeRules.MAX_WEEKLY_LIVES
+            val weeklyInc = GymModeRules.MAX_WEEKLY_LIVES
+            val remWeekly = rawTotal.coerceIn(0, weeklyInc)
+            val usedWeekly = (weeklyInc - remWeekly).coerceIn(0, weeklyInc)
+            val extraPurchased = (rawTotal - weeklyInc).coerceAtLeast(0)
+            return GymHeartInventorySnapshot(
+                weeklyIncludedHearts = weeklyInc,
+                usedWeeklyHearts = usedWeekly,
+                remainingWeeklyHearts = remWeekly,
+                lifetimePurchasedHearts = extraPurchased,
+                lifetimePurchasedHeartsConsumed = 0,
+                availablePurchasedHearts = extraPurchased,
+                totalAvailableHearts = remWeekly + extraPurchased,
+                lastResetWeekKey = getGymModeLastResetWeek()
+            )
+        }
+        val weeklyInc = (getConfigValue("gym_weekly_included_hearts", "3").toIntOrNull() ?: 3).coerceIn(0, GymModeRules.MAX_WEEKLY_LIVES)
+        val usedWeekly = (getConfigValue("gym_used_weekly_hearts", "0").toIntOrNull() ?: 0).coerceIn(0, weeklyInc)
+        val remWeekly = (weeklyInc - usedWeekly).coerceAtLeast(0)
+        val ltPurchased = (getConfigValue("gym_lifetime_purchased_hearts", "0").toIntOrNull() ?: 0).coerceAtLeast(0)
+        val ltConsumed = (getConfigValue("gym_lifetime_purchased_hearts_consumed", "0").toIntOrNull() ?: 0).coerceIn(0, ltPurchased)
+        val availPurchased = (ltPurchased - ltConsumed).coerceAtLeast(0)
+        val weekKey = getConfigValue("gym_last_reset_week_key", "").ifBlank { getGymModeLastResetWeek() }
+        return GymHeartInventorySnapshot(
+            weeklyIncludedHearts = weeklyInc,
+            usedWeeklyHearts = usedWeekly,
+            remainingWeeklyHearts = remWeekly,
+            lifetimePurchasedHearts = ltPurchased,
+            lifetimePurchasedHeartsConsumed = ltConsumed,
+            availablePurchasedHearts = availPurchased,
+            totalAvailableHearts = remWeekly + availPurchased,
+            lastResetWeekKey = weekKey
+        )
+    }
+
+    fun applyAuthoritativeGymHeartInventory(
+        weeklyIncludedHearts: Int,
+        usedWeeklyHearts: Int,
+        lifetimePurchasedHearts: Int,
+        lifetimePurchasedHeartsConsumed: Int,
+        lastResetWeekKey: String = "",
+        serverTimeMs: Long = 0L,
+        syncWeeklyManager: Boolean = true
+    ): GymHeartInventorySnapshot = synchronized(deductionLock) {
+        val safeWeekly = weeklyIncludedHearts.coerceIn(0, GymModeRules.MAX_WEEKLY_LIVES)
+        val safeUsed = usedWeeklyHearts.coerceIn(0, safeWeekly)
+        val remWeekly = (safeWeekly - safeUsed).coerceAtLeast(0)
+        val safeLtPurchased = lifetimePurchasedHearts.coerceAtLeast(0)
+        val safeLtConsumed = lifetimePurchasedHeartsConsumed.coerceIn(0, safeLtPurchased)
+        val availPurchased = (safeLtPurchased - safeLtConsumed).coerceAtLeast(0)
+        val total = remWeekly + availPurchased
+        val resolvedWeekKey = lastResetWeekKey.trim().ifBlank { getConfigValue("gym_last_reset_week_key", "").ifBlank { getGymModeLastResetWeek() } }
+
+        setConfigValue("gym_heart_inv_initialized", "true")
+        setConfigValue("gym_weekly_included_hearts", safeWeekly.toString())
+        setConfigValue("gym_used_weekly_hearts", safeUsed.toString())
+        setConfigValue("gym_lifetime_purchased_hearts", safeLtPurchased.toString())
+        setConfigValue("gym_lifetime_purchased_hearts_consumed", safeLtConsumed.toString())
+        if (resolvedWeekKey.isNotBlank()) {
+            setConfigValue("gym_last_reset_week_key", resolvedWeekKey)
+            setGymModeLastResetWeek(resolvedWeekKey)
+        }
+        setConfigValue("gym_hearts_balance", total.toString())
+        setConfigValue("gym_mode_lives_balance", total.toString())
+        setConfigValue("gym_mode_lives_untrusted", "false")
+        if (serverTimeMs > 0L) {
+            val prevMs = getConfigValue("gym_mode_lives_server_ms", "0").toLongOrNull() ?: 0L
+            if (serverTimeMs >= prevMs) {
+                setConfigValue("gym_mode_lives_server_ms", serverTimeMs.toString())
+            }
+        }
+        if (syncWeeklyManager) {
+            runCatching {
+                GymModeWeeklyResetManager.applyAuthoritativeInventory(
+                    context = appContext,
+                    weeklyIncludedHearts = safeWeekly,
+                    usedWeeklyHearts = safeUsed,
+                    lifetimePurchasedHearts = safeLtPurchased,
+                    lifetimePurchasedHeartsConsumed = safeLtConsumed,
+                    lastResetWeekKey = resolvedWeekKey,
+                    nowMs = if (serverTimeMs > 0L) serverTimeMs else authoritativeNowMs(),
+                    timeZone = TimeZone.getTimeZone(scheduleTimezone())
+                )
+            }
+        }
+        return GymHeartInventorySnapshot(
+            weeklyIncludedHearts = safeWeekly,
+            usedWeeklyHearts = safeUsed,
+            remainingWeeklyHearts = remWeekly,
+            lifetimePurchasedHearts = safeLtPurchased,
+            lifetimePurchasedHeartsConsumed = safeLtConsumed,
+            availablePurchasedHearts = availPurchased,
+            totalAvailableHearts = total,
+            lastResetWeekKey = resolvedWeekKey
+        )
+    }
+
+    fun applyAuthoritativeGymHeartInventoryFromJson(
+        json: JSONObject?,
+        serverTimeMs: Long = 0L
+    ): GymHeartInventorySnapshot? {
+        if (json == null) return null
+        val weeklyInc = json.optInt("weekly_included_hearts", GymModeRules.MAX_WEEKLY_LIVES)
+        val usedWeekly = if (json.has("used_weekly_hearts")) {
+            json.optInt("used_weekly_hearts", 0)
+        } else if (json.has("remaining_weekly_hearts")) {
+            (weeklyInc - json.optInt("remaining_weekly_hearts", weeklyInc)).coerceAtLeast(0)
+        } else {
+            0
+        }
+        val ltPurch = json.optInt("lifetime_purchased_hearts", json.optInt("available_purchased_hearts", 0))
+        val ltCons = json.optInt("lifetime_purchased_hearts_consumed", 0)
+        val weekKey = json.optString("last_reset_week_key", "")
+        return applyAuthoritativeGymHeartInventory(
+            weeklyIncludedHearts = weeklyInc,
+            usedWeeklyHearts = usedWeekly,
+            lifetimePurchasedHearts = ltPurch,
+            lifetimePurchasedHeartsConsumed = ltCons,
+            lastResetWeekKey = weekKey,
+            serverTimeMs = serverTimeMs
+        )
+    }
+
+    fun recordPurchasedGymHeartLedgerIfAbsent(
+        purchaseId: String,
+        txId: String,
+        quantity: Int,
+        afterSnapshot: GymHeartInventorySnapshot,
+        reason: String = "Purchased Gym Mode Heart (+1)",
+        timestampMs: Long = authoritativeNowMs()
+    ): Boolean = synchronized(deductionLock) {
+        if (purchaseId.isBlank()) return false
+        ensureEmergencyTravelTablesCreated()
+        try {
+            readableDatabase.rawQuery(
+                "SELECT 1 FROM gym_heart_ledger WHERE purchase_id = ? AND event_type = 'PURCHASE_CREDIT' LIMIT 1",
+                arrayOf(purchaseId)
+            ).use { c ->
+                if (c.moveToFirst()) return false
+            }
+        } catch (_: Exception) {}
+        val qty = quantity.coerceAtLeast(1)
+        val prevTotal = (afterSnapshot.totalAvailableHearts - qty).coerceAtLeast(0)
+        val ledgerId = "HLG-GYM-PUR-${purchaseId.replace(Regex("[^A-Za-z0-9]"), "").takeLast(14)}"
+        val cv = ContentValues().apply {
+            put("ledger_id", ledgerId)
+            put("activity_id", purchaseId)
+            put("action", "PURCHASE_CREDIT")
+            put("previous_hearts", prevTotal)
+            put("new_hearts", afterSnapshot.totalAvailableHearts)
+            put("hearts_changed", qty)
+            put("reason", reason)
+            put("decision", "PURCHASE_CONFIRMED")
+            put("timestamp_ms", timestampMs)
+            put("event_type", "PURCHASE_CREDIT")
+            put("heart_source", "PURCHASED")
+            put("purchase_id", purchaseId)
+            put("tx_id", txId)
+            put("weekly_included_after", afterSnapshot.weeklyIncludedHearts)
+            put("used_weekly_after", afterSnapshot.usedWeeklyHearts)
+            put("available_purchased_after", afterSnapshot.availablePurchasedHearts)
+            put("total_available_after", afterSnapshot.totalAvailableHearts)
+        }
+        return try {
+            writableDatabase.insertWithOnConflict("gym_heart_ledger", null, cv, SQLiteDatabase.CONFLICT_IGNORE) >= 0L
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun reconcileGymWeeklyResetPreservingPurchased(
+        nowMs: Long = authoritativeNowMs(),
+        timeZone: TimeZone = TimeZone.getTimeZone(scheduleTimezone())
+    ): GymHeartInventorySnapshot = synchronized(deductionLock) {
+        ensureEmergencyTravelTablesCreated()
+        val lastResetMs = getGymModeLastResetTimeMs()
+        val cur = getGymHeartInventory()
+        if (nowMs < lastResetMs) {
+            return cur // Clock rollback protection
+        }
+        val currentWeekKey = GymModeWeeklyResetManager.mondayWeekIdFor(nowMs, timeZone)
+        val storedWeekKey = cur.lastResetWeekKey.trim()
+        if (storedWeekKey.isBlank()) {
+            val attached = applyAuthoritativeGymHeartInventory(
+                weeklyIncludedHearts = cur.weeklyIncludedHearts.coerceIn(1, GymModeRules.MAX_WEEKLY_LIVES),
+                usedWeeklyHearts = cur.usedWeeklyHearts,
+                lifetimePurchasedHearts = cur.lifetimePurchasedHearts,
+                lifetimePurchasedHeartsConsumed = cur.lifetimePurchasedHeartsConsumed,
+                lastResetWeekKey = currentWeekKey,
+                serverTimeMs = nowMs,
+                syncWeeklyManager = true
+            )
+            setGymModeLastResetTimeMs(nowMs)
+            return attached
+        }
+        if (currentWeekKey <= storedWeekKey) {
+            return cur
+        }
+        val resetSnapshot = applyAuthoritativeGymHeartInventory(
+            weeklyIncludedHearts = GymModeRules.MAX_WEEKLY_LIVES,
+            usedWeeklyHearts = 0,
+            lifetimePurchasedHearts = cur.lifetimePurchasedHearts,
+            lifetimePurchasedHeartsConsumed = cur.lifetimePurchasedHeartsConsumed,
+            lastResetWeekKey = currentWeekKey,
+            serverTimeMs = nowMs,
+            syncWeeklyManager = true
+        )
+        setGymModeLastResetTimeMs(nowMs)
+        val ledgerId = "HLG-GYM-WRST-$currentWeekKey"
+        val cv = ContentValues().apply {
+            put("ledger_id", ledgerId)
+            put("activity_id", "WEEKLY_RESET_$currentWeekKey")
+            put("action", "WEEKLY_RESET")
+            put("previous_hearts", cur.totalAvailableHearts)
+            put("new_hearts", resetSnapshot.totalAvailableHearts)
+            put("hearts_changed", resetSnapshot.totalAvailableHearts - cur.totalAvailableHearts)
+            put("reason", "Monday 00:00 weekly reset ($currentWeekKey); ${resetSnapshot.availablePurchasedHearts} purchased heart(s) preserved")
+            put("decision", "WEEKLY_RESET_PRESERVED_PURCHASED")
+            put("timestamp_ms", nowMs)
+            put("event_type", "WEEKLY_RESET")
+            put("heart_source", "SYSTEM")
+            put("purchase_id", "")
+            put("tx_id", "")
+            put("weekly_included_after", resetSnapshot.weeklyIncludedHearts)
+            put("used_weekly_after", 0)
+            put("available_purchased_after", resetSnapshot.availablePurchasedHearts)
+            put("total_available_after", resetSnapshot.totalAvailableHearts)
+        }
+        try {
+            writableDatabase.insertWithOnConflict("gym_heart_ledger", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        } catch (_: Exception) {}
+        return resetSnapshot
     }
 
     fun recordTravelHeartDeduction(
@@ -10970,7 +11261,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         // Single deduction guarantee: check if a deduction already exists for this activityId
         try {
             readableDatabase.rawQuery(
-                "SELECT 1 FROM gym_heart_ledger WHERE activity_id = ? AND action = 'DEDUCTION' LIMIT 1",
+                "SELECT 1 FROM gym_heart_ledger WHERE activity_id = ? AND (action = 'DEDUCTION' OR event_type = 'HEART_CONSUMED') LIMIT 1",
                 arrayOf(activityId)
             ).use { c ->
                 if (c.moveToFirst()) return false // Already deducted once
@@ -10983,11 +11274,31 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             }
         } catch (_: Exception) {}
 
-        val current = getGymHearts()
-        if (current <= 0) return false
+        val cur = getGymHeartInventory()
+        if (cur.totalAvailableHearts <= 0) return false
 
-        val newBalance = (current - 1).coerceAtLeast(0)
-        setGymHearts(newBalance)
+        // Weekly-first consumption: consume weekly free hearts BEFORE purchased hearts
+        val heartSource: String
+        val newUsedWeekly: Int
+        val newPurchasedConsumed: Int
+        if (cur.remainingWeeklyHearts > 0) {
+            heartSource = "WEEKLY_INCLUDED"
+            newUsedWeekly = (cur.usedWeeklyHearts + 1).coerceAtMost(cur.weeklyIncludedHearts)
+            newPurchasedConsumed = cur.lifetimePurchasedHeartsConsumed
+        } else {
+            heartSource = "PURCHASED"
+            newUsedWeekly = cur.usedWeeklyHearts
+            newPurchasedConsumed = (cur.lifetimePurchasedHeartsConsumed + 1).coerceAtMost(cur.lifetimePurchasedHearts)
+        }
+
+        val updatedInv = applyAuthoritativeGymHeartInventory(
+            weeklyIncludedHearts = cur.weeklyIncludedHearts,
+            usedWeeklyHearts = newUsedWeekly,
+            lifetimePurchasedHearts = cur.lifetimePurchasedHearts,
+            lifetimePurchasedHeartsConsumed = newPurchasedConsumed,
+            lastResetWeekKey = cur.lastResetWeekKey,
+            syncWeeklyManager = true
+        )
 
         val ledgerId = ThreeHeartAccountabilityEngine.generateLedgerId("GYM", activityId)
         val nowMs = authoritativeNowMs()
@@ -10996,37 +11307,58 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             put("activity_id", activityId)
             if (evidenceId != null) put("evidence_id", evidenceId)
             put("action", ThreeHeartAccountabilityEngine.Action.DEDUCTION)
-            put("previous_hearts", current)
-            put("new_hearts", newBalance)
+            put("previous_hearts", cur.totalAvailableHearts)
+            put("new_hearts", updatedInv.totalAvailableHearts)
             put("hearts_changed", -1)
             put("reason", reason)
             put("decision", decision)
             put("timestamp_ms", nowMs)
+            put("event_type", "HEART_CONSUMED")
+            put("heart_source", heartSource)
+            put("purchase_id", "")
+            put("tx_id", "")
+            put("weekly_included_after", updatedInv.weeklyIncludedHearts)
+            put("used_weekly_after", updatedInv.usedWeeklyHearts)
+            put("available_purchased_after", updatedInv.availablePurchasedHearts)
+            put("total_available_after", updatedInv.totalAvailableHearts)
         }
         try {
             writableDatabase.insertWithOnConflict("gym_heart_ledger", null, cv, android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE)
         } catch (_: Exception) {}
 
-        logStructured(nowDate(), false, "GYM_HEART_DEDUCTED", "$activityId: $reason ($newBalance/3 remaining)")
+        logStructured(
+            nowDate(),
+            false,
+            "GYM_HEART_DEDUCTED",
+            "$activityId ($heartSource): $reason (${updatedInv.remainingWeeklyHearts}/3 weekly, ${updatedInv.availablePurchasedHearts} purchased, ${updatedInv.totalAvailableHearts} total)"
+        )
         return true
     }
 
     fun recordGymHeartVerificationPreserved(activityId: String, evidenceId: String?, reason: String): Boolean {
         ensureEmergencyTravelTablesCreated()
         val nowMs = authoritativeNowMs()
-        val current = getGymHearts()
+        val inv = getGymHeartInventory()
         val ledgerId = ThreeHeartAccountabilityEngine.generateLedgerId("GYM", activityId)
         val cv = android.content.ContentValues().apply {
             put("ledger_id", ledgerId)
             put("activity_id", activityId)
             if (evidenceId != null) put("evidence_id", evidenceId)
             put("action", ThreeHeartAccountabilityEngine.Action.VERIFICATION_PRESERVED)
-            put("previous_hearts", current)
-            put("new_hearts", current)
+            put("previous_hearts", inv.totalAvailableHearts)
+            put("new_hearts", inv.totalAvailableHearts)
             put("hearts_changed", 0)
             put("reason", reason)
             put("decision", "PRESERVED")
             put("timestamp_ms", nowMs)
+            put("event_type", ThreeHeartAccountabilityEngine.Action.VERIFICATION_PRESERVED)
+            put("heart_source", "SYSTEM")
+            put("purchase_id", "")
+            put("tx_id", "")
+            put("weekly_included_after", inv.weeklyIncludedHearts)
+            put("used_weekly_after", inv.usedWeeklyHearts)
+            put("available_purchased_after", inv.availablePurchasedHearts)
+            put("total_available_after", inv.totalAvailableHearts)
         }
         return try {
             writableDatabase.insertWithOnConflict("gym_heart_ledger", null, cv, android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE) > 0
@@ -11057,27 +11389,42 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         return true
     }
 
-    fun adminResetGymHearts(reason: String = "Administrator reset", adminUser: String = "admin"): Boolean {
+    fun adminResetGymHearts(reason: String = "Administrator reset", adminUser: String = "admin"): Boolean = synchronized(deductionLock) {
         ensureEmergencyTravelTablesCreated()
-        val prev = getGymHearts()
-        setGymHearts(ThreeHeartAccountabilityEngine.MAX_HEARTS)
+        val prevInv = getGymHeartInventory()
+        val resetInv = applyAuthoritativeGymHeartInventory(
+            weeklyIncludedHearts = GymModeRules.MAX_WEEKLY_LIVES,
+            usedWeeklyHearts = 0,
+            lifetimePurchasedHearts = prevInv.lifetimePurchasedHearts,
+            lifetimePurchasedHeartsConsumed = prevInv.lifetimePurchasedHeartsConsumed,
+            lastResetWeekKey = prevInv.lastResetWeekKey,
+            syncWeeklyManager = true
+        )
         val nowMs = authoritativeNowMs()
         val ledgerId = "HLG-GYM-RESET-${UUID.randomUUID().toString().take(6)}"
         val cv = android.content.ContentValues().apply {
             put("ledger_id", ledgerId)
             put("activity_id", "ADMIN_RESET")
             put("action", ThreeHeartAccountabilityEngine.Action.ADMIN_RESET)
-            put("previous_hearts", prev)
-            put("new_hearts", ThreeHeartAccountabilityEngine.MAX_HEARTS)
-            put("hearts_changed", ThreeHeartAccountabilityEngine.MAX_HEARTS - prev)
-            put("reason", "$reason (by $adminUser)")
-            put("decision", "RESET_TO_MAX")
+            put("previous_hearts", prevInv.totalAvailableHearts)
+            put("new_hearts", resetInv.totalAvailableHearts)
+            put("hearts_changed", resetInv.totalAvailableHearts - prevInv.totalAvailableHearts)
+            put("reason", "$reason (by $adminUser; ${resetInv.availablePurchasedHearts} purchased preserved)")
+            put("decision", "RESET_WEEKLY_PRESERVING_PURCHASED")
             put("timestamp_ms", nowMs)
+            put("event_type", ThreeHeartAccountabilityEngine.Action.ADMIN_RESET)
+            put("heart_source", "SYSTEM")
+            put("purchase_id", "")
+            put("tx_id", "")
+            put("weekly_included_after", resetInv.weeklyIncludedHearts)
+            put("used_weekly_after", 0)
+            put("available_purchased_after", resetInv.availablePurchasedHearts)
+            put("total_available_after", resetInv.totalAvailableHearts)
         }
         try {
             writableDatabase.insertWithOnConflict("gym_heart_ledger", null, cv, android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE)
         } catch (_: Exception) {}
-        logStructured(nowDate(), false, "GYM_HEARTS_RESET", "Reset by $adminUser: $reason")
+        logStructured(nowDate(), false, "GYM_HEARTS_RESET", "Reset by $adminUser: $reason (weekly=3, purchased=${resetInv.availablePurchasedHearts}, total=${resetInv.totalAvailableHearts})")
         return true
     }
 
@@ -12543,9 +12890,6 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                                 setConfigValue("user_display_name", dn)
                             }
                         }
-                    }
-                    if (j.has("streak_days")) {
-                        setConfigValue("server_streak_days", j.optInt("streak_days", 0).toString())
                     }
                     if (j.has("point_ledger_summary")) {
                         val pls = j.optJSONObject("point_ledger_summary")
@@ -14874,7 +15218,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             awaitingReview > 0 ->
                 "$awaitingReview proof submission(s) are currently awaiting verification."
             else ->
-                "Maintain on-time checkpoint submissions tomorrow to preserve your discipline streak."
+                "Maintain on-time checkpoint submissions tomorrow for consistent daily routine completion."
         }
 
         val formattedText = buildString {
@@ -16222,5 +16566,401 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             db.endTransaction()
         }
         return migrated
+    }
+
+    // ── R1: Hourly College Attendance Sessions & Checkpoints (DB v10) ─────────────────────────
+
+    private fun ensureCollegeCheckpointTables(db: SQLiteDatabase) {
+        try {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS college_attendance_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    attendance_date TEXT NOT NULL,
+                    place_id TEXT NOT NULL DEFAULT '',
+                    place_name TEXT NOT NULL DEFAULT '',
+                    started_at_ms INTEGER NOT NULL,
+                    ended_at_ms INTEGER,
+                    status TEXT NOT NULL,
+                    gps_state TEXT NOT NULL DEFAULT 'AUTHORIZED',
+                    last_checkpoint_index INTEGER NOT NULL DEFAULT 0,
+                    next_checkpoint_due_ms INTEGER NOT NULL DEFAULT 0,
+                    pause_started_at_ms INTEGER,
+                    total_paused_ms INTEGER NOT NULL DEFAULT 0,
+                    timezone_id TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+                    last_synced_at_ms INTEGER NOT NULL DEFAULT 0,
+                    updated_at_ms INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            if (!hasColumn(db, "college_attendance_sessions", "place_name")) {
+                try { db.execSQL("ALTER TABLE college_attendance_sessions ADD COLUMN place_name TEXT NOT NULL DEFAULT ''") } catch (_: Exception) {}
+            }
+            if (!hasColumn(db, "college_attendance_sessions", "last_synced_at_ms")) {
+                try { db.execSQL("ALTER TABLE college_attendance_sessions ADD COLUMN last_synced_at_ms INTEGER NOT NULL DEFAULT 0") } catch (_: Exception) {}
+            }
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS college_attendance_checkpoints (
+                    checkpoint_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    checkpoint_index INTEGER NOT NULL,
+                    window_start_ms INTEGER NOT NULL,
+                    due_at_ms INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    evidence_id TEXT NOT NULL DEFAULT '',
+                    points_awarded INTEGER NOT NULL DEFAULT 0,
+                    submitted_at_ms INTEGER,
+                    closed_at_ms INTEGER,
+                    last_synced_at_ms INTEGER NOT NULL DEFAULT 0,
+                    updated_at_ms INTEGER NOT NULL,
+                    UNIQUE(session_id, checkpoint_index)
+                )
+                """.trimIndent()
+            )
+            if (!hasColumn(db, "college_attendance_checkpoints", "last_synced_at_ms")) {
+                try { db.execSQL("ALTER TABLE college_attendance_checkpoints ADD COLUMN last_synced_at_ms INTEGER NOT NULL DEFAULT 0") } catch (_: Exception) {}
+            }
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_col_sessions_date_status ON college_attendance_sessions (attendance_date, status)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_col_checkpoints_session_status ON college_attendance_checkpoints (session_id, status)")
+        } catch (_: Exception) {}
+    }
+
+    fun hasActiveCollegeAttendanceSession(date: String = nowDate()): Boolean {
+        return try {
+            readableDatabase.rawQuery(
+                "SELECT 1 FROM college_attendance_sessions WHERE attendance_date = ? AND status IN ('ACTIVE', 'PAUSED_GPS_SUSPENDED') LIMIT 1",
+                arrayOf(date)
+            ).use { it.moveToFirst() }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun getNextCollegeSessionSequence(attendanceDate: String): Int {
+        return try {
+            readableDatabase.rawQuery(
+                "SELECT COUNT(1) FROM college_attendance_sessions WHERE attendance_date = ?",
+                arrayOf(attendanceDate)
+            ).use { c ->
+                if (c.moveToFirst()) (c.getInt(0) + 1).coerceAtLeast(1) else 1
+            }
+        } catch (_: Exception) {
+            1
+        }
+    }
+
+    fun upsertCollegeAttendanceSession(session: CollegeAttendanceSession): Boolean {
+        return try {
+            val db = writableDatabase
+            ensureCollegeCheckpointTables(db)
+            val cv = android.content.ContentValues().apply {
+                put("session_id", session.sessionId)
+                put("attendance_date", session.attendanceDate)
+                put("place_id", session.placeId)
+                put("place_name", session.placeName)
+                put("started_at_ms", session.startedAtMs)
+                if (session.endedAtMs != null) put("ended_at_ms", session.endedAtMs) else putNull("ended_at_ms")
+                put("status", session.status)
+                put("gps_state", session.gpsState)
+                put("last_checkpoint_index", session.lastCheckpointIndex)
+                put("next_checkpoint_due_ms", session.nextCheckpointDueMs)
+                if (session.pauseStartedAtMs != null) put("pause_started_at_ms", session.pauseStartedAtMs) else putNull("pause_started_at_ms")
+                put("total_paused_ms", session.totalPausedMs)
+                put("timezone_id", session.timezoneId)
+                put("last_synced_at_ms", session.lastSyncedAtMs)
+                put("updated_at_ms", session.updatedAtMs)
+            }
+            db.insertWithOnConflict("college_attendance_sessions", null, cv, SQLiteDatabase.CONFLICT_REPLACE) >= 0L
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun getCollegeAttendanceSessionById(sessionId: String): CollegeAttendanceSession? {
+        if (sessionId.isBlank()) return null
+        return try {
+            readableDatabase.rawQuery(
+                """
+                SELECT session_id, attendance_date, place_id, place_name, started_at_ms, ended_at_ms,
+                       status, gps_state, last_checkpoint_index, next_checkpoint_due_ms,
+                       pause_started_at_ms, total_paused_ms, timezone_id, last_synced_at_ms, updated_at_ms
+                FROM college_attendance_sessions WHERE session_id = ? LIMIT 1
+                """.trimIndent(),
+                arrayOf(sessionId)
+            ).use { c -> if (c.moveToFirst()) cursorToCollegeSession(c) else null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun getActiveCollegeAttendanceSession(attendanceDate: String? = null): CollegeAttendanceSession? {
+        return try {
+            val sql = if (!attendanceDate.isNullOrBlank()) {
+                """
+                SELECT session_id, attendance_date, place_id, place_name, started_at_ms, ended_at_ms,
+                       status, gps_state, last_checkpoint_index, next_checkpoint_due_ms,
+                       pause_started_at_ms, total_paused_ms, timezone_id, last_synced_at_ms, updated_at_ms
+                FROM college_attendance_sessions
+                WHERE attendance_date = ? AND status IN ('ACTIVE', 'PAUSED_GPS_SUSPENDED')
+                ORDER BY started_at_ms DESC LIMIT 1
+                """.trimIndent()
+            } else {
+                """
+                SELECT session_id, attendance_date, place_id, place_name, started_at_ms, ended_at_ms,
+                       status, gps_state, last_checkpoint_index, next_checkpoint_due_ms,
+                       pause_started_at_ms, total_paused_ms, timezone_id, last_synced_at_ms, updated_at_ms
+                FROM college_attendance_sessions
+                WHERE status IN ('ACTIVE', 'PAUSED_GPS_SUSPENDED')
+                ORDER BY started_at_ms DESC LIMIT 1
+                """.trimIndent()
+            }
+            val args = if (!attendanceDate.isNullOrBlank()) arrayOf(attendanceDate) else null
+            readableDatabase.rawQuery(sql, args).use { c -> if (c.moveToFirst()) cursorToCollegeSession(c) else null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun getOpenCollegeAttendanceSessions(): List<CollegeAttendanceSession> {
+        val out = mutableListOf<CollegeAttendanceSession>()
+        try {
+            readableDatabase.rawQuery(
+                """
+                SELECT session_id, attendance_date, place_id, place_name, started_at_ms, ended_at_ms,
+                       status, gps_state, last_checkpoint_index, next_checkpoint_due_ms,
+                       pause_started_at_ms, total_paused_ms, timezone_id, last_synced_at_ms, updated_at_ms
+                FROM college_attendance_sessions
+                WHERE status IN ('ACTIVE', 'PAUSED_GPS_SUSPENDED')
+                ORDER BY started_at_ms DESC
+                """.trimIndent(),
+                null
+            ).use { c ->
+                while (c.moveToNext()) out.add(cursorToCollegeSession(c))
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    fun getLatestCollegeAttendanceSessionForDate(attendanceDate: String): CollegeAttendanceSession? {
+        return try {
+            readableDatabase.rawQuery(
+                """
+                SELECT session_id, attendance_date, place_id, place_name, started_at_ms, ended_at_ms,
+                       status, gps_state, last_checkpoint_index, next_checkpoint_due_ms,
+                       pause_started_at_ms, total_paused_ms, timezone_id, last_synced_at_ms, updated_at_ms
+                FROM college_attendance_sessions
+                WHERE attendance_date = ?
+                ORDER BY started_at_ms DESC LIMIT 1
+                """.trimIndent(),
+                arrayOf(attendanceDate)
+            ).use { c -> if (c.moveToFirst()) cursorToCollegeSession(c) else null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun upsertCollegeAttendanceCheckpoint(cp: CollegeAttendanceCheckpoint): Boolean {
+        return try {
+            val db = writableDatabase
+            ensureCollegeCheckpointTables(db)
+            val cv = android.content.ContentValues().apply {
+                put("checkpoint_id", cp.checkpointId)
+                put("session_id", cp.sessionId)
+                put("checkpoint_index", cp.checkpointIndex)
+                put("window_start_ms", cp.windowStartMs)
+                put("due_at_ms", cp.dueAtMs)
+                put("status", cp.status)
+                put("evidence_id", cp.evidenceId)
+                put("points_awarded", maxOf(0, cp.pointsAwarded))
+                if (cp.submittedAtMs != null) put("submitted_at_ms", cp.submittedAtMs) else putNull("submitted_at_ms")
+                if (cp.closedAtMs != null) put("closed_at_ms", cp.closedAtMs) else putNull("closed_at_ms")
+                put("last_synced_at_ms", cp.lastSyncedAtMs)
+                put("updated_at_ms", cp.updatedAtMs)
+            }
+            db.insertWithOnConflict("college_attendance_checkpoints", null, cv, SQLiteDatabase.CONFLICT_REPLACE) >= 0L
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun insertCollegeAttendanceCheckpointIfAbsent(cp: CollegeAttendanceCheckpoint): Boolean {
+        return try {
+            val db = writableDatabase
+            ensureCollegeCheckpointTables(db)
+            val cv = android.content.ContentValues().apply {
+                put("checkpoint_id", cp.checkpointId)
+                put("session_id", cp.sessionId)
+                put("checkpoint_index", cp.checkpointIndex)
+                put("window_start_ms", cp.windowStartMs)
+                put("due_at_ms", cp.dueAtMs)
+                put("status", cp.status)
+                put("evidence_id", cp.evidenceId)
+                put("points_awarded", maxOf(0, cp.pointsAwarded))
+                if (cp.submittedAtMs != null) put("submitted_at_ms", cp.submittedAtMs) else putNull("submitted_at_ms")
+                if (cp.closedAtMs != null) put("closed_at_ms", cp.closedAtMs) else putNull("closed_at_ms")
+                put("last_synced_at_ms", cp.lastSyncedAtMs)
+                put("updated_at_ms", cp.updatedAtMs)
+            }
+            db.insertWithOnConflict("college_attendance_checkpoints", null, cv, SQLiteDatabase.CONFLICT_IGNORE) != -1L
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun getCollegeCheckpointById(checkpointId: String): CollegeAttendanceCheckpoint? {
+        if (checkpointId.isBlank()) return null
+        return try {
+            readableDatabase.rawQuery(
+                """
+                SELECT checkpoint_id, session_id, checkpoint_index, window_start_ms, due_at_ms,
+                       status, evidence_id, points_awarded, submitted_at_ms, closed_at_ms,
+                       last_synced_at_ms, updated_at_ms
+                FROM college_attendance_checkpoints WHERE checkpoint_id = ? LIMIT 1
+                """.trimIndent(),
+                arrayOf(checkpointId)
+            ).use { c -> if (c.moveToFirst()) cursorToCollegeCheckpoint(c) else null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun getOpenCollegeCheckpoint(sessionId: String): CollegeAttendanceCheckpoint? {
+        if (sessionId.isBlank()) return null
+        return try {
+            readableDatabase.rawQuery(
+                """
+                SELECT checkpoint_id, session_id, checkpoint_index, window_start_ms, due_at_ms,
+                       status, evidence_id, points_awarded, submitted_at_ms, closed_at_ms,
+                       last_synced_at_ms, updated_at_ms
+                FROM college_attendance_checkpoints
+                WHERE session_id = ? AND status = 'OPEN'
+                ORDER BY checkpoint_index DESC LIMIT 1
+                """.trimIndent(),
+                arrayOf(sessionId)
+            ).use { c -> if (c.moveToFirst()) cursorToCollegeCheckpoint(c) else null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun getCollegeCheckpointsForSession(sessionId: String): List<CollegeAttendanceCheckpoint> {
+        val out = mutableListOf<CollegeAttendanceCheckpoint>()
+        if (sessionId.isBlank()) return out
+        try {
+            readableDatabase.rawQuery(
+                """
+                SELECT checkpoint_id, session_id, checkpoint_index, window_start_ms, due_at_ms,
+                       status, evidence_id, points_awarded, submitted_at_ms, closed_at_ms,
+                       last_synced_at_ms, updated_at_ms
+                FROM college_attendance_checkpoints
+                WHERE session_id = ?
+                ORDER BY checkpoint_index ASC
+                """.trimIndent(),
+                arrayOf(sessionId)
+            ).use { c ->
+                while (c.moveToNext()) out.add(cursorToCollegeCheckpoint(c))
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    fun getCollegeCheckpointsForDate(attendanceDate: String): List<CollegeAttendanceCheckpoint> {
+        val out = mutableListOf<CollegeAttendanceCheckpoint>()
+        try {
+            readableDatabase.rawQuery(
+                """
+                SELECT cp.checkpoint_id, cp.session_id, cp.checkpoint_index, cp.window_start_ms, cp.due_at_ms,
+                       cp.status, cp.evidence_id, cp.points_awarded, cp.submitted_at_ms, cp.closed_at_ms,
+                       cp.last_synced_at_ms, cp.updated_at_ms
+                FROM college_attendance_checkpoints cp
+                INNER JOIN college_attendance_sessions s ON s.session_id = cp.session_id
+                WHERE s.attendance_date = ?
+                ORDER BY s.started_at_ms ASC, cp.checkpoint_index ASC
+                """.trimIndent(),
+                arrayOf(attendanceDate)
+            ).use { c ->
+                while (c.moveToNext()) out.add(cursorToCollegeCheckpoint(c))
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    fun markCollegeSessionAndCheckpointsSynced(
+        sessionId: String,
+        checkpointIds: List<String> = emptyList(),
+        syncedAtMs: Long = System.currentTimeMillis()
+    ) {
+        try {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                db.execSQL(
+                    "UPDATE college_attendance_sessions SET last_synced_at_ms = ? WHERE session_id = ?",
+                    arrayOf<Any>(syncedAtMs, sessionId)
+                )
+                checkpointIds.forEach { cpId ->
+                    if (cpId.isNotBlank()) {
+                        db.execSQL(
+                            "UPDATE college_attendance_checkpoints SET last_synced_at_ms = ? WHERE checkpoint_id = ?",
+                            arrayOf<Any>(syncedAtMs, cpId)
+                        )
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun <T> runCollegeCheckpointTransaction(block: () -> T): T {
+        val db = writableDatabase
+        ensureCollegeCheckpointTables(db)
+        db.beginTransaction()
+        return try {
+            val result = block()
+            db.setTransactionSuccessful()
+            result
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun cursorToCollegeSession(c: android.database.Cursor): CollegeAttendanceSession {
+        return CollegeAttendanceSession(
+            sessionId = c.getString(0) ?: "",
+            attendanceDate = c.getString(1) ?: "",
+            placeId = c.getString(2) ?: "",
+            placeName = c.getString(3) ?: "",
+            startedAtMs = c.getLong(4),
+            endedAtMs = if (c.isNull(5)) null else c.getLong(5),
+            status = c.getString(6) ?: "ACTIVE",
+            gpsState = c.getString(7) ?: "AUTHORIZED",
+            lastCheckpointIndex = c.getInt(8),
+            nextCheckpointDueMs = c.getLong(9),
+            pauseStartedAtMs = if (c.isNull(10)) null else c.getLong(10),
+            totalPausedMs = c.getLong(11),
+            timezoneId = c.getString(12) ?: "Asia/Kolkata",
+            lastSyncedAtMs = c.getLong(13),
+            updatedAtMs = c.getLong(14)
+        )
+    }
+
+    private fun cursorToCollegeCheckpoint(c: android.database.Cursor): CollegeAttendanceCheckpoint {
+        return CollegeAttendanceCheckpoint(
+            checkpointId = c.getString(0) ?: "",
+            sessionId = c.getString(1) ?: "",
+            checkpointIndex = c.getInt(2),
+            windowStartMs = c.getLong(3),
+            dueAtMs = c.getLong(4),
+            status = c.getString(5) ?: "OPEN",
+            evidenceId = c.getString(6) ?: "",
+            pointsAwarded = maxOf(0, c.getInt(7)),
+            submittedAtMs = if (c.isNull(8)) null else c.getLong(8),
+            closedAtMs = if (c.isNull(9)) null else c.getLong(9),
+            lastSyncedAtMs = c.getLong(10),
+            updatedAtMs = c.getLong(11)
+        )
     }
 }

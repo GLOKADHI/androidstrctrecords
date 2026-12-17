@@ -24,7 +24,11 @@ class StrictRecordsBootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        if (action != Intent.ACTION_LOCKED_BOOT_COMPLETED) StrictWidgetUpdates.request(context)
+        if (action == Intent.ACTION_LOCKED_BOOT_COMPLETED || !CollegeCheckpointScheduler.isUserUnlocked(context)) {
+            Log.i("StrictRecordsBootReceiver", "Deferring $action until user unlock (Direct Boot)")
+            return
+        }
+        StrictWidgetUpdates.request(context)
         Log.i("StrictRecordsBootReceiver", "Received broadcast: $action")
 
         val db = StrictRecordsLocalDb.getInstance(context)
@@ -33,6 +37,7 @@ class StrictRecordsBootReceiver : BroadcastReceiver() {
         // 1. Record restoration source diagnostic
         val source = when (action) {
             Intent.ACTION_BOOT_COMPLETED -> "BOOT_COMPLETED"
+            Intent.ACTION_USER_UNLOCKED -> "USER_UNLOCKED"
             Intent.ACTION_LOCKED_BOOT_COMPLETED -> "LOCKED_BOOT_COMPLETED"
             Intent.ACTION_MY_PACKAGE_REPLACED -> "MY_PACKAGE_REPLACED"
             Intent.ACTION_TIME_CHANGED, "android.intent.action.TIME_SET" -> "TIME_SET"
@@ -51,6 +56,20 @@ class StrictRecordsBootReceiver : BroadcastReceiver() {
             db.setConfigValue("diag_last_failure_reason", e.message ?: "Restoration failed")
         }
 
+        // 2a. Reconcile persistent rolling College Attendance checkpoint schedules
+        try {
+            CollegeCheckpointScheduler.reconcile(context)
+        } catch (e: Exception) {
+            Log.w("StrictRecordsBootReceiver", "Failed to reconcile college checkpoints on $source", e)
+        }
+
+        // 2a-ii. Schedule next College Music Pass midnight reset using configured timezone
+        try {
+            CollegeMusicPassManager.scheduleNextMidnightReset(context)
+        } catch (e: Exception) {
+            Log.w("StrictRecordsBootReceiver", "Failed to schedule College Music Pass midnight reset on $source", e)
+        }
+
         // 2b. Power optimization & Night Quiet Mode schedule restoration
         try {
             StrictRecordsPowerManager.scheduleNightQuietAlarms(context)
@@ -61,7 +80,7 @@ class StrictRecordsBootReceiver : BroadcastReceiver() {
 
         // 3. Start background enforcement service if supported
         BankingBreakController.restore(context)
-        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_USER_UNLOCKED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             try {
                 StrictEnforcementService.start(context)
             } catch (e: Exception) {

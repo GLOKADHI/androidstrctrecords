@@ -194,6 +194,44 @@ class CollegeAttendanceStore:
                     updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_col_att_account_date ON college_attendance_claims(account_id, attendance_date);
+
+                CREATE TABLE IF NOT EXISTS college_attendance_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL DEFAULT 'user_lok',
+                    attendance_date TEXT NOT NULL,
+                    place_id TEXT NOT NULL DEFAULT '',
+                    place_name TEXT NOT NULL DEFAULT '',
+                    started_at_ms INTEGER NOT NULL,
+                    ended_at_ms INTEGER,
+                    status TEXT NOT NULL,
+                    gps_state TEXT NOT NULL DEFAULT 'AUTHORIZED',
+                    last_checkpoint_index INTEGER NOT NULL DEFAULT 0,
+                    next_checkpoint_due_ms INTEGER NOT NULL DEFAULT 0,
+                    pause_started_at_ms INTEGER,
+                    total_paused_ms INTEGER NOT NULL DEFAULT 0,
+                    timezone_id TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+                    last_synced_at_ms INTEGER NOT NULL DEFAULT 0,
+                    updated_at_ms INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_col_ses_acc_date ON college_attendance_sessions(account_id, attendance_date, status);
+
+                CREATE TABLE IF NOT EXISTS college_attendance_checkpoints (
+                    checkpoint_id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL DEFAULT 'user_lok',
+                    session_id TEXT NOT NULL,
+                    checkpoint_index INTEGER NOT NULL,
+                    window_start_ms INTEGER NOT NULL,
+                    due_at_ms INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    evidence_id TEXT NOT NULL DEFAULT '',
+                    points_awarded INTEGER NOT NULL DEFAULT 0,
+                    submitted_at_ms INTEGER,
+                    closed_at_ms INTEGER,
+                    last_synced_at_ms INTEGER NOT NULL DEFAULT 0,
+                    updated_at_ms INTEGER NOT NULL,
+                    UNIQUE(session_id, checkpoint_index)
+                );
+                CREATE INDEX IF NOT EXISTS idx_col_chk_ses_idx ON college_attendance_checkpoints(session_id, checkpoint_index);
             """)
             existing_cols = {
                 r["name"]
@@ -578,6 +616,674 @@ class CollegeAttendanceStore:
             "created_at": row[19],
             "updated_at": row[20]
         }
+
+    # ── R1 Live Rolling Hourly College Attendance Sessions & Checkpoints ────────
+
+    HOUR_MS = 3_600_000
+
+    @staticmethod
+    def make_checkpoint_id(session_id: str, checkpoint_index: int) -> str:
+        return f"COL_CHK_{session_id}_{int(checkpoint_index):02d}"
+
+    @staticmethod
+    def _current_ms() -> int:
+        return int(datetime.now(timezone.utc).timestamp() * 1000)
+
+    def _resolve_college_place(
+        self,
+        account_id: str,
+        place_id: str = "",
+        place_name: str = "",
+    ) -> Tuple[str, str]:
+        resolved_place = None
+        if hasattr(self.db, "list_verified_places"):
+            try:
+                places = self.db.list_verified_places(account_id=account_id, active_only=True).get("places") or []
+                if place_id:
+                    resolved_place = next((pl for pl in places if pl.get("place_id") == place_id), None)
+                else:
+                    resolved_place = next(
+                        (pl for pl in places if str(pl.get("category") or "").upper() in ("COLLEGE", "OFFICE")),
+                        None,
+                    )
+            except Exception:
+                resolved_place = None
+        rid = str((resolved_place or {}).get("place_id") or place_id or "").strip()
+        rname = str((resolved_place or {}).get("place_name") or place_name or "").strip()
+        return rid, rname
+
+    @staticmethod
+    def _row_to_session(row: Any) -> Dict[str, Any]:
+        return {
+            "session_id": row["session_id"],
+            "account_id": row["account_id"],
+            "attendance_date": row["attendance_date"],
+            "place_id": row["place_id"],
+            "place_name": row["place_name"],
+            "started_at_ms": int(row["started_at_ms"]),
+            "ended_at_ms": int(row["ended_at_ms"]) if row["ended_at_ms"] is not None else None,
+            "status": row["status"],
+            "gps_state": row["gps_state"],
+            "last_checkpoint_index": int(row["last_checkpoint_index"]),
+            "next_checkpoint_due_ms": int(row["next_checkpoint_due_ms"]),
+            "pause_started_at_ms": int(row["pause_started_at_ms"]) if row["pause_started_at_ms"] is not None else None,
+            "total_paused_ms": int(row["total_paused_ms"]),
+            "timezone_id": row["timezone_id"],
+            "last_synced_at_ms": int(row["last_synced_at_ms"]),
+            "updated_at_ms": int(row["updated_at_ms"]),
+        }
+
+    @staticmethod
+    def _row_to_checkpoint(row: Any) -> Dict[str, Any]:
+        return {
+            "checkpoint_id": row["checkpoint_id"],
+            "account_id": row["account_id"],
+            "session_id": row["session_id"],
+            "checkpoint_index": int(row["checkpoint_index"]),
+            "window_start_ms": int(row["window_start_ms"]),
+            "due_at_ms": int(row["due_at_ms"]),
+            "status": row["status"],
+            "evidence_id": row["evidence_id"] or "",
+            "points_awarded": int(row["points_awarded"]),
+            "submitted_at_ms": int(row["submitted_at_ms"]) if row["submitted_at_ms"] is not None else None,
+            "closed_at_ms": int(row["closed_at_ms"]) if row["closed_at_ms"] is not None else None,
+            "last_synced_at_ms": int(row["last_synced_at_ms"]),
+            "updated_at_ms": int(row["updated_at_ms"]),
+        }
+
+    def _reconcile_session_conn(self, conn: Any, session_row: Any, now_ms: int) -> Any:
+        status = str(session_row["status"])
+        gps_state = str(session_row["gps_state"])
+        if status in ("COMPLETED", "EXPIRED"):
+            return session_row
+        if status == "PAUSED_GPS_SUSPENDED" or gps_state != "AUTHORIZED":
+            return session_row
+
+        session_id = session_row["session_id"]
+        account_id = session_row["account_id"]
+
+        open_chk = conn.execute(
+            """
+            SELECT * FROM college_attendance_checkpoints
+            WHERE session_id = ? AND status = 'OPEN'
+            ORDER BY checkpoint_index DESC LIMIT 1
+            """,
+            (session_id,),
+        ).fetchone()
+        if not open_chk:
+            return session_row
+
+        due_at_ms = int(open_chk["due_at_ms"])
+        if now_ms < due_at_ms:
+            return session_row
+
+        # Close overdue checkpoint k as MISSED_EXPIRED with zero free points (never fabricate submission)
+        conn.execute(
+            """
+            UPDATE college_attendance_checkpoints
+            SET status = 'MISSED_EXPIRED',
+                closed_at_ms = ?,
+                points_awarded = 0,
+                updated_at_ms = ?
+            WHERE checkpoint_id = ? AND status = 'OPEN'
+            """,
+            (due_at_ms, now_ms, open_chk["checkpoint_id"]),
+        )
+
+        # Advance across any completely elapsed intermediate 60-minute intervals
+        cursor_start = due_at_ms
+        next_idx = int(open_chk["checkpoint_index"]) + 1
+        while cursor_start + self.HOUR_MS <= now_ms:
+            skipped_due = cursor_start + self.HOUR_MS
+            skipped_id = self.make_checkpoint_id(session_id, next_idx)
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO college_attendance_checkpoints (
+                    checkpoint_id, account_id, session_id, checkpoint_index,
+                    window_start_ms, due_at_ms, status, evidence_id,
+                    points_awarded, submitted_at_ms, closed_at_ms,
+                    last_synced_at_ms, updated_at_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, 'MISSED_EXPIRED', '', 0, NULL, ?, ?, ?)
+                """,
+                (
+                    skipped_id, account_id, session_id, next_idx,
+                    cursor_start, skipped_due, skipped_due,
+                    now_ms, now_ms,
+                ),
+            )
+            cursor_start = skipped_due
+            next_idx += 1
+
+        # Open the single current active checkpoint interval [cursor_start, cursor_start + 1h)
+        cur_due = cursor_start + self.HOUR_MS
+        cur_id = self.make_checkpoint_id(session_id, next_idx)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO college_attendance_checkpoints (
+                checkpoint_id, account_id, session_id, checkpoint_index,
+                window_start_ms, due_at_ms, status, evidence_id,
+                points_awarded, submitted_at_ms, closed_at_ms,
+                last_synced_at_ms, updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, 'OPEN', '', 0, NULL, NULL, ?, ?)
+            """,
+            (
+                cur_id, account_id, session_id, next_idx,
+                cursor_start, cur_due, now_ms, now_ms,
+            ),
+        )
+        conn.execute(
+            """
+            UPDATE college_attendance_sessions
+            SET last_checkpoint_index = ?,
+                next_checkpoint_due_ms = ?,
+                updated_at_ms = ?
+            WHERE session_id = ?
+            """,
+            (next_idx, cur_due, now_ms, session_id),
+        )
+        return conn.execute(
+            "SELECT * FROM college_attendance_sessions WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+
+    def _build_session_status_conn(self, conn: Any, session_row: Any, now_ms: int) -> Dict[str, Any]:
+        if not session_row:
+            return {
+                "success": True,
+                "active": False,
+                "session": None,
+                "current_checkpoint": None,
+                "checkpoints": [],
+                "remaining_ms": 0,
+                "server_time_ms": now_ms,
+            }
+        session_row = self._reconcile_session_conn(conn, session_row, now_ms)
+        session = self._row_to_session(session_row)
+        chk_rows = conn.execute(
+            """
+            SELECT * FROM college_attendance_checkpoints
+            WHERE session_id = ?
+            ORDER BY checkpoint_index ASC
+            """,
+            (session["session_id"],),
+        ).fetchall()
+        checkpoints = [self._row_to_checkpoint(r) for r in chk_rows]
+        open_chk = next((c for c in reversed(checkpoints) if c["status"] == "OPEN"), None)
+        if session["status"] in ("COMPLETED", "EXPIRED") or not open_chk:
+            remaining_ms = 0
+        elif session["status"] == "PAUSED_GPS_SUSPENDED" or session["gps_state"] != "AUTHORIZED":
+            eff_now = session["pause_started_at_ms"] if session["pause_started_at_ms"] is not None else now_ms
+            remaining_ms = max(0, int(open_chk["due_at_ms"]) - int(eff_now))
+        else:
+            remaining_ms = max(0, int(open_chk["due_at_ms"]) - now_ms)
+
+        return {
+            "success": True,
+            "active": session["status"] in ("ACTIVE", "PAUSED_GPS_SUSPENDED"),
+            "session": session,
+            "current_checkpoint": open_chk,
+            "checkpoints": checkpoints,
+            "remaining_ms": remaining_ms,
+            "server_time_ms": now_ms,
+        }
+
+    def start_session(
+        self,
+        account_id: str = "user_lok",
+        *,
+        place_id: str = "",
+        place_name: str = "",
+        started_at_ms: Optional[int] = None,
+        attendance_date: Optional[str] = None,
+        timezone_id: str = "Asia/Kolkata",
+        session_id: Optional[str] = None,
+        gps_state: str = "AUTHORIZED",
+        now_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        tz_name = str(timezone_id or "Asia/Kolkata").strip() or "Asia/Kolkata"
+        try:
+            tz = ZoneInfo(tz_name)
+        except Exception:
+            tz_name = "Asia/Kolkata"
+            tz = TZ_KOLKATA
+
+        now_val = int(now_ms if now_ms is not None else (started_at_ms if started_at_ms is not None else self._current_ms()))
+        start_val = int(started_at_ms if started_at_ms is not None else now_val)
+        att_date = str(attendance_date or "").strip() or datetime.fromtimestamp(start_val / 1000.0, tz=tz).strftime("%Y-%m-%d")
+        norm_gps = "SUSPENDED" if str(gps_state or "").strip().upper() == "SUSPENDED" else "AUTHORIZED"
+        init_status = "PAUSED_GPS_SUSPENDED" if norm_gps == "SUSPENDED" else "ACTIVE"
+        res_pid, res_pname = self._resolve_college_place(account_id, place_id, place_name)
+
+        with self.db._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if session_id:
+                existing_by_id = conn.execute(
+                    "SELECT * FROM college_attendance_sessions WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()
+                if existing_by_id:
+                    conn.execute(
+                        "UPDATE college_attendance_sessions SET last_synced_at_ms = ? WHERE session_id = ?",
+                        (now_val, session_id),
+                    )
+                    res = self._build_session_status_conn(conn, existing_by_id, now_val)
+                    res["idempotent_replay"] = True
+                    return res
+
+            existing_active = conn.execute(
+                """
+                SELECT * FROM college_attendance_sessions
+                WHERE account_id = ? AND attendance_date = ?
+                  AND status IN ('ACTIVE', 'PAUSED_GPS_SUSPENDED')
+                ORDER BY started_at_ms DESC LIMIT 1
+                """,
+                (account_id, att_date),
+            ).fetchone()
+            if existing_active:
+                conn.execute(
+                    "UPDATE college_attendance_sessions SET last_synced_at_ms = ? WHERE session_id = ?",
+                    (now_val, existing_active["session_id"]),
+                )
+                res = self._build_session_status_conn(conn, existing_active, now_val)
+                res["already_active"] = True
+                return res
+
+            if not session_id:
+                compact_date = att_date.replace("-", "")
+                cnt = conn.execute(
+                    "SELECT COUNT(*) FROM college_attendance_sessions WHERE attendance_date = ?",
+                    (att_date,),
+                ).fetchone()[0]
+                seq = int(cnt) + 1
+                while True:
+                    cand = f"COL_SES_{compact_date}_{seq:02d}"
+                    clash = conn.execute(
+                        "SELECT 1 FROM college_attendance_sessions WHERE session_id = ?",
+                        (cand,),
+                    ).fetchone()
+                    if not clash:
+                        session_id = cand
+                        break
+                    seq += 1
+
+            due_at_ms = start_val + self.HOUR_MS
+            pause_started = now_val if norm_gps == "SUSPENDED" else None
+            conn.execute(
+                """
+                INSERT INTO college_attendance_sessions (
+                    session_id, account_id, attendance_date, place_id, place_name,
+                    started_at_ms, ended_at_ms, status, gps_state,
+                    last_checkpoint_index, next_checkpoint_due_ms,
+                    pause_started_at_ms, total_paused_ms, timezone_id,
+                    last_synced_at_ms, updated_at_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, 1, ?, ?, 0, ?, ?, ?)
+                """,
+                (
+                    session_id, account_id, att_date, res_pid, res_pname,
+                    start_val, init_status, norm_gps, due_at_ms,
+                    pause_started, tz_name, now_val, now_val,
+                ),
+            )
+            chk_id = self.make_checkpoint_id(session_id, 1)
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO college_attendance_checkpoints (
+                    checkpoint_id, account_id, session_id, checkpoint_index,
+                    window_start_ms, due_at_ms, status, evidence_id,
+                    points_awarded, submitted_at_ms, closed_at_ms,
+                    last_synced_at_ms, updated_at_ms
+                ) VALUES (?, ?, ?, 1, ?, ?, 'OPEN', '', 0, NULL, NULL, ?, ?)
+                """,
+                (chk_id, account_id, session_id, start_val, due_at_ms, now_val, now_val),
+            )
+            row = conn.execute(
+                "SELECT * FROM college_attendance_sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            return self._build_session_status_conn(conn, row, now_val)
+
+    def _find_session_conn(
+        self,
+        conn: Any,
+        account_id: str,
+        session_id: str = "",
+        attendance_date: Optional[str] = None,
+    ) -> Any:
+        if session_id:
+            return conn.execute(
+                "SELECT * FROM college_attendance_sessions WHERE session_id = ? AND account_id = ?",
+                (session_id, account_id),
+            ).fetchone()
+        if attendance_date:
+            row = conn.execute(
+                """
+                SELECT * FROM college_attendance_sessions
+                WHERE account_id = ? AND attendance_date = ?
+                  AND status IN ('ACTIVE', 'PAUSED_GPS_SUSPENDED')
+                ORDER BY started_at_ms DESC LIMIT 1
+                """,
+                (account_id, attendance_date),
+            ).fetchone()
+            if row:
+                return row
+            return conn.execute(
+                """
+                SELECT * FROM college_attendance_sessions
+                WHERE account_id = ? AND attendance_date = ?
+                ORDER BY started_at_ms DESC LIMIT 1
+                """,
+                (account_id, attendance_date),
+            ).fetchone()
+        row = conn.execute(
+            """
+            SELECT * FROM college_attendance_sessions
+            WHERE account_id = ? AND status IN ('ACTIVE', 'PAUSED_GPS_SUSPENDED')
+            ORDER BY started_at_ms DESC LIMIT 1
+            """,
+            (account_id,),
+        ).fetchone()
+        if row:
+            return row
+        return conn.execute(
+            """
+            SELECT * FROM college_attendance_sessions
+            WHERE account_id = ?
+            ORDER BY started_at_ms DESC LIMIT 1
+            """,
+            (account_id,),
+        ).fetchone()
+
+    def update_gps_state(
+        self,
+        account_id: str = "user_lok",
+        *,
+        session_id: str = "",
+        gps_state: str,
+        now_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        norm_gps = str(gps_state or "").strip().upper()
+        if norm_gps not in ("AUTHORIZED", "SUSPENDED"):
+            raise ValueError("gps_state must be AUTHORIZED or SUSPENDED")
+        now_val = int(now_ms if now_ms is not None else self._current_ms())
+
+        with self.db._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = self._find_session_conn(conn, account_id, session_id=session_id)
+            if not row:
+                raise ValueError("No active college attendance session found")
+            sid = row["session_id"]
+            if row["status"] in ("COMPLETED", "EXPIRED"):
+                raise ValueError(f"Cannot update GPS state for ended session ({row['status']})")
+
+            if row["status"] == "ACTIVE" and row["gps_state"] == "AUTHORIZED":
+                row = self._reconcile_session_conn(conn, row, now_val)
+
+            if norm_gps == "SUSPENDED" and row["status"] == "ACTIVE":
+                conn.execute(
+                    """
+                    UPDATE college_attendance_sessions
+                    SET status = 'PAUSED_GPS_SUSPENDED',
+                        gps_state = 'SUSPENDED',
+                        pause_started_at_ms = ?,
+                        last_synced_at_ms = ?,
+                        updated_at_ms = ?
+                    WHERE session_id = ?
+                    """,
+                    (now_val, now_val, now_val, sid),
+                )
+            elif norm_gps == "AUTHORIZED" and row["status"] == "PAUSED_GPS_SUSPENDED":
+                paused_since = int(row["pause_started_at_ms"] if row["pause_started_at_ms"] is not None else now_val)
+                delta_paused = max(0, now_val - paused_since)
+                total_paused = int(row["total_paused_ms"] or 0) + delta_paused
+                open_chk = conn.execute(
+                    """
+                    SELECT * FROM college_attendance_checkpoints
+                    WHERE session_id = ? AND status = 'OPEN'
+                    ORDER BY checkpoint_index DESC LIMIT 1
+                    """,
+                    (sid,),
+                ).fetchone()
+                next_due = int(row["next_checkpoint_due_ms"]) + delta_paused
+                if open_chk:
+                    new_chk_due = int(open_chk["due_at_ms"]) + delta_paused
+                    next_due = new_chk_due
+                    conn.execute(
+                        """
+                        UPDATE college_attendance_checkpoints
+                        SET due_at_ms = ?, last_synced_at_ms = ?, updated_at_ms = ?
+                        WHERE checkpoint_id = ?
+                        """,
+                        (new_chk_due, now_val, now_val, open_chk["checkpoint_id"]),
+                    )
+                conn.execute(
+                    """
+                    UPDATE college_attendance_sessions
+                    SET status = 'ACTIVE',
+                        gps_state = 'AUTHORIZED',
+                        pause_started_at_ms = NULL,
+                        total_paused_ms = ?,
+                        next_checkpoint_due_ms = ?,
+                        last_synced_at_ms = ?,
+                        updated_at_ms = ?
+                    WHERE session_id = ?
+                    """,
+                    (total_paused, next_due, now_val, now_val, sid),
+                )
+            else:
+                conn.execute(
+                    "UPDATE college_attendance_sessions SET last_synced_at_ms = ?, updated_at_ms = ? WHERE session_id = ?",
+                    (now_val, now_val, sid),
+                )
+
+            updated = conn.execute(
+                "SELECT * FROM college_attendance_sessions WHERE session_id = ?",
+                (sid,),
+            ).fetchone()
+            return self._build_session_status_conn(conn, updated, now_val)
+
+    def complete_checkpoint(
+        self,
+        account_id: str = "user_lok",
+        *,
+        session_id: str = "",
+        checkpoint_id: str = "",
+        evidence_id: str = "",
+        submission_status: str = "SUBMITTED",
+        points_awarded: int = 0,
+        approval_verified: bool = False,
+        now_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        now_val = int(now_ms if now_ms is not None else self._current_ms())
+        ev_id = str(evidence_id or "").strip()
+        req_status = str(submission_status or "SUBMITTED").strip().upper()
+        if req_status not in ("SUBMITTED", "APPROVED", "REJECTED"):
+            req_status = "SUBMITTED"
+
+        # Strict R1 invariant: zero free points without verified evidence approval
+        if req_status == "APPROVED" and approval_verified and ev_id:
+            final_status = "APPROVED"
+            final_points = max(0, int(points_awarded or 0))
+        elif req_status == "REJECTED":
+            final_status = "REJECTED"
+            final_points = 0
+        else:
+            final_status = "SUBMITTED"
+            final_points = 0
+
+        with self.db._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = self._find_session_conn(conn, account_id, session_id=session_id)
+            if not row:
+                raise ValueError("College attendance session not found")
+            sid = row["session_id"]
+
+            if row["status"] == "ACTIVE" and row["gps_state"] == "AUTHORIZED":
+                row = self._reconcile_session_conn(conn, row, now_val)
+
+            if checkpoint_id:
+                chk = conn.execute(
+                    "SELECT * FROM college_attendance_checkpoints WHERE checkpoint_id = ? AND session_id = ?",
+                    (checkpoint_id, sid),
+                ).fetchone()
+            else:
+                chk = conn.execute(
+                    """
+                    SELECT * FROM college_attendance_checkpoints
+                    WHERE session_id = ? AND status = 'OPEN'
+                    ORDER BY checkpoint_index DESC LIMIT 1
+                    """,
+                    (sid,),
+                ).fetchone()
+
+            if not chk:
+                raise ValueError("No open checkpoint available for completion")
+
+            chk_status = str(chk["status"])
+            if chk_status in ("SUBMITTED", "APPROVED", "REJECTED"):
+                res = self._build_session_status_conn(conn, row, now_val)
+                res["idempotent_replay"] = True
+                res["completed_checkpoint"] = self._row_to_checkpoint(chk)
+                return res
+
+            if chk_status in ("MISSED_EXPIRED", "SUPERSEDED"):
+                raise ValueError(f"Checkpoint {chk['checkpoint_id']} is already closed ({chk_status})")
+
+            if row["status"] in ("COMPLETED", "EXPIRED"):
+                raise ValueError(f"Session {sid} already ended ({row['status']})")
+
+            conn.execute(
+                """
+                UPDATE college_attendance_checkpoints
+                SET status = ?,
+                    evidence_id = ?,
+                    points_awarded = ?,
+                    submitted_at_ms = ?,
+                    closed_at_ms = ?,
+                    last_synced_at_ms = ?,
+                    updated_at_ms = ?
+                WHERE checkpoint_id = ?
+                """,
+                (final_status, ev_id, final_points, now_val, now_val, now_val, now_val, chk["checkpoint_id"]),
+            )
+
+            # Open k+1 ONLY if session is ACTIVE and GPS is AUTHORIZED
+            if row["status"] == "ACTIVE" and row["gps_state"] == "AUTHORIZED":
+                next_idx = int(chk["checkpoint_index"]) + 1
+                next_id = self.make_checkpoint_id(sid, next_idx)
+                next_due = now_val + self.HOUR_MS
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO college_attendance_checkpoints (
+                        checkpoint_id, account_id, session_id, checkpoint_index,
+                        window_start_ms, due_at_ms, status, evidence_id,
+                        points_awarded, submitted_at_ms, closed_at_ms,
+                        last_synced_at_ms, updated_at_ms
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'OPEN', '', 0, NULL, NULL, ?, ?)
+                    """,
+                    (next_id, account_id, sid, next_idx, now_val, next_due, now_val, now_val),
+                )
+                conn.execute(
+                    """
+                    UPDATE college_attendance_sessions
+                    SET last_checkpoint_index = ?,
+                        next_checkpoint_due_ms = ?,
+                        last_synced_at_ms = ?,
+                        updated_at_ms = ?
+                    WHERE session_id = ?
+                    """,
+                    (next_idx, next_due, now_val, now_val, sid),
+                )
+            else:
+                conn.execute(
+                    "UPDATE college_attendance_sessions SET last_synced_at_ms = ?, updated_at_ms = ? WHERE session_id = ?",
+                    (now_val, now_val, sid),
+                )
+
+            updated = conn.execute(
+                "SELECT * FROM college_attendance_sessions WHERE session_id = ?",
+                (sid,),
+            ).fetchone()
+            completed_row = conn.execute(
+                "SELECT * FROM college_attendance_checkpoints WHERE checkpoint_id = ?",
+                (chk["checkpoint_id"],),
+            ).fetchone()
+            res = self._build_session_status_conn(conn, updated, now_val)
+            res["completed_checkpoint"] = self._row_to_checkpoint(completed_row)
+            return res
+
+    def end_session(
+        self,
+        account_id: str = "user_lok",
+        *,
+        session_id: str = "",
+        end_status: str = "COMPLETED",
+        now_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        now_val = int(now_ms if now_ms is not None else self._current_ms())
+        target_status = "EXPIRED" if str(end_status or "").strip().upper() == "EXPIRED" else "COMPLETED"
+
+        with self.db._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = self._find_session_conn(conn, account_id, session_id=session_id)
+            if not row:
+                raise ValueError("College attendance session not found")
+            sid = row["session_id"]
+            if row["status"] in ("COMPLETED", "EXPIRED"):
+                res = self._build_session_status_conn(conn, row, now_val)
+                res["idempotent_replay"] = True
+                return res
+
+            if row["status"] == "ACTIVE" and row["gps_state"] == "AUTHORIZED":
+                row = self._reconcile_session_conn(conn, row, now_val)
+
+            open_chks = conn.execute(
+                "SELECT * FROM college_attendance_checkpoints WHERE session_id = ? AND status = 'OPEN'",
+                (sid,),
+            ).fetchall()
+            for oc in open_chks:
+                oc_status = "MISSED_EXPIRED" if now_val >= int(oc["due_at_ms"]) else "SUPERSEDED"
+                oc_closed = int(oc["due_at_ms"]) if oc_status == "MISSED_EXPIRED" else now_val
+                conn.execute(
+                    """
+                    UPDATE college_attendance_checkpoints
+                    SET status = ?, closed_at_ms = ?, points_awarded = 0, last_synced_at_ms = ?, updated_at_ms = ?
+                    WHERE checkpoint_id = ?
+                    """,
+                    (oc_status, oc_closed, now_val, now_val, oc["checkpoint_id"]),
+                )
+
+            conn.execute(
+                """
+                UPDATE college_attendance_sessions
+                SET status = ?,
+                    ended_at_ms = ?,
+                    next_checkpoint_due_ms = 0,
+                    pause_started_at_ms = NULL,
+                    last_synced_at_ms = ?,
+                    updated_at_ms = ?
+                WHERE session_id = ?
+                """,
+                (target_status, now_val, now_val, now_val, sid),
+            )
+            updated = conn.execute(
+                "SELECT * FROM college_attendance_sessions WHERE session_id = ?",
+                (sid,),
+            ).fetchone()
+            return self._build_session_status_conn(conn, updated, now_val)
+
+    def get_session_status(
+        self,
+        account_id: str = "user_lok",
+        *,
+        session_id: str = "",
+        attendance_date: Optional[str] = None,
+        now_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        now_val = int(now_ms if now_ms is not None else self._current_ms())
+        with self.db._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = self._find_session_conn(conn, account_id, session_id=session_id, attendance_date=attendance_date)
+            return self._build_session_status_conn(conn, row, now_val)
 
 
 class GemmaCollegeValidator:

@@ -165,3 +165,75 @@ def test_gym_mode_sync_events_batch(tmp_path):
     assert not st_deducted['is_active']
     with db._connect() as conn:
         assert conn.execute("SELECT count(*) FROM sync_events WHERE sync_status='PENDING_RECONCILIATION'").fetchone()[0]==2
+
+
+def test_purchased_hearts_weekly_first_and_monday_reset(tmp_path):
+    """R3: Separate weekly/purchased balances, no 3-heart total clamp, weekly-first consumption, Monday 00:00 reset."""
+    from core.coins_marketplace_engine import CoinsMarketplaceEngine
+
+    db = StrictRecordsDB(str(tmp_path / "test_hearts.db"))
+    gym = GymModeEngine(db)
+    mkt = CoinsMarketplaceEngine(db)
+
+    # Credit 900 eligible points -> 6 Coins
+    with db._connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO score_events
+            (event_id, date, is_dev_mode, timestamp, event_type, device_id, description, points, rule_version, audit_json)
+            VALUES ('ev_pts_900', '2026-12-17', 0, '2026-12-17 09:00:00', 'PC_SHUTDOWN_BONUS', 'android', 'Verified', 900, 1, '{}')
+            """
+        )
+
+    # Buy 2 Gym Hearts (6 Coins total)
+    p1 = mkt.purchase_product(product_id="mkt_gym_heart_1", idempotency_key="idem_h1")
+    p2 = mkt.purchase_product(product_id="mkt_gym_heart_1", idempotency_key="idem_h2")
+    assert p1["success"] and p2["success"]
+
+    # State has 3 weekly + 2 purchased = 5 total (no 3-heart total clamp!)
+    t_thu = datetime(2026, 12, 17, 17, 0, tzinfo=IST)  # 2026-W51 Thursday
+    st = gym.state("user_lok", dt=t_thu)
+    assert st["lives_balance"] == 5
+    assert st["weekly_included_hearts"] == 3
+    assert st["used_weekly_hearts"] == 0
+    assert st["remaining_weekly_hearts"] == 3
+    assert st["lifetime_purchased_hearts"] == 2
+    assert st["lifetime_purchased_hearts_consumed"] == 0
+    assert st["available_purchased_hearts"] == 2
+    assert st["total_available_hearts"] == 5
+    assert "2 purchased" in format_lives_badge(
+        st["total_available_hearts"],
+        weekly_remaining=st["remaining_weekly_hearts"],
+        purchased_available=st["available_purchased_hearts"],
+    )
+
+    # Deduct 4 hearts sequentially: first 3 must come from WEEKLY_INCLUDED, 4th from PURCHASED
+    with db._connect() as conn:
+        sources = []
+        for idx in range(4):
+            res = GymModeEngine.consume_one_heart(conn, "user_lok", reference_id=f"ref_{idx}", now_iso=t_thu.isoformat())
+            assert res["consumed"]
+            sources.append(res["heart_source"])
+        assert sources == ["WEEKLY_INCLUDED", "WEEKLY_INCLUDED", "WEEKLY_INCLUDED", "PURCHASED"]
+
+    st_after = gym.state("user_lok", dt=t_thu)
+    assert st_after["remaining_weekly_hearts"] == 0
+    assert st_after["used_weekly_hearts"] == 3
+    assert st_after["lifetime_purchased_hearts"] == 2
+    assert st_after["lifetime_purchased_hearts_consumed"] == 1
+    assert st_after["available_purchased_hearts"] == 1
+    assert st_after["total_available_hearts"] == 1
+    assert st_after["lives_balance"] == 1
+
+    # Next Monday 00:00 (2026-12-21, 2026-W52): weekly resets to 3, purchased (1 remaining) persists -> 4 total!
+    t_mon = datetime(2026, 12, 21, 0, 5, tzinfo=IST)
+    st_mon = gym.state("user_lok", dt=t_mon)
+    assert st_mon["weekly_included_hearts"] == 3
+    assert st_mon["used_weekly_hearts"] == 0
+    assert st_mon["remaining_weekly_hearts"] == 3
+    assert st_mon["lifetime_purchased_hearts"] == 2
+    assert st_mon["lifetime_purchased_hearts_consumed"] == 1
+    assert st_mon["available_purchased_hearts"] == 1
+    assert st_mon["total_available_hearts"] == 4
+    assert st_mon["lives_balance"] == 4
+

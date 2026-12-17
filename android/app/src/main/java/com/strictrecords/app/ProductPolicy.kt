@@ -9,6 +9,10 @@ object ProductPolicy {
     const val GYM_CUTOFF_HOUR = 20
     const val GYM_CUTOFF_MINUTE = 30
     const val GYM_MAX_LIVES = 3
+    const val GYM_WEEKLY_INCLUDED_LIVES = 3
+    const val GYM_MAX_WEEKLY_LIVES = 3
+    const val GYM_PURCHASED_HEARTS_UNCAPPED = true
+    const val GYM_HEART_MARKETPLACE_PRICE_COINS = 3
     const val GYM_WORKOUT_MINUTES = 90
     const val GYM_PROOF_MINUTES = 30
     const val GYM_MUSIC_DURATION_MS = 12600000L

@@ -1955,7 +1955,11 @@ object HomeDashboardUi {
         val remainingSeconds: Long,
         val pendingSyncCount: Int,
         val lastVerificationSummary: org.json.JSONObject? = null,
-        val isRetryingSync: Boolean = false
+        val isRetryingSync: Boolean = false,
+        val checkpointSnapshot: CollegeCheckpointManager.CollegeSessionUiSnapshot? = null,
+        val mediaAccessStatus: MediaAccessProbe.MediaAccessStatus = musicPass.mediaAccessStatus,
+        val nextMidnightResetLabel: String = "",
+        val playbackStateOverride: CollegeMusicPassManager.PlaybackDetectionState? = null
     )
 
     internal data class CollegeAttendanceCardModel(
@@ -1972,7 +1976,15 @@ object HomeDashboardUi {
         val musicPlaybackStateLine: String,
         val primaryButtonLabel: String,
         val primaryButtonVariant: StrictRecordsDesignSystem.ButtonVariant,
-        val primaryActionKind: String
+        val primaryActionKind: String,
+        val registeredPlaceName: String = "",
+        val hourlyIntervalLine: String = "Inactive",
+        val nextCheckpointCountdownLine: String = "--:--",
+        val completedCheckpointsLine: String = "0 completed",
+        val pendingEvidenceStateLine: String = "NONE",
+        val showSubmitCheckpointCta: Boolean = false,
+        val mediaAccessStatus: MediaAccessProbe.MediaAccessStatus = MediaAccessProbe.MediaAccessStatus.AVAILABLE,
+        val nextMidnightResetLine: String = ""
     )
 
     internal fun formatMusicAppDisplayName(packageName: String): String {
@@ -1999,10 +2011,14 @@ object HomeDashboardUi {
             fix != null &&
             fix.hasUsableGps &&
             isFixAgeFresh
+        val cpSnap = data.checkpointSnapshot
+        val isSessionPausedGpsSuspended = cpSnap?.statusLabel == CollegeCheckpointManager.STATUS_PAUSED_GPS_SUSPENDED ||
+            cpSnap?.gpsState == CollegeCheckpointManager.GPS_SUSPENDED
         val isFreshlyVerifiedNow = hasCurrentLiveGps &&
             fix != null &&
             fix.status == VerifiedPlacesManager.GlobalLocationStatus.VERIFIED &&
-            !fix.isMockLocation
+            !fix.isMockLocation &&
+            !isSessionPausedGpsSuspended
 
         val hasPriorPassToday = data.musicPass.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED ||
             data.musicPass.state == CollegeMusicPassManager.PassState.DAILY_ALLOWANCE_EXHAUSTED
@@ -2061,7 +2077,7 @@ object HomeDashboardUi {
         // 5. Cloud synchronization
         val cloudSynchronization = if (data.pendingSyncCount > 0) "Pending (${data.pendingSyncCount})" else "Synced"
 
-        // Badge: NEVER display COLLEGE VERIFIED when current GPS is unavailable
+        // Badge: NEVER display COLLEGE VERIFIED when current GPS is unavailable or session GPS is suspended
         val (badgeText, badgeTone, buttonLabel, buttonVariant, actionKind) = when {
             data.collegePlace == null -> Quint(
                 "NOT REGISTERED",
@@ -2083,6 +2099,13 @@ object HomeDashboardUi {
                 "Checking location...",
                 StrictRecordsDesignSystem.ButtonVariant.LOADING,
                 "NONE"
+            )
+            isSessionPausedGpsSuspended -> Quint(
+                "PAUSED · GPS SUSPENDED",
+                StrictRecordsDesignSystem.StatusTone.WARNING,
+                "Re-verify GPS",
+                StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                "VERIFY"
             )
             isFreshlyVerifiedNow -> Quint(
                 "COLLEGE VERIFIED",
@@ -2129,16 +2152,63 @@ object HomeDashboardUi {
         }
 
         val remFormatted = CollegeMusicPassManager.formatDurationHms(data.remainingSeconds)
+        val effectivePlaybackState = data.playbackStateOverride ?: data.musicPass.playbackState
+        val effectiveAccess = data.mediaAccessStatus
         val playbackLine = when {
             data.musicPass.state == CollegeMusicPassManager.PassState.DAILY_ALLOWANCE_EXHAUSTED ||
                 data.remainingSeconds <= 0L -> "Allowance Exhausted · Timer Stopped"
+            effectiveAccess == MediaAccessProbe.MediaAccessStatus.LISTENER_PERMISSION_MISSING ->
+                "Notification Access required · Timer Paused"
+            effectiveAccess == MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED ||
+                effectivePlaybackState == CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE ->
+                "Detection Unavailable · Timer Paused"
             data.musicPass.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED &&
-                data.musicPass.isAudioActivelyPlaying -> {
+                (data.musicPass.isAudioActivelyPlaying || effectivePlaybackState == CollegeMusicPassManager.PlaybackDetectionState.PLAYING) -> {
                 val appName = formatMusicAppDisplayName(data.musicPass.activePlaybackPackage)
                 "$appName · Playing · Timer Running"
             }
+            effectivePlaybackState == CollegeMusicPassManager.PlaybackDetectionState.BUFFERING -> {
+                val appName = formatMusicAppDisplayName(data.musicPass.activePlaybackPackage)
+                "$appName · Buffering · Timer Paused"
+            }
+            effectivePlaybackState == CollegeMusicPassManager.PlaybackDetectionState.STOPPED -> {
+                val appName = formatMusicAppDisplayName(data.musicPass.activePlaybackPackage)
+                "$appName · Stopped · Timer Paused"
+            }
             else -> "Not Playing · Timer Paused"
         }
+
+        val resolvedPlaceName = cpSnap?.placeName?.takeIf { it.isNotBlank() }
+            ?: data.collegePlace?.placeName
+            ?: "No College Registered"
+        val hourlyIntervalLine = when {
+            cpSnap == null -> "Inactive (verify college to start)"
+            cpSnap.hasActiveSession && cpSnap.currentCheckpoint != null ->
+                "Interval #${cpSnap.currentCheckpoint.checkpointIndex}" +
+                    if (cpSnap.statusLabel == CollegeCheckpointManager.STATUS_PAUSED_GPS_SUSPENDED) " (Paused)" else ""
+            cpSnap.session != null -> cpSnap.statusLabel.replace('_', ' ')
+            else -> "Inactive (verify college to start)"
+        }
+        val nextCountdownLine = when {
+            cpSnap != null && cpSnap.hasActiveSession && cpSnap.currentCheckpoint != null -> cpSnap.formattedCountdown
+            else -> "--:--"
+        }
+        val completedLine = if (cpSnap != null) {
+            if (cpSnap.missedCount > 0) {
+                "${cpSnap.completedCount} completed · ${cpSnap.missedCount} missed"
+            } else {
+                "${cpSnap.completedCount} completed"
+            }
+        } else {
+            "0 completed"
+        }
+        val pendingEvLine = cpSnap?.pendingEvidenceState?.takeIf { it.isNotBlank() } ?: "NONE"
+        val showSubmitCp = cpSnap != null &&
+            cpSnap.hasActiveSession &&
+            cpSnap.currentCheckpoint != null &&
+            cpSnap.statusLabel == CollegeCheckpointManager.STATUS_ACTIVE
+        val resetLine = data.nextMidnightResetLabel.takeIf { it.isNotBlank() }
+            ?: CollegeMusicPassManager.nextMidnightResetLabel(nowWallMs)
 
         return CollegeAttendanceCardModel(
             badgeText = badgeText,
@@ -2154,7 +2224,15 @@ object HomeDashboardUi {
             musicPlaybackStateLine = playbackLine,
             primaryButtonLabel = buttonLabel,
             primaryButtonVariant = buttonVariant,
-            primaryActionKind = actionKind
+            primaryActionKind = actionKind,
+            registeredPlaceName = resolvedPlaceName,
+            hourlyIntervalLine = hourlyIntervalLine,
+            nextCheckpointCountdownLine = nextCountdownLine,
+            completedCheckpointsLine = completedLine,
+            pendingEvidenceStateLine = pendingEvLine,
+            showSubmitCheckpointCta = showSubmitCp,
+            mediaAccessStatus = effectiveAccess,
+            nextMidnightResetLine = "Next reset: $resetLine"
         )
     }
 
@@ -2165,7 +2243,9 @@ object HomeDashboardUi {
         onRegisterCollege: () -> Unit,
         onGrantPermission: () -> Unit,
         onManagePlaces: () -> Unit,
-        onRetrySync: (() -> Unit)? = null
+        onRetrySync: (() -> Unit)? = null,
+        onSubmitCheckpoint: (() -> Unit)? = null,
+        onGrantNotificationAccess: (() -> Unit)? = null
     ): LinearLayout {
         val p = EverydayTropicalTheme.palette(context)
         val model = buildCollegeAttendanceCardModel(data)
@@ -2175,7 +2255,9 @@ object HomeDashboardUi {
             cornerDp = 18f,
             accentGoldBorder = data.musicPass.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED,
             bottomMarginDp = 14f
-        )
+        ).apply {
+            tag = "home_college_attendance_card"
+        }
 
         // Header: COLLEGE ATTENDANCE + institution name + honest status badge
         val headerRow = LinearLayout(context).apply {
@@ -2200,7 +2282,7 @@ object HomeDashboardUi {
             letterSpacing = 0.08f
         })
         titleCol.addView(TextView(context).apply {
-            text = data.collegePlace?.placeName ?: "No College Registered"
+            text = model.registeredPlaceName
             textSize = 14.5f
             typeface = EverydayTropicalTheme.serifBold(context)
             setTextColor(Color.parseColor(p.textPrimary))
@@ -2277,10 +2359,47 @@ object HomeDashboardUi {
         addStatusRow(
             "Cloud synchronization",
             model.cloudSynchronization,
-            if (data.pendingSyncCount > 0) p.amber else p.green,
+            if (data.pendingSyncCount > 0) p.amber else p.green
+        )
+        addStatusRow(
+            "Active hourly interval",
+            model.hourlyIntervalLine,
+            if (model.showSubmitCheckpointCta) p.green else p.textSecondary
+        )
+        addStatusRow(
+            "Next checkpoint countdown",
+            model.nextCheckpointCountdownLine,
+            if (model.showSubmitCheckpointCta) p.accentGoldText else p.textSecondary
+        )
+        addStatusRow(
+            "Checkpoints completed",
+            model.completedCheckpointsLine,
+            p.textPrimary
+        )
+        addStatusRow(
+            "Pending evidence",
+            model.pendingEvidenceStateLine,
+            if (model.pendingEvidenceStateLine in setOf("DRAFT_SAVED", "UPLOAD_PENDING", "AWAITING_REVIEW")) p.amber else p.textSecondary,
             isLast = true
         )
         card.addView(statusBox)
+
+        if (model.showSubmitCheckpointCta && onSubmitCheckpoint != null) {
+            card.addView(
+                StrictRecordsDesignSystem.srButton(
+                    context = context,
+                    label = "Submit Checkpoint",
+                    variant = StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                    onClick = onSubmitCheckpoint
+                ).apply {
+                    tag = "home_submit_college_checkpoint_btn"
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(context, 10f) }
+                }
+            )
+        }
 
         // Compact action chips: [Manage Places] and [Retry Sync] (when pending > 0)
         val compactActionsRow = LinearLayout(context).apply {
@@ -2406,6 +2525,41 @@ object HomeDashboardUi {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(context, 6f) }
         })
+        musicBox.addView(TextView(context).apply {
+            text = model.nextMidnightResetLine
+            textSize = 11f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(p.textDim))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(context, 3f) }
+        })
+        if (model.mediaAccessStatus == MediaAccessProbe.MediaAccessStatus.LISTENER_PERMISSION_MISSING) {
+            val grantAction: () -> Unit = onGrantNotificationAccess ?: {
+                runCatching {
+                    context.startActivity(
+                        android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+                Unit
+            }
+            musicBox.addView(
+                StrictRecordsDesignSystem.srButton(
+                    context = context,
+                    label = "Grant Notification Access",
+                    variant = StrictRecordsDesignSystem.ButtonVariant.SECONDARY,
+                    onClick = grantAction
+                ).apply {
+                    tag = "home_grant_notification_access_btn"
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(context, 8f) }
+                }
+            )
+        }
         card.addView(musicBox)
 
         val primaryAction: () -> Unit = when (model.primaryActionKind) {
@@ -2428,6 +2582,134 @@ object HomeDashboardUi {
             }
         )
 
+        return card
+    }
+
+    fun buildMusicPassCard(
+        context: Context,
+        uiState: CollegeMusicPassManager.CollegeMusicPassUiState,
+        onGrantNotificationAccess: (() -> Unit)? = null,
+        onCheckCollegeLocation: () -> Unit = {}
+    ): LinearLayout {
+        val p = EverydayTropicalTheme.palette(context)
+        val card = TropicalDesignComponents.standardCard(
+            context = context,
+            paddingDp = 15f,
+            cornerDp = 18f,
+            accentGoldBorder = uiState.isTimerRunning,
+            bottomMarginDp = 12f
+        ).apply {
+            tag = "home_music_pass_card"
+        }
+        val remHms = CollegeMusicPassManager.formatDurationHms(uiState.remainingSeconds)
+        val remMin = uiState.remainingSeconds / 60L
+        val appDisplay = uiState.activePackageDisplayName.ifBlank { "None" }
+        val stateLabel = when {
+            uiState.mediaAccessStatus == MediaAccessProbe.MediaAccessStatus.LISTENER_PERMISSION_MISSING -> "Notification Access required"
+            uiState.mediaAccessStatus == MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED -> "Detection Unavailable"
+            uiState.playbackState == CollegeMusicPassManager.PlaybackDetectionState.PLAYING -> "Playing"
+            uiState.playbackState == CollegeMusicPassManager.PlaybackDetectionState.BUFFERING -> "Buffering"
+            uiState.playbackState == CollegeMusicPassManager.PlaybackDetectionState.PAUSED -> "Paused"
+            uiState.playbackState == CollegeMusicPassManager.PlaybackDetectionState.STOPPED -> "Stopped"
+            else -> "Not Playing"
+        }
+        val timerLabel = if (uiState.isTimerRunning) "Timer Running" else "Timer Paused"
+
+        val head = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 8f) }
+        }
+        head.addView(TextView(context).apply {
+            text = "COLLEGE MUSIC PASS"
+            textSize = 11f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.accentGoldText))
+            letterSpacing = 0.08f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        head.addView(
+            StrictRecordsDesignSystem.srStatusBadge(
+                context = context,
+                label = if (uiState.isTimerRunning) "RUNNING" else stateLabel.uppercase(Locale.US),
+                tone = when {
+                    uiState.isTimerRunning -> StrictRecordsDesignSystem.StatusTone.SUCCESS
+                    uiState.mediaAccessStatus != MediaAccessProbe.MediaAccessStatus.AVAILABLE -> StrictRecordsDesignSystem.StatusTone.WARNING
+                    else -> StrictRecordsDesignSystem.StatusTone.NEUTRAL
+                }
+            )
+        )
+        card.addView(head)
+
+        card.addView(TextView(context).apply {
+            text = "$remHms remaining ($remMin min of 120m daily allowance)"
+            textSize = 15f
+            typeface = EverydayTropicalTheme.serifBold(context)
+            setTextColor(Color.parseColor(p.textPrimary))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(context, 4f) }
+        })
+        card.addView(TextView(context).apply {
+            text = "App: $appDisplay · State: $stateLabel · $timerLabel"
+            textSize = 12f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(if (uiState.isTimerRunning) p.green else p.amber))
+        })
+        card.addView(TextView(context).apply {
+            text = "Next reset: ${uiState.nextMidnightResetLabel}"
+            textSize = 11.5f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(p.textSecondary))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(context, 3f) }
+        })
+
+        if (uiState.mediaAccessStatus == MediaAccessProbe.MediaAccessStatus.LISTENER_PERMISSION_MISSING) {
+            val grantAction: () -> Unit = onGrantNotificationAccess ?: {
+                runCatching {
+                    context.startActivity(
+                        android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+                Unit
+            }
+            card.addView(
+                StrictRecordsDesignSystem.srButton(
+                    context = context,
+                    label = "Grant Notification Access",
+                    variant = StrictRecordsDesignSystem.ButtonVariant.PRIMARY,
+                    onClick = grantAction
+                ).apply {
+                    tag = "music_pass_grant_notification_access_btn"
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(context, 8f) }
+                }
+            )
+        } else {
+            card.addView(
+                StrictRecordsDesignSystem.srButton(
+                    context = context,
+                    label = "Check College Location",
+                    variant = StrictRecordsDesignSystem.ButtonVariant.SECONDARY,
+                    onClick = onCheckCollegeLocation
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(context, 8f) }
+                }
+            )
+        }
         return card
     }
 

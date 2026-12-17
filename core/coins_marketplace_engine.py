@@ -61,8 +61,23 @@ DEFAULT_MARKETPLACE_PRODUCTS: List[Dict[str, Any]] = [
         "app_scopes": ["YOUTUBE", "INSTAGRAM"],
         "duration_seconds_per_app": 900,
         "price_coins": 3,
+        "activation_mode": "FIRST_USE",
+        "quantity_granted": 1,
         "is_active": True,
         "sort_order": 3,
+    },
+    {
+        "product_id": "mkt_gym_heart_1",
+        "slug": "gym-mode-heart",
+        "name": "Gym Mode Heart (+1)",
+        "description": "Adds 1 persistent Gym Mode Heart immediately for 3 Coins. Persists across Monday 00:00 resets; weekly free hearts are used first.",
+        "app_scopes": ["GYM_HEART"],
+        "duration_seconds_per_app": 0,
+        "price_coins": 3,
+        "activation_mode": "IMMEDIATE_INVENTORY",
+        "quantity_granted": 1,
+        "is_active": True,
+        "sort_order": 4,
     },
 ]
 
@@ -126,6 +141,8 @@ class CoinsMarketplaceEngine:
                 app_scopes_json TEXT NOT NULL,
                 duration_seconds_per_app INTEGER NOT NULL DEFAULT 900,
                 price_coins INTEGER NOT NULL DEFAULT 2,
+                activation_mode TEXT NOT NULL DEFAULT 'FIRST_USE',
+                quantity_granted INTEGER NOT NULL DEFAULT 1,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 sort_order INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
@@ -196,6 +213,13 @@ class CoinsMarketplaceEngine:
             CREATE INDEX IF NOT EXISTS idx_mkt_ev_purch ON marketplace_purchase_events(purchase_id, created_at DESC);
             """
         )
+        prod_cols = {r[1] for r in conn.execute("PRAGMA table_info(marketplace_products)").fetchall()}
+        if "activation_mode" not in prod_cols:
+            conn.execute("ALTER TABLE marketplace_products ADD COLUMN activation_mode TEXT NOT NULL DEFAULT 'FIRST_USE'")
+        if "quantity_granted" not in prod_cols:
+            conn.execute("ALTER TABLE marketplace_products ADD COLUMN quantity_granted INTEGER NOT NULL DEFAULT 1")
+        from core.gym_mode_engine import GymModeEngine
+        GymModeEngine.ensure_heart_schema(conn)
         cls._seed_defaults(conn)
 
     @classmethod
@@ -210,11 +234,13 @@ class CoinsMarketplaceEngine:
             (DEFAULT_CONVERSION_THRESHOLD, DEFAULT_ACTIVATION_WINDOW_DAYS, now_str),
         )
         for p in DEFAULT_MARKETPLACE_PRODUCTS:
+            act_mode = p.get("activation_mode", "FIRST_USE")
+            qty = int(p.get("quantity_granted", 1))
             conn.execute(
                 """
                 INSERT OR IGNORE INTO marketplace_products
-                (product_id, slug, name, description, app_scopes_json, duration_seconds_per_app, price_coins, is_active, sort_order, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (product_id, slug, name, description, app_scopes_json, duration_seconds_per_app, price_coins, activation_mode, quantity_granted, is_active, sort_order, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     p["product_id"],
@@ -224,12 +250,23 @@ class CoinsMarketplaceEngine:
                     json.dumps(p["app_scopes"]),
                     int(p["duration_seconds_per_app"]),
                     int(p["price_coins"]),
+                    act_mode,
+                    qty,
                     1 if p["is_active"] else 0,
                     int(p["sort_order"]),
                     now_str,
                     now_str,
                 ),
             )
+            if act_mode == "IMMEDIATE_INVENTORY":
+                conn.execute(
+                    """
+                    UPDATE marketplace_products
+                    SET activation_mode = 'IMMEDIATE_INVENTORY', quantity_granted = ?
+                    WHERE product_id = ? AND activation_mode != 'IMMEDIATE_INVENTORY'
+                    """,
+                    (qty, p["product_id"]),
+                )
 
     def get_settings(self, account_id: str = "user_lok") -> Dict[str, Any]:
         with self.db._connect() as conn:
@@ -307,8 +344,9 @@ class CoinsMarketplaceEngine:
                         if upd.get("price_coins") is not None
                         else int(existing["price_coins"])
                     )
+                    is_imm = str(existing["activation_mode"] if "activation_mode" in existing.keys() else "FIRST_USE") == "IMMEDIATE_INVENTORY"
                     new_dur = (
-                        max(60, int(upd["duration_seconds_per_app"]))
+                        max(0 if is_imm else 60, int(upd["duration_seconds_per_app"]))
                         if upd.get("duration_seconds_per_app") is not None
                         else int(existing["duration_seconds_per_app"])
                     )
@@ -346,6 +384,10 @@ class CoinsMarketplaceEngine:
                 d["app_scopes"] = json.loads(d.pop("app_scopes_json") or "[]")
                 d["is_active"] = bool(d["is_active"])
                 d["duration_minutes"] = d["duration_seconds_per_app"] // 60
+                d["activation_mode"] = d.get("activation_mode") or (
+                    "IMMEDIATE_INVENTORY" if d.get("product_id") == "mkt_gym_heart_1" else "FIRST_USE"
+                )
+                d["quantity_granted"] = int(d.get("quantity_granted") or 1)
                 out.append(d)
             return out
 
@@ -526,6 +568,7 @@ class CoinsMarketplaceEngine:
             """
             SELECT * FROM marketplace_purchases
             WHERE account_id = ? AND status IN ('PURCHASED', 'ACTIVATION_PENDING')
+              AND activation_mode != 'IMMEDIATE_INVENTORY'
             """,
             (account_id,),
         ).fetchall()
@@ -564,7 +607,51 @@ class CoinsMarketplaceEngine:
         d["consumed_seconds_by_app"] = json.loads(d.pop("consumed_seconds_json") or "{}")
         d["total_remaining_seconds"] = sum(int(v) for v in d["remaining_seconds_by_app"].values())
         d["total_consumed_seconds"] = sum(int(v) for v in d["consumed_seconds_by_app"].values())
+        paid = int(d.get("price_coins_paid") or 0)
+        d["coin_delta"] = -paid
+        d["coins"] = -paid
+        d["gym_hearts_granted"] = 1 if d.get("activation_mode") == "IMMEDIATE_INVENTORY" or d.get("product_id") == "mkt_gym_heart_1" else 0
         return d
+
+    def get_gym_heart_inventory(self, account_id: str = "user_lok") -> Dict[str, Any]:
+        from core.gym_mode_engine import GymModeEngine
+        with self.db._connect() as conn:
+            self.ensure_schema(conn)
+            return GymModeEngine.read_heart_inventory(conn, account_id)
+
+    def get_gym_heart_ledger(self, account_id: str = "user_lok", limit: int = 50) -> List[Dict[str, Any]]:
+        from core.gym_mode_engine import GymModeEngine
+        with self.db._connect() as conn:
+            self.ensure_schema(conn)
+            GymModeEngine.ensure_heart_schema(conn)
+            rows = conn.execute(
+                "SELECT * FROM gym_heart_ledger WHERE account_id = ? ORDER BY created_at DESC LIMIT ?",
+                (account_id, max(1, min(500, int(limit)))),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def _build_receipt(
+        self,
+        purchase: Dict[str, Any],
+        tx_id: str,
+        balance_after: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        paid = int(purchase.get("price_coins_paid") or 0)
+        return {
+            "purchase_id": purchase["purchase_id"],
+            "product_id": purchase["product_id"],
+            "product_name": purchase["product_name"],
+            "price_coins_paid": paid,
+            "coin_delta": -paid,
+            "coins": -paid,
+            "tx_id": tx_id,
+            "idempotency_key": purchase["idempotency_key"],
+            "status": purchase["status"],
+            "activation_mode": purchase["activation_mode"],
+            "gym_hearts_granted": int(purchase.get("gym_hearts_granted") or 0),
+            "purchased_at": purchase["purchased_at"],
+            "balance_after": balance_after,
+        }
 
     def list_purchases(self, account_id: str = "user_lok") -> List[Dict[str, Any]]:
         now_dt = _now_ist()
@@ -582,12 +669,16 @@ class CoinsMarketplaceEngine:
         products = self.list_products(include_inactive=False)
         purchases = self.list_purchases(account_id)
         transactions = self.get_coin_transactions(account_id, limit=50)
+        gym_hearts = self.get_gym_heart_inventory(account_id)
+        gym_heart_ledger = self.get_gym_heart_ledger(account_id, limit=50)
         return {
             "success": True,
             "wallet": wallet,
             "products": products,
             "purchases": purchases,
             "transactions": transactions,
+            "gym_hearts": gym_hearts,
+            "gym_heart_ledger": gym_heart_ledger,
         }
 
     def purchase_product(
@@ -614,15 +705,26 @@ class CoinsMarketplaceEngine:
         activation_exp_str = _iso(now_dt + timedelta(days=cfg["activation_window_days"]))
 
         replayed_purchase = None
+        replayed_tx_id = ""
         saved_row = None
+        saved_tx_id = ""
         err_result = None
         with self.db._connect() as conn:
+            self.ensure_schema(conn)
+            if conn.in_transaction:
+                conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
                 "SELECT * FROM marketplace_purchases WHERE account_id = ? AND idempotency_key = ?",
                 (account_id, clean_idem),
             ).fetchone()
             if existing:
                 replayed_purchase = self._hydrate_purchase(existing)
+                tx_existing = conn.execute(
+                    "SELECT tx_id FROM coin_transactions WHERE account_id = ? AND reference_purchase_id = ? AND tx_type = 'PURCHASE' LIMIT 1",
+                    (account_id, replayed_purchase["purchase_id"]),
+                ).fetchone()
+                replayed_tx_id = str(tx_existing["tx_id"]) if tx_existing else ""
             else:
                 prod_row = conn.execute(
                     "SELECT * FROM marketplace_products WHERE product_id = ? AND is_active = 1",
@@ -662,10 +764,24 @@ class CoinsMarketplaceEngine:
                     else:
                         app_scopes = json.loads(prod_row["app_scopes_json"] or "[]")
                         dur_per_app = int(prod_row["duration_seconds_per_app"])
-                        remaining_map = {str(app).upper(): dur_per_app for app in app_scopes}
-                        consumed_map = {str(app).upper(): 0 for app in app_scopes}
+                        act_mode = str(
+                            prod_row["activation_mode"]
+                            if "activation_mode" in prod_row.keys() and prod_row["activation_mode"]
+                            else ("IMMEDIATE_INVENTORY" if product_id == "mkt_gym_heart_1" else "FIRST_USE")
+                        )
+                        qty_granted = max(
+                            1,
+                            int(prod_row["quantity_granted"] if "quantity_granted" in prod_row.keys() and prod_row["quantity_granted"] else 1),
+                        )
+                        is_immediate_heart = (act_mode == "IMMEDIATE_INVENTORY" or product_id == "mkt_gym_heart_1")
+                        remaining_map = {} if is_immediate_heart else {str(app).upper(): dur_per_app for app in app_scopes}
+                        consumed_map = {} if is_immediate_heart else {str(app).upper(): 0 for app in app_scopes}
+                        purchase_status = "PURCHASED" if is_immediate_heart else "ACTIVATION_PENDING"
+                        first_act_str = now_str if is_immediate_heart else ""
+
                         purchase_id = f"mkt_pur_{uuid.uuid4().hex[:12]}"
                         tx_id = f"coin_tx_{uuid.uuid4().hex[:12]}"
+                        saved_tx_id = tx_id
                         new_spent = lifetime_spent + price_coins
                         debt_after = max(0, new_spent - entitlement)
 
@@ -701,8 +817,8 @@ class CoinsMarketplaceEngine:
                              active_app, active_lease_device_id, active_lease_token, last_tick_at,
                              purchased_at, activation_expires_at, first_activated_at, expired_at, refunded_at,
                              idempotency_key, device_id, version, updated_at)
-                            VALUES (?, ?, ?, ?, ?, 'FIRST_USE', 'ACTIVATION_PENDING', ?, ?, ?, ?, '', '', '', '',
-                                    ?, ?, '', '', '', ?, ?, 1, ?)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '',
+                                    ?, ?, ?, '', '', ?, ?, 1, ?)
                             """,
                             (
                                 purchase_id,
@@ -710,12 +826,15 @@ class CoinsMarketplaceEngine:
                                 product_id,
                                 prod_row["name"],
                                 price_coins,
+                                act_mode,
+                                purchase_status,
                                 json.dumps(app_scopes),
                                 dur_per_app,
                                 json.dumps(remaining_map),
                                 json.dumps(consumed_map),
                                 now_str,
                                 activation_exp_str,
+                                first_act_str,
                                 clean_idem,
                                 device_id,
                                 now_str,
@@ -729,31 +848,106 @@ class CoinsMarketplaceEngine:
                             """,
                             (f"mkt_ev_{uuid.uuid4().hex[:12]}", purchase_id, account_id, device_id, now_str),
                         )
-                        conn.execute(
-                            """
-                            INSERT INTO marketplace_purchase_events
-                            (event_id, purchase_id, account_id, from_status, to_status, reason, device_id, created_at)
-                            VALUES (?, ?, ?, 'PURCHASED', 'ACTIVATION_PENDING', 'First-use timer armed (7-day window)', ?, ?)
-                            """,
-                            (f"mkt_ev_{uuid.uuid4().hex[:12]}", purchase_id, account_id, device_id, now_str),
-                        )
+                        if is_immediate_heart:
+                            from core.gym_mode_engine import GymModeEngine, MAX_WEEKLY_HEARTS, get_iso_week_key
+                            GymModeEngine.ensure_heart_schema(conn)
+                            gms_row = conn.execute(
+                                "SELECT * FROM gym_mode_state WHERE account_id = ?",
+                                (account_id,),
+                            ).fetchone()
+                            if not gms_row:
+                                week_key = get_iso_week_key(now_dt)
+                                conn.execute(
+                                    """
+                                    INSERT INTO gym_mode_state (
+                                        account_id, lives_balance, last_reset_week, last_reset_time_ms, updated_at,
+                                        weekly_included_hearts, used_weekly_hearts, lifetime_purchased_hearts, lifetime_purchased_hearts_consumed
+                                    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0)
+                                    """,
+                                    (
+                                        account_id,
+                                        MAX_WEEKLY_HEARTS + qty_granted,
+                                        week_key,
+                                        int(now_dt.timestamp() * 1000),
+                                        now_str,
+                                        MAX_WEEKLY_HEARTS,
+                                        qty_granted,
+                                    ),
+                                )
+                            else:
+                                cur_inv = GymModeEngine.read_heart_inventory(conn, account_id)
+                                new_lt_purch = cur_inv["lifetime_purchased_hearts"] + qty_granted
+                                new_avail_purch = max(0, new_lt_purch - cur_inv["lifetime_purchased_hearts_consumed"])
+                                new_total = cur_inv["remaining_weekly_hearts"] + new_avail_purch
+                                conn.execute(
+                                    """
+                                    UPDATE gym_mode_state
+                                    SET lifetime_purchased_hearts = ?,
+                                        lives_balance = ?,
+                                        updated_at = ?
+                                    WHERE account_id = ?
+                                    """,
+                                    (new_lt_purch, new_total, now_str, account_id),
+                                )
+                            inv_after = GymModeEngine.read_heart_inventory(conn, account_id)
+                            conn.execute(
+                                """
+                                INSERT INTO gym_heart_ledger (
+                                    ledger_id, account_id, event_type, heart_source, hearts_delta,
+                                    purchase_id, tx_id, reference_id,
+                                    weekly_included_after, used_weekly_after, available_purchased_after, total_available_after,
+                                    reason, device_id, created_at
+                                ) VALUES (?, ?, 'PURCHASE_CREDIT', 'PURCHASED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    f"ghl_{uuid.uuid4().hex[:14]}",
+                                    account_id,
+                                    qty_granted,
+                                    purchase_id,
+                                    tx_id,
+                                    purchase_id,
+                                    inv_after["weekly_included_hearts"],
+                                    inv_after["used_weekly_hearts"],
+                                    inv_after["available_purchased_hearts"],
+                                    inv_after["total_available_hearts"],
+                                    f"Purchased {prod_row['name']} ({price_coins} Coins)",
+                                    device_id,
+                                    now_str,
+                                ),
+                            )
+                        else:
+                            conn.execute(
+                                """
+                                INSERT INTO marketplace_purchase_events
+                                (event_id, purchase_id, account_id, from_status, to_status, reason, device_id, created_at)
+                                VALUES (?, ?, ?, 'PURCHASED', 'ACTIVATION_PENDING', 'First-use timer armed (7-day window)', ?, ?)
+                                """,
+                                (f"mkt_ev_{uuid.uuid4().hex[:12]}", purchase_id, account_id, device_id, now_str),
+                            )
                         saved_row = self._hydrate_purchase(
                             conn.execute("SELECT * FROM marketplace_purchases WHERE purchase_id = ?", (purchase_id,)).fetchone()
                         )
+                        saved_row["tx_id"] = tx_id
 
         if err_result is not None:
             return err_result
+        gym_hearts = self.get_gym_heart_inventory(account_id)
         if replayed_purchase is not None:
+            replayed_purchase["tx_id"] = replayed_tx_id
             return {
                 "success": True,
                 "idempotent_replay": True,
                 "purchase": replayed_purchase,
+                "receipt": self._build_receipt(replayed_purchase, replayed_tx_id, gym_hearts),
                 "wallet": self.get_coin_wallet(account_id),
+                "gym_hearts": gym_hearts,
             }
         return {
             "success": True,
             "purchase": saved_row,
+            "receipt": self._build_receipt(saved_row, saved_tx_id, gym_hearts),
             "wallet": self.get_coin_wallet(account_id),
+            "gym_hearts": gym_hearts,
         }
 
     def refund_purchase(
@@ -794,7 +988,13 @@ class CoinsMarketplaceEngine:
                 replayed_pkg = self._hydrate_purchase(row)
             else:
                 hydrated = self._hydrate_purchase(row)
-                if hydrated["status"] not in ("PURCHASED", "ACTIVATION_PENDING") or hydrated["total_consumed_seconds"] > 0:
+                if hydrated.get("activation_mode") == "IMMEDIATE_INVENTORY" or hydrated.get("product_id") == "mkt_gym_heart_1":
+                    err_result = {
+                        "success": False,
+                        "code": "REFUND_NOT_ELIGIBLE",
+                        "error": "Immediate inventory Gym Mode Heart purchases are credited immediately and cannot be refunded.",
+                    }
+                elif hydrated["status"] not in ("PURCHASED", "ACTIVATION_PENDING") or hydrated["total_consumed_seconds"] > 0:
                     err_result = {
                         "success": False,
                         "code": "REFUND_NOT_ELIGIBLE",
@@ -925,6 +1125,7 @@ class CoinsMarketplaceEngine:
             SELECT * FROM marketplace_purchases
             WHERE account_id = ?
               AND status IN ('ACTIVE', 'PAUSED', 'ACTIVATION_PENDING', 'PURCHASED')
+              AND activation_mode != 'IMMEDIATE_INVENTORY'
             ORDER BY
               CASE status WHEN 'ACTIVE' THEN 0 WHEN 'PAUSED' THEN 1 ELSE 2 END,
               purchased_at ASC

@@ -88,22 +88,45 @@ object ThreeHeartAccountabilityEngine {
     }
 
     /**
-     * Formats the visual 3-heart badge:
-     * 3 -> "♥ ♥ ♥ — 3/3 hearts"
-     * 2 -> "♥ ♥ ♡ — 2/3 hearts"
-     * 1 -> "♥ ♡ ♡ — 1/3 hearts"
-     * 0 -> "♡ ♡ ♡ — 0/3 hearts"
+     * Formats the visual accountability hearts badge:
+     * 3 -> "♥ ♥ ♥ (3/3 hearts remaining)"
+     * 2 -> "♥ ♥ ♡ (2/3 hearts remaining)"
+     * 1 -> "♥ ♡ ♡ (1/3 hearts remaining)"
+     * 0 -> "♡ ♡ ♡ (0/3 hearts remaining)"
+     * >3 -> "♥ ♥ ♥ +N purchased (T total hearts remaining)"
      */
     fun formatHeartsBadge(hearts: Int, domainTitle: String = ""): String {
-        val clamped = hearts.coerceIn(0, MAX_HEARTS)
-        val glyphs = when (clamped) {
+        val safe = hearts.coerceAtLeast(0)
+        val prefix = if (domainTitle.isNotBlank()) "$domainTitle: " else ""
+        if (safe > MAX_HEARTS) {
+            val extra = safe - MAX_HEARTS
+            return "${prefix}♥ ♥ ♥ +$extra purchased ($safe total hearts remaining)"
+        }
+        val glyphs = when (safe) {
             3 -> "♥ ♥ ♥"
             2 -> "♥ ♥ ♡"
             1 -> "♥ ♡ ♡"
             else -> "♡ ♡ ♡"
         }
+        return "$prefix$glyphs ($safe/$MAX_HEARTS hearts remaining)"
+    }
+
+    fun formatHeartsBadge(weeklyRemaining: Int, purchasedRemaining: Int, domainTitle: String = ""): String {
+        val w = weeklyRemaining.coerceIn(0, MAX_HEARTS)
+        val p = purchasedRemaining.coerceAtLeast(0)
+        val total = w + p
         val prefix = if (domainTitle.isNotBlank()) "$domainTitle: " else ""
-        return "$prefix$glyphs ($clamped/$MAX_HEARTS hearts remaining)"
+        val glyphs = when (w) {
+            3 -> "♥ ♥ ♥"
+            2 -> "♥ ♥ ♡"
+            1 -> "♥ ♡ ♡"
+            else -> "♡ ♡ ♡"
+        }
+        return if (p > 0) {
+            "$prefix$glyphs +$p purchased ($total total hearts remaining)"
+        } else {
+            "$prefix$glyphs ($w/$MAX_HEARTS hearts remaining)"
+        }
     }
 
     data class DeductionEvaluation(

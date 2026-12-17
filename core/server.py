@@ -8539,6 +8539,11 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
             if notification_dispatch(self, 'GET', path, qs):
                 return
 
+        if path.startswith('/api/prebooking/college/'):
+            from core.college_attendance_api import dispatch as college_attendance_dispatch
+            if college_attendance_dispatch(self, "GET", path, qs):
+                return
+
         if path.startswith('/api/prebooking/'):
             from core.prebooking_api import dispatch as prebooking_dispatch, read_body as prebooking_body
             try:
@@ -10533,10 +10538,6 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
-            streaks = self.engine.calculate_streak_metrics()
-
-
-
             coaching = vlm.generate_real_ai_coaching(
 
 
@@ -10546,10 +10547,6 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                 score=score,
-
-
-
-                current_streak=streaks.get("current_streak", 0),
 
 
 
@@ -10570,10 +10567,6 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                 "score": score,
-
-
-
-                "streak": streaks.get("current_streak", 0),
 
 
 
@@ -12041,50 +12034,6 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
-                    # Calculate real streak
-
-
-
-                    streak_rows = conn.execute(
-
-
-
-                        "SELECT final_score FROM daily_records WHERE user_id = ? AND is_dev_mode = 0 ORDER BY date DESC",
-
-
-
-                        (uid,),
-
-
-
-                    ).fetchall()
-
-
-
-                    real_streak = 0
-
-
-
-                    for sr in streak_rows:
-
-
-
-                        if sr["final_score"] is not None and sr["final_score"] >= 80:
-
-
-
-                            real_streak += 1
-
-
-
-                        else:
-
-
-
-                            break
-
-
-
                     # Real device status
 
 
@@ -12154,10 +12103,6 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                     u_dict["current_score"] = int(d_row["final_score"]) if (d_row and d_row["final_score"] is not None) else 0
-
-
-
-                    u_dict["streak_days"] = real_streak
 
 
 
@@ -18137,6 +18082,22 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
         if path.startswith('/api/notification-'):
             from core.notification_api import dispatch as notification_dispatch
             if notification_dispatch(self, 'POST', path, qs):
+                return
+
+        if path.startswith('/api/prebooking/college/'):
+            from core.college_attendance_api import dispatch as college_attendance_dispatch
+            body_data = {}
+            try:
+                body_len = int(self.headers.get("Content-Length", "0") or 0)
+                if body_len > 0:
+                    raw = self.rfile.read(body_len).decode("utf-8")
+                    body_data = json.loads(raw or "{}")
+                    if not isinstance(body_data, dict):
+                        raise ValueError("Expected a JSON request object")
+            except (ValueError, UnicodeDecodeError) as error:
+                self._send_json({'success': False, 'error': str(error)}, status=400)
+                return
+            if college_attendance_dispatch(self, "POST", path, qs, body_data):
                 return
 
         if path.startswith('/api/prebooking/'):
@@ -27804,10 +27765,6 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
 
-                streak_metrics = self.engine.calculate_streak_metrics() if hasattr(self.engine, "calculate_streak_metrics") else {}
-
-
-
                 ledger_summary = self.db.get_point_ledger_summary(today) if hasattr(self.db, "get_point_ledger_summary") else {}
                 fb_cli = getattr(self, "firebase_sync_client", None)
                 fb_uid = str((body or {}).get("firebase_uid") or "").strip()
@@ -27851,10 +27808,6 @@ class StrictRecordsRequestHandler(BaseHTTPRequestHandler):
 
 
                     **self.engine.authoritative_score_snapshot(today),
-
-
-
-                    "streak_days": int(streak_metrics.get("current_streak", 0)),
 
 
 

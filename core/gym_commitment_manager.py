@@ -772,25 +772,19 @@ class GymCommitmentManager:
                 "deduplicated": True,
             }
 
-        # Retrieve current hearts/lives balance
-        lives_row = connection.execute(
-            "SELECT lives_balance FROM gym_mode_state WHERE account_id = ?",
-            (account_id,),
-        ).fetchone()
-        prev_hearts = lives_row[0] if lives_row else 3
-        new_hearts = max(0, prev_hearts - PENALTY_HEARTS)
-
-        # 1. Deduct exactly 1 heart from gym_mode_state
-        if lives_row:
-            connection.execute(
-                "UPDATE gym_mode_state SET lives_balance = ?, updated_at = ? WHERE account_id = ?",
-                (new_hearts, now_ts, account_id),
-            )
-        else:
-            connection.execute(
-                "INSERT INTO gym_mode_state(account_id, lives_balance, last_reset_week, last_reset_time_ms, updated_at) VALUES(?, ?, '', 0, ?)",
-                (account_id, new_hearts, now_ts),
-            )
+        # Retrieve and deduct 1 heart weekly-first from gym_mode_state
+        from core.gym_mode_engine import GymModeEngine
+        consume_res = GymModeEngine.consume_one_heart(
+            connection,
+            account_id,
+            reference_id=cid,
+            reason=PENALTY_REASON,
+            device_id=device_id,
+            now_iso=now_ts,
+        )
+        prev_hearts = consume_res["previous_hearts"]
+        new_hearts = consume_res["new_hearts"]
+        heart_source = consume_res["heart_source"]
 
         # 2. Deduct exactly 5 points in score_events
         score_event_id = f"se_gym_no_ev_{cid}"
@@ -807,6 +801,7 @@ class GymCommitmentManager:
             "reason": PENALTY_REASON,
             "points_deducted": PENALTY_POINTS,
             "hearts_deducted": PENALTY_HEARTS,
+            "heart_source": heart_source,
             "previous_hearts": prev_hearts,
             "new_hearts": new_hearts,
             "applied_at": now_ts,

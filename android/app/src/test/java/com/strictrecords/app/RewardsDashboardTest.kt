@@ -294,26 +294,6 @@ class RewardsDashboardTest {
         assertFalse(lockedZeroHearts.canActivateNow)
     }
 
-    // ── 9. Completed and Incomplete Streaks ───────────────────────────────
-
-    @Test
-    fun streakMilestones_accuratelyCompute7_14_30DayProgressWithoutFabricatedRewards() {
-        val mid = RewardsDashboardState.buildStreakMilestones(15)
-        assertEquals(3, mid.size)
-        assertTrue(mid[0].achieved)
-        assertEquals("7/7", mid[0].progressText)
-        assertTrue(mid[1].achieved)
-        assertEquals("14/14", mid[1].progressText)
-        assertFalse(mid[2].achieved)
-        assertEquals("15/30", mid[2].progressText)
-        assertEquals("15d left", mid[2].statusText)
-        assertTrue(mid.all { it.configuredRewardText == null })
-
-        val zero = RewardsDashboardState.buildStreakMilestones(0)
-        assertTrue(zero.none { it.achieved })
-        assertEquals("0/7", zero[0].progressText)
-    }
-
     // ── 10. Positive and Negative Points Transactions ─────────────────────
 
     @Test
@@ -442,7 +422,6 @@ class RewardsDashboardTest {
             "rewards_section_marketplace",
             "rewards_section_eligibility",
             "rewards_section_gym_mode",
-            "rewards_section_streaks",
             "rewards_section_point_activity",
             "rewards_section_permissions",
             "rewards_section_reward_path"
@@ -450,6 +429,7 @@ class RewardsDashboardTest {
         orderedTags.forEach { tag ->
             assertNotNull("Expected section tag $tag", root.findViewWithTag<View>(tag))
         }
+        assertNull(root.findViewWithTag<View>("rewards_section_streaks"))
     }
 
     // ── 14. Light Mode Inflation & Palette Verification ───────────────────
@@ -931,7 +911,6 @@ class RewardsDashboardTest {
         )
         val path = RewardsDashboardState.buildRewardPathState(
             verifiedScore = 70,
-            currentStreakDays = 10,
             privileges = listOf(
                 RewardsDashboardState.PrivilegeUnlockEntry("Spotify", 60, true, ""),
                 RewardsDashboardState.PrivilegeUnlockEntry("YouTube", 80, false, "Score below 80")
@@ -941,7 +920,6 @@ class RewardsDashboardTest {
             statusLabel = "StrictRecords Active",
             displayDate = "Fri, Dec 4",
             verifiedScore = 70,
-            currentStreakDays = 10,
             coinsHero = hero,
             products = prods,
             purchases = emptyList(),
@@ -952,7 +930,6 @@ class RewardsDashboardTest {
             activeGymSession = null,
             todayGymActivityId = "gym_2026-12-04",
             targetGymActivity = null,
-            streakMilestones = RewardsDashboardState.buildStreakMilestones(10),
             pointActivity = pointActivity,
             permissions = perms,
             rewardPath = path,

@@ -198,6 +198,47 @@ object MediaRestrictionPolicyEngine {
     }
 
     /**
+     * Reconciled R2 state contract:
+     * - STATE_PLAYING consumes College Music Pass / Travel Mode playback time.
+     * - STATE_BUFFERING / STATE_CONNECTING hold transitional active intent for restriction
+     *   enforcement and pass focus without consuming allowance seconds.
+     */
+    fun isPlaybackConsumingAllowance(playbackState: Int): Boolean =
+        playbackState == PlaybackState.STATE_PLAYING
+
+    fun isPlaybackTransitionalIntent(playbackState: Int): Boolean =
+        playbackState == PlaybackState.STATE_BUFFERING || playbackState == PlaybackState.STATE_CONNECTING
+
+    fun toDetectionState(playbackState: Int?): CollegeMusicPassManager.PlaybackDetectionState = when (playbackState) {
+        null -> CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE
+        PlaybackState.STATE_PLAYING -> CollegeMusicPassManager.PlaybackDetectionState.PLAYING
+        PlaybackState.STATE_BUFFERING,
+        PlaybackState.STATE_CONNECTING -> CollegeMusicPassManager.PlaybackDetectionState.BUFFERING
+        PlaybackState.STATE_PAUSED -> CollegeMusicPassManager.PlaybackDetectionState.PAUSED
+        PlaybackState.STATE_STOPPED -> CollegeMusicPassManager.PlaybackDetectionState.STOPPED
+        PlaybackState.STATE_NONE -> CollegeMusicPassManager.PlaybackDetectionState.NO_PLAYBACK
+        else -> CollegeMusicPassManager.PlaybackDetectionState.PAUSED
+    }
+
+    private fun isConfigFlagTrue(db: StrictRecordsLocalDb, key: String): Boolean {
+        val raw = runCatching { db.getConfigValue(key, "") }.getOrDefault("").trim()
+        return raw.equals("true", ignoreCase = true) || raw == "1"
+    }
+
+    internal fun isEmergencyRestrictionActive(db: StrictRecordsLocalDb): Boolean {
+        if (
+            isConfigFlagTrue(db, "emergency_restriction_active") ||
+            isConfigFlagTrue(db, "emergency_lock_active") ||
+            isConfigFlagTrue(db, "emergency_mode_active")
+        ) {
+            return true
+        }
+        val locks = runCatching { db.getRemoteAppLocks() }.getOrNull() ?: return false
+        return locks.optBoolean("emergency_lock", false) ||
+            locks.optBoolean("emergency_restriction", false)
+    }
+
+    /**
      * Section 14: Single deterministic policy function for all foreground and background
      * music/video/OTT/social/browser playback evaluations.
      */
@@ -218,7 +259,9 @@ object MediaRestrictionPolicyEngine {
         educationalRemainingSec: Int = 0,
         isRemoteExplicitlyLocked: Boolean = false,
         requiredPointsThreshold: Int = 80,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        isHigherPriorityLockActive: Boolean = false,
+        higherPriorityLockSource: String = ""
     ): MediaPermissionEvaluation {
         val cleanPkg = packageName.trim()
         if (cleanPkg.isBlank()) {
@@ -243,81 +286,56 @@ object MediaRestrictionPolicyEngine {
         val normPhase = sessionPhase.trim().uppercase(Locale.US)
         val normSource = authorizationSource.trim().uppercase(Locale.US)
 
-        // VLC Daily Unblock Override for today alone (2026-11-08)
-        if (cleanPkg == "org.videolan.vlc") {
-            val tz = java.util.TimeZone.getTimeZone("Asia/Kolkata")
-            val cal = java.util.Calendar.getInstance(tz).apply { timeInMillis = nowMs }
-            val todayStr = String.format(Locale.US, "%04d-%02d-%02d",
-                cal.get(java.util.Calendar.YEAR),
-                cal.get(java.util.Calendar.MONTH) + 1,
-                cal.get(java.util.Calendar.DAY_OF_MONTH)
+        // 0. Highest-priority device safety / institutional locks (Exam, Family Mode, Emergency)
+        if (isHigherPriorityLockActive) {
+            val blockCode = if (category == "MUSIC") EVENT_BACKGROUND_AUDIO_BLOCKED else EVENT_VIDEO_PLAYBACK_BLOCKED
+            val lockSource = higherPriorityLockSource.trim().ifBlank { "HIGHER_PRIORITY_RESTRICTION" }
+            return MediaPermissionEvaluation(
+                decision = DECISION_BLOCKED,
+                packageName = cleanPkg,
+                mediaCategory = category,
+                mediaState = mediaState,
+                sessionPhase = normPhase,
+                pointsBalance = pointsBalance,
+                requiredPoints = requiredPointsThreshold,
+                activeReward = false,
+                authorizationSource = lockSource,
+                policyVersion = POLICY_VERSION,
+                expiryTimestampMs = 0L,
+                reason = "Media playback is blocked while $lockSource is active.",
+                eventCode = blockCode
             )
-            if (todayStr == "2026-11-08") {
-                val endOfDayCal = java.util.Calendar.getInstance(tz).apply {
-                    timeInMillis = nowMs
-                    set(java.util.Calendar.HOUR_OF_DAY, 23)
-                    set(java.util.Calendar.MINUTE, 59)
-                    set(java.util.Calendar.SECOND, 59)
-                    set(java.util.Calendar.MILLISECOND, 999)
-                }
-                return MediaPermissionEvaluation(
-                    decision = DECISION_ALLOWED,
-                    packageName = cleanPkg,
-                    mediaCategory = "VIDEO_OTT",
-                    mediaState = mediaState,
-                    sessionPhase = normPhase,
-                    pointsBalance = pointsBalance,
-                    requiredPoints = requiredPointsThreshold,
-                    activeReward = false,
-                    authorizationSource = "DAILY_UNBLOCK_OVERRIDE",
-                    policyVersion = POLICY_VERSION,
-                    expiryTimestampMs = endOfDayCal.timeInMillis,
-                    reason = "VLC Media Player authorized for today alone (2026-11-08).",
-                    eventCode = EVENT_AUTHORIZED_MEDIA_ALLOWED
-                )
-            }
         }
 
-        // SUN NXT Evaluation: Player-specific allowance daily from 8:25 PM to 9:35 PM IST
-        if (cleanPkg in SUN_NXT_PACKAGES) {
-            if (isSunNxtScheduledWindowOpen(nowMs)) {
-                return MediaPermissionEvaluation(
-                    decision = DECISION_ALLOWED_BY_SUNNXT_SCHEDULE,
-                    packageName = cleanPkg,
-                    mediaCategory = "VIDEO_OTT",
-                    mediaState = mediaState,
-                    sessionPhase = normPhase,
-                    pointsBalance = pointsBalance,
-                    requiredPoints = requiredPointsThreshold,
-                    activeReward = false,
-                    authorizationSource = "SUNNXT_SCHEDULE",
-                    policyVersion = POLICY_VERSION,
-                    expiryTimestampMs = 0L,
-                    reason = "SUN NXT authorized under daily scheduled allowance (8:25 PM–9:35 PM IST).",
-                    eventCode = EVENT_AUTHORIZED_MEDIA_ALLOWED
-                )
-            } else {
-                return MediaPermissionEvaluation(
-                    decision = DECISION_BLOCKED,
-                    packageName = cleanPkg,
-                    mediaCategory = "VIDEO_OTT",
-                    mediaState = mediaState,
-                    sessionPhase = normPhase,
-                    pointsBalance = pointsBalance,
-                    requiredPoints = requiredPointsThreshold,
-                    activeReward = false,
-                    authorizationSource = "NONE",
-                    policyVersion = POLICY_VERSION,
-                    expiryTimestampMs = 0L,
-                    reason = STANDARD_RESTRICTION_MESSAGE,
-                    eventCode = EVENT_VIDEO_PLAYBACK_BLOCKED
-                )
-            }
+        // 1. Check explicit remote lock override before any player-specific or reward overrides
+        if (isRemoteExplicitlyLocked) {
+            val blockCode = if (category == "MUSIC") EVENT_BACKGROUND_AUDIO_BLOCKED else EVENT_VIDEO_PLAYBACK_BLOCKED
+            return MediaPermissionEvaluation(
+                decision = DECISION_BLOCKED,
+                packageName = cleanPkg,
+                mediaCategory = category,
+                mediaState = mediaState,
+                sessionPhase = normPhase,
+                pointsBalance = pointsBalance,
+                requiredPoints = requiredPointsThreshold,
+                activeReward = false,
+                authorizationSource = "REMOTE_PC_LOCK",
+                policyVersion = POLICY_VERSION,
+                expiryTimestampMs = 0L,
+                reason = "Locked by PC Control Center / Admin Restriction.",
+                eventCode = blockCode
+            )
         }
 
-        // 1. Strict Session FOCUS_ACTIVE phase blocks all entertainment media unless approved educational video
+        // 2. Strict Session FOCUS_ACTIVE phase blocks all entertainment media (including VLC & SUN NXT)
+        //    unless explicitly approved educational YouTube video
         if (normPhase == "FOCUS_ACTIVE") {
-            if (isEducationalVideoAllowed && cleanPkg in VIDEO_AND_OTT_PACKAGES && educationalRemainingSec > 0) {
+            if (
+                isEducationalVideoAllowed &&
+                cleanPkg in VIDEO_AND_OTT_PACKAGES &&
+                cleanPkg != "org.videolan.vlc" &&
+                educationalRemainingSec > 0
+            ) {
                 val expMs = nowMs + (educationalRemainingSec * 1000L)
                 lastActiveEntitlementByPkg[cleanPkg] = expMs
                 return MediaPermissionEvaluation(
@@ -354,24 +372,77 @@ object MediaRestrictionPolicyEngine {
             )
         }
 
-        // 2. Check explicit remote lock override
-        if (isRemoteExplicitlyLocked) {
-            val blockCode = if (category == "MUSIC") EVENT_BACKGROUND_AUDIO_BLOCKED else EVENT_VIDEO_PLAYBACK_BLOCKED
-            return MediaPermissionEvaluation(
-                decision = DECISION_BLOCKED,
-                packageName = cleanPkg,
-                mediaCategory = category,
-                mediaState = mediaState,
-                sessionPhase = normPhase,
-                pointsBalance = pointsBalance,
-                requiredPoints = requiredPointsThreshold,
-                activeReward = false,
-                authorizationSource = "REMOTE_PC_LOCK",
-                policyVersion = POLICY_VERSION,
-                expiryTimestampMs = 0L,
-                reason = "Locked by PC Control Center / Admin Restriction.",
-                eventCode = blockCode
+        // 2B. VLC Daily Unblock Override for 2026-11-08 (evaluated only after higher-priority locks)
+        if (cleanPkg == "org.videolan.vlc") {
+            val tz = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+            val cal = java.util.Calendar.getInstance(tz).apply { timeInMillis = nowMs }
+            val todayStr = String.format(Locale.US, "%04d-%02d-%02d",
+                cal.get(java.util.Calendar.YEAR),
+                cal.get(java.util.Calendar.MONTH) + 1,
+                cal.get(java.util.Calendar.DAY_OF_MONTH)
             )
+            if (todayStr == "2026-11-08") {
+                val endOfDayCal = java.util.Calendar.getInstance(tz).apply {
+                    timeInMillis = nowMs
+                    set(java.util.Calendar.HOUR_OF_DAY, 23)
+                    set(java.util.Calendar.MINUTE, 59)
+                    set(java.util.Calendar.SECOND, 59)
+                    set(java.util.Calendar.MILLISECOND, 999)
+                }
+                return MediaPermissionEvaluation(
+                    decision = DECISION_ALLOWED,
+                    packageName = cleanPkg,
+                    mediaCategory = "VIDEO_OTT",
+                    mediaState = mediaState,
+                    sessionPhase = normPhase,
+                    pointsBalance = pointsBalance,
+                    requiredPoints = requiredPointsThreshold,
+                    activeReward = false,
+                    authorizationSource = "DAILY_UNBLOCK_OVERRIDE",
+                    policyVersion = POLICY_VERSION,
+                    expiryTimestampMs = endOfDayCal.timeInMillis,
+                    reason = "VLC Media Player authorized for today alone (2026-11-08).",
+                    eventCode = EVENT_AUTHORIZED_MEDIA_ALLOWED
+                )
+            }
+        }
+
+        // 2C. SUN NXT Evaluation: Player-specific allowance daily from 8:25 PM to 9:35 PM IST
+        //     (evaluated only after higher-priority locks)
+        if (cleanPkg in SUN_NXT_PACKAGES) {
+            if (isSunNxtScheduledWindowOpen(nowMs)) {
+                return MediaPermissionEvaluation(
+                    decision = DECISION_ALLOWED_BY_SUNNXT_SCHEDULE,
+                    packageName = cleanPkg,
+                    mediaCategory = "VIDEO_OTT",
+                    mediaState = mediaState,
+                    sessionPhase = normPhase,
+                    pointsBalance = pointsBalance,
+                    requiredPoints = requiredPointsThreshold,
+                    activeReward = false,
+                    authorizationSource = "SUNNXT_SCHEDULE",
+                    policyVersion = POLICY_VERSION,
+                    expiryTimestampMs = 0L,
+                    reason = "SUN NXT authorized under daily scheduled allowance (8:25 PM–9:35 PM IST).",
+                    eventCode = EVENT_AUTHORIZED_MEDIA_ALLOWED
+                )
+            } else {
+                return MediaPermissionEvaluation(
+                    decision = DECISION_BLOCKED,
+                    packageName = cleanPkg,
+                    mediaCategory = "VIDEO_OTT",
+                    mediaState = mediaState,
+                    sessionPhase = normPhase,
+                    pointsBalance = pointsBalance,
+                    requiredPoints = requiredPointsThreshold,
+                    activeReward = false,
+                    authorizationSource = "NONE",
+                    policyVersion = POLICY_VERSION,
+                    expiryTimestampMs = 0L,
+                    reason = STANDARD_RESTRICTION_MESSAGE,
+                    eventCode = EVENT_VIDEO_PLAYBACK_BLOCKED
+                )
+            }
         }
 
         // 3. Check active Gym Mode music entitlement (Spotify / Samsung Music only)
@@ -602,10 +673,17 @@ object MediaRestrictionPolicyEngine {
 
         val isRemoteExplicitlyLocked = baseDecision.isRestricted &&
             baseDecision.reason.contains("PC Control Center", ignoreCase = true)
-        val collegePassHigherLock = strictActive ||
-            runCatching { ExamProtectionManager.isSuspended(app) }.getOrDefault(false) ||
-            runCatching { FamilyModeManager.isFamilyModeActive(app) }.getOrDefault(false) ||
-            isRemoteExplicitlyLocked
+        val examSuspended = runCatching { ExamProtectionManager.isSuspended(app) }.getOrDefault(false)
+        val familyModeActive = runCatching { FamilyModeManager.isFamilyModeActive(app) }.getOrDefault(false)
+        val emergencyLocked = isEmergencyRestrictionActive(db)
+        val higherPriorityLockSource = when {
+            emergencyLocked -> "EMERGENCY_RESTRICTION"
+            examSuspended -> "EXAM_PROTECTION"
+            familyModeActive -> "FAMILY_MODE"
+            else -> ""
+        }
+        val higherPriorityLocked = higherPriorityLockSource.isNotEmpty()
+        val collegePassHigherLock = strictActive || higherPriorityLocked || isRemoteExplicitlyLocked
         val nowElapsedMs = android.os.SystemClock.elapsedRealtime()
         val collegePassAllowed = CollegeMusicPassManager.isPackageUnlockedByCollegePass(
             context = app,
@@ -631,6 +709,10 @@ object MediaRestrictionPolicyEngine {
             0L
         }
 
+        val effectiveGymMusicAllowed = gymMusicAllowed && !higherPriorityLocked && !isRemoteExplicitlyLocked && sessionPhase != "FOCUS_ACTIVE"
+        val effectiveYtActive = ytActive && !higherPriorityLocked && !isRemoteExplicitlyLocked && sessionPhase != "FOCUS_ACTIVE"
+        val effectiveEduAllowed = eduAllowed && !higherPriorityLocked && !isRemoteExplicitlyLocked
+
         val effectiveRequiredThreshold = when {
             baseDecision.requiredScore > 0 -> baseDecision.requiredScore
             packageName in MUSIC_PACKAGES -> 60
@@ -639,11 +721,13 @@ object MediaRestrictionPolicyEngine {
         }
 
         val authSource = when {
-            eduAllowed && packageName in VIDEO_AND_OTT_PACKAGES -> "EDUCATIONAL_VIDEO"
-            gymMusicAllowed && packageName in GYM_ALLOWED_MUSIC_PACKAGES -> "GYM_MODE_MUSIC"
+            higherPriorityLocked -> higherPriorityLockSource
+            isRemoteExplicitlyLocked -> "REMOTE_PC_LOCK"
+            effectiveEduAllowed && packageName in VIDEO_AND_OTT_PACKAGES -> "EDUCATIONAL_VIDEO"
+            effectiveGymMusicAllowed && packageName in GYM_ALLOWED_MUSIC_PACKAGES -> "GYM_MODE_MUSIC"
             collegePassAllowed -> "COLLEGE_MUSIC_PASS"
             travelModeAllowed -> "TRAVEL_MODE_MUSIC"
-            ytActive -> "YOUTUBE_REWARD"
+            effectiveYtActive -> "YOUTUBE_REWARD"
             effectiveRequiredThreshold > 0 && score >= effectiveRequiredThreshold -> "EARNED_SCORE_THRESHOLD"
             else -> "NONE"
         }
@@ -653,19 +737,21 @@ object MediaRestrictionPolicyEngine {
             mediaState = mediaState,
             sessionPhase = sessionPhase,
             pointsBalance = score,
-            activeReward = ytActive && !isRemoteExplicitlyLocked,
+            activeReward = effectiveYtActive,
             authorizationSource = authSource,
-            rewardExpiryMs = rewardExpiryMs,
-            isGymMusicAllowed = gymMusicAllowed,
+            rewardExpiryMs = if (effectiveYtActive) rewardExpiryMs else 0L,
+            isGymMusicAllowed = effectiveGymMusicAllowed,
             isCollegeMusicPassAllowed = collegePassAllowed,
             collegeMusicPassRemainingSec = collegePassRemainingSec,
             isTravelModeMusicAllowed = travelModeAllowed,
             travelModeRemainingSec = travelModeRemainingSec,
-            isEducationalVideoAllowed = eduAllowed,
-            educationalRemainingSec = eduRemainingSec,
+            isEducationalVideoAllowed = effectiveEduAllowed,
+            educationalRemainingSec = if (effectiveEduAllowed) eduRemainingSec else 0,
             isRemoteExplicitlyLocked = isRemoteExplicitlyLocked,
             requiredPointsThreshold = effectiveRequiredThreshold,
-            nowMs = nowMs
+            nowMs = nowMs,
+            isHigherPriorityLockActive = higherPriorityLocked,
+            higherPriorityLockSource = higherPriorityLockSource
         )
     }
 

@@ -423,7 +423,7 @@ class RealAIBotEngine:
     ) -> Dict[str, Any]:
         """
         Produces authoritative Real AI Bot coaching advice for StrictBot dashboard.
-        Dynamically adapts based on score, streak, and recent verification state.
+        Dynamically adapts based on score and recent verification state.
         """
         daily_record = daily_record or {}
         model_status = self.get_model_status()
@@ -439,7 +439,7 @@ class RealAIBotEngine:
                 f"StrictBot confirms your discipline score is {score}/100. "
                 "Full entertainment and reward privileges are earned. Maintain precision until lights out."
             )
-            recommendation = "Plan tomorrow's routine early to protect your streak."
+            recommendation = "Plan tomorrow's routine early to maintain consistent daily execution."
         elif score >= 60:
             needed = 80 - score
             headline = f"Approaching Unlock ({model_tag})"
@@ -465,7 +465,7 @@ class RealAIBotEngine:
         else:
             headline = f"Deep Focus Cadence ({model_tag})"
             body = (
-                f"StrictBot VLM is actively monitoring your workflow. Current streak: {current_streak} days. "
+                "StrictBot VLM is actively monitoring your workflow. "
                 "Stay locked into your primary task."
             )
             recommendation = "Submit workspace photo proof on the hour to maximize verified points."

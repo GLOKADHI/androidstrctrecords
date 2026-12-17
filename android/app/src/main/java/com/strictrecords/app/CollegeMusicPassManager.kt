@@ -34,12 +34,53 @@ object CollegeMusicPassManager {
 
     const val DAILY_ALLOWANCE_SECONDS: Long = 120L * 60L // 120 minutes shared
     const val DEFAULT_GPS_GRACE_SECONDS: Long = 90L
+    const val PERIODIC_FLUSH_INTERVAL_MS: Long = 30_000L
+    const val DEFAULT_TIMEZONE_ID: String = "Asia/Kolkata"
+    const val CONFIG_ALLOWED_PACKAGES_KEY: String = "college_music_allowed_packages"
 
     val DEFAULT_MUSIC_PACKAGES = setOf(
         "com.spotify.music",
         "com.sec.android.app.music",
         "com.google.android.apps.youtube.music"
     )
+
+    fun resolveConfiguredTimeZone(context: Context): TimeZone {
+        val rawId = runCatching {
+            StrictRecordsLocalDb.getInstance(context).scheduleTimezone().trim()
+        }.getOrDefault(DEFAULT_TIMEZONE_ID)
+        val candidateId = rawId.ifBlank { DEFAULT_TIMEZONE_ID }
+        val availableIds = TimeZone.getAvailableIDs()
+        return if (candidateId in availableIds) {
+            TimeZone.getTimeZone(candidateId)
+        } else {
+            TimeZone.getTimeZone(DEFAULT_TIMEZONE_ID)
+        }
+    }
+
+    fun resolveAllowedMusicPackages(context: Context): Set<String> {
+        val raw = runCatching {
+            StrictRecordsLocalDb.getInstance(context).getConfigValue(CONFIG_ALLOWED_PACKAGES_KEY, "").trim()
+        }.getOrDefault("")
+        if (raw.isEmpty()) return DEFAULT_MUSIC_PACKAGES
+        val parsed = linkedSetOf<String>()
+        val jsonArr = runCatching { JSONArray(raw) }.getOrNull()
+        if (jsonArr != null) {
+            for (i in 0 until jsonArr.length()) {
+                val pkg = jsonArr.optString(i, "").trim()
+                if (pkg.isNotEmpty() && pkg in MediaRestrictionPolicyEngine.MUSIC_PACKAGES) {
+                    parsed.add(pkg)
+                }
+            }
+        } else {
+            raw.split(',').forEach { entry ->
+                val pkg = entry.trim()
+                if (pkg.isNotEmpty() && pkg in MediaRestrictionPolicyEngine.MUSIC_PACKAGES) {
+                    parsed.add(pkg)
+                }
+            }
+        }
+        return DEFAULT_MUSIC_PACKAGES + parsed
+    }
 
     enum class PassState {
         INACTIVE,
@@ -98,8 +139,23 @@ object CollegeMusicPassManager {
         val allowedMusicPackages: Set<String> = DEFAULT_MUSIC_PACKAGES,
         val playbackState: PlaybackDetectionState = defaultPlaybackStateFor(state, isAudioActivelyPlaying),
         val lastTransitionWallMs: Long = 0L,
-        val lastPersistedWallMs: Long = 0L
+        val lastPersistedWallMs: Long = 0L,
+        val mediaAccessStatus: MediaAccessProbe.MediaAccessStatus =
+            if (playbackState == PlaybackDetectionState.DETECTION_UNAVAILABLE) {
+                MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED
+            } else {
+                MediaAccessProbe.MediaAccessStatus.AVAILABLE
+            }
     ) {
+        val activePackage: String
+            get() = activePlaybackPackage
+
+        val isTimerRunning: Boolean
+            get() = state == PassState.MUSIC_UNLOCKED &&
+                isAudioActivelyPlaying &&
+                playbackState == PlaybackDetectionState.PLAYING &&
+                activeSinceElapsedMs > 0L
+
         fun effectiveUsedSeconds(nowElapsedMs: Long): Long {
             val runningDelta = if (
                 state == PassState.MUSIC_UNLOCKED &&
@@ -136,6 +192,7 @@ object CollegeMusicPassManager {
             put("playback_state", playbackState.name)
             put("last_transition_wall_ms", lastTransitionWallMs)
             put("last_persisted_wall_ms", lastPersistedWallMs)
+            put("media_access_status", mediaAccessStatus.name)
         }
 
         companion object {
@@ -145,7 +202,12 @@ object CollegeMusicPassManager {
                 if (dateIso.isBlank()) return null
                 val pkgs = mutableSetOf<String>()
                 obj.optJSONArray("allowed_music_packages")?.let { arr ->
-                    for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let(pkgs::add)
+                    for (i in 0 until arr.length()) {
+                        val pkg = arr.optString(i).trim()
+                        if (pkg.isNotEmpty() && pkg in MediaRestrictionPolicyEngine.MUSIC_PACKAGES) {
+                            pkgs.add(pkg)
+                        }
+                    }
                 }
                 val parsedState = runCatching { PassState.valueOf(obj.optString("state")) }.getOrDefault(PassState.INACTIVE)
                 val parsedPlaying = obj.optBoolean("is_audio_actively_playing", false)
@@ -153,6 +215,14 @@ object CollegeMusicPassManager {
                     .takeIf { it.isNotBlank() }
                     ?.let { raw -> runCatching { PlaybackDetectionState.valueOf(raw) }.getOrNull() }
                     ?: defaultPlaybackStateFor(parsedState, parsedPlaying)
+                val parsedAccessStatus = obj.optString("media_access_status", "")
+                    .takeIf { it.isNotBlank() }
+                    ?.let { raw -> runCatching { MediaAccessProbe.MediaAccessStatus.valueOf(raw) }.getOrNull() }
+                    ?: if (parsedPlaybackState == PlaybackDetectionState.DETECTION_UNAVAILABLE) {
+                        MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED
+                    } else {
+                        MediaAccessProbe.MediaAccessStatus.AVAILABLE
+                    }
                 return DailyCollegeMusicPass(
                     dateIso = dateIso,
                     childUid = obj.optString("child_uid", ""),
@@ -170,7 +240,8 @@ object CollegeMusicPassManager {
                     allowedMusicPackages = if (pkgs.isEmpty()) DEFAULT_MUSIC_PACKAGES else (pkgs + DEFAULT_MUSIC_PACKAGES),
                     playbackState = parsedPlaybackState,
                     lastTransitionWallMs = obj.optLong("last_transition_wall_ms", 0L).coerceAtLeast(0L),
-                    lastPersistedWallMs = obj.optLong("last_persisted_wall_ms", 0L).coerceAtLeast(0L)
+                    lastPersistedWallMs = obj.optLong("last_persisted_wall_ms", 0L).coerceAtLeast(0L),
+                    mediaAccessStatus = parsedAccessStatus
                 )
             }
         }
@@ -181,13 +252,19 @@ object CollegeMusicPassManager {
 
     fun localDateIso(nowWallMs: Long = System.currentTimeMillis()): String {
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        sdf.timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+        sdf.timeZone = TimeZone.getTimeZone(DEFAULT_TIMEZONE_ID)
+        return sdf.format(Date(nowWallMs))
+    }
+
+    fun localDateIso(context: Context, nowWallMs: Long = System.currentTimeMillis()): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        sdf.timeZone = resolveConfiguredTimeZone(context)
         return sdf.format(Date(nowWallMs))
     }
 
     /**
-     * Loads today's pass, automatically performing idempotent midnight rollover when canonical
-     * Asia/Kolkata date advances. Protects against backward device-clock manipulation by
+     * Loads today's pass, automatically performing idempotent midnight rollover when the configured
+     * schedule timezone's date advances. Protects against backward device-clock manipulation by
      * enforcing a monotonic max canonical date.
      */
     fun getOrRolloverTodayPass(
@@ -197,19 +274,21 @@ object CollegeMusicPassManager {
         serverDateIso: String? = null
     ): DailyCollegeMusicPass {
         val candidateDate = serverDateIso?.takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }
-            ?: localDateIso(nowWallMs)
+            ?: localDateIso(context, nowWallMs)
         val maxSeen = prefs(context).getString(KEY_MAX_CANONICAL_DATE, "").orEmpty()
         val today = if (maxSeen.isNotBlank() && candidateDate < maxSeen) maxSeen else candidateDate
         if (today != maxSeen) {
             prefs(context).edit().putString(KEY_MAX_CANONICAL_DATE, today).apply()
         }
 
+        val resolvedAllowlist = resolveAllowedMusicPackages(context)
         val raw = prefs(context).getString(KEY_PASS_JSON, null)
         val existing = DailyCollegeMusicPass.fromJson(raw?.let { runCatching { JSONObject(it) }.getOrNull() })
 
         if (existing == null) {
             val fresh = DailyCollegeMusicPass(
                 dateIso = today,
+                allowedMusicPackages = resolvedAllowlist,
                 playbackState = PlaybackDetectionState.NO_ELIGIBLE_MODE,
                 lastTransitionWallMs = nowWallMs,
                 lastPersistedWallMs = nowWallMs
@@ -235,7 +314,7 @@ object CollegeMusicPassManager {
                 dateIso = today,
                 childUid = existing.childUid,
                 collegePlaceId = existing.collegePlaceId,
-                allowedMusicPackages = existing.allowedMusicPackages,
+                allowedMusicPackages = resolvedAllowlist,
                 playbackState = PlaybackDetectionState.NO_ELIGIBLE_MODE,
                 lastTransitionWallMs = nowWallMs,
                 lastPersistedWallMs = nowWallMs
@@ -248,6 +327,7 @@ object CollegeMusicPassManager {
         // Preserve usedSeconds strictly (never reset before midnight), and clear stale anchor.
         if (existing.activeSinceElapsedMs > 0L && nowElapsedMs < existing.activeSinceElapsedMs) {
             val recovered = existing.copy(
+                allowedMusicPackages = resolvedAllowlist,
                 isAudioActivelyPlaying = false,
                 activeSinceElapsedMs = 0L,
                 playbackState = if (existing.state == PassState.MUSIC_UNLOCKED) {
@@ -265,6 +345,7 @@ object CollegeMusicPassManager {
         // Check if active pass has exhausted its 120-minute shared allowance
         if (existing.state == PassState.MUSIC_UNLOCKED && existing.remainingSeconds(nowElapsedMs) <= 0L) {
             val exhausted = existing.copy(
+                allowedMusicPackages = resolvedAllowlist,
                 usedSeconds = existing.dailyAllowanceSeconds,
                 state = PassState.DAILY_ALLOWANCE_EXHAUSTED,
                 isAudioActivelyPlaying = false,
@@ -277,6 +358,30 @@ object CollegeMusicPassManager {
             )
             savePass(context, exhausted)
             return exhausted
+        }
+
+        // Periodic 30s flush while actively playing so abrupt reboot loses < 30s
+        if (
+            existing.isTimerRunning &&
+            (nowElapsedMs - existing.activeSinceElapsedMs) >= PERIODIC_FLUSH_INTERVAL_MS
+        ) {
+            val deltaMs = (nowElapsedMs - existing.activeSinceElapsedMs).coerceAtLeast(0L)
+            val wholeSec = deltaMs / 1000L
+            val newUsed = (existing.usedSeconds + wholeSec).coerceIn(0L, existing.dailyAllowanceSeconds)
+            val flushed = existing.copy(
+                allowedMusicPackages = resolvedAllowlist,
+                usedSeconds = newUsed,
+                activeSinceElapsedMs = existing.activeSinceElapsedMs + (wholeSec * 1000L),
+                lastPersistedWallMs = nowWallMs
+            )
+            savePass(context, flushed)
+            return flushed
+        }
+
+        if (existing.allowedMusicPackages != resolvedAllowlist) {
+            val syncedAllowlist = existing.copy(allowedMusicPackages = resolvedAllowlist)
+            savePass(context, syncedAllowlist)
+            return syncedAllowlist
         }
         return existing
     }
@@ -423,11 +528,49 @@ object CollegeMusicPassManager {
             activePlaybackPackage = packageName,
             activeSinceElapsedMs = newActiveSince,
             playbackState = PlaybackDetectionState.PLAYING,
+            mediaAccessStatus = MediaAccessProbe.MediaAccessStatus.AVAILABLE,
             lastTransitionWallMs = if (transitioned) nowWallMs else current.lastTransitionWallMs,
             lastPersistedWallMs = nowWallMs
         )
         savePass(context, playing)
         return playing
+    }
+
+    fun flushActivePlayback(
+        context: Context,
+        nowWallMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime(),
+        minIntervalMs: Long = 0L
+    ): DailyCollegeMusicPass {
+        val current = getOrRolloverTodayPass(context, nowWallMs, nowElapsedMs)
+        if (!current.isTimerRunning) return current
+        val deltaMs = (nowElapsedMs - current.activeSinceElapsedMs).coerceAtLeast(0L)
+        if (minIntervalMs > 0L && deltaMs < minIntervalMs) return current
+        val wholeSec = deltaMs / 1000L
+        if (wholeSec <= 0L) return current
+        val newUsed = (current.usedSeconds + wholeSec).coerceIn(0L, current.dailyAllowanceSeconds)
+        if (newUsed >= current.dailyAllowanceSeconds) {
+            val exhausted = current.copy(
+                usedSeconds = current.dailyAllowanceSeconds,
+                state = PassState.DAILY_ALLOWANCE_EXHAUSTED,
+                isAudioActivelyPlaying = false,
+                activePlaybackPackage = "",
+                activeSinceElapsedMs = 0L,
+                playbackState = PlaybackDetectionState.ALLOWANCE_EXHAUSTED,
+                pauseReason = "120-minute daily allowance exhausted",
+                lastTransitionWallMs = nowWallMs,
+                lastPersistedWallMs = nowWallMs
+            )
+            savePass(context, exhausted)
+            return exhausted
+        }
+        val flushed = current.copy(
+            usedSeconds = newUsed,
+            activeSinceElapsedMs = current.activeSinceElapsedMs + (wholeSec * 1000L),
+            lastPersistedWallMs = nowWallMs
+        )
+        savePass(context, flushed)
+        return flushed
     }
 
     fun onMusicPlaybackPaused(
@@ -478,7 +621,13 @@ object CollegeMusicPassManager {
         detectionState: PlaybackDetectionState,
         activePackage: String? = null,
         nowWallMs: Long = System.currentTimeMillis(),
-        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime(),
+        mediaAccessStatus: MediaAccessProbe.MediaAccessStatus =
+            if (detectionState == PlaybackDetectionState.DETECTION_UNAVAILABLE) {
+                MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED
+            } else {
+                MediaAccessProbe.MediaAccessStatus.AVAILABLE
+            }
     ): DailyCollegeMusicPass {
         val current = getOrRolloverTodayPass(context, nowWallMs, nowElapsedMs)
         val pkg = activePackage.orEmpty().trim()
@@ -493,6 +642,7 @@ object CollegeMusicPassManager {
                 activePlaybackPackage = "",
                 activeSinceElapsedMs = 0L,
                 playbackState = PlaybackDetectionState.ALLOWANCE_EXHAUSTED,
+                mediaAccessStatus = mediaAccessStatus,
                 pauseReason = "120-minute daily allowance exhausted",
                 lastTransitionWallMs = if (current.playbackState != PlaybackDetectionState.ALLOWANCE_EXHAUSTED) nowWallMs else current.lastTransitionWallMs,
                 lastPersistedWallMs = nowWallMs
@@ -511,6 +661,7 @@ object CollegeMusicPassManager {
                 !current.isAudioActivelyPlaying &&
                 current.activeSinceElapsedMs == 0L &&
                 current.playbackState == nonUnlockedPlaybackState &&
+                current.mediaAccessStatus == mediaAccessStatus &&
                 current.activePlaybackPackage.isEmpty()
             ) {
                 return current
@@ -521,6 +672,7 @@ object CollegeMusicPassManager {
                 activePlaybackPackage = "",
                 activeSinceElapsedMs = 0L,
                 playbackState = nonUnlockedPlaybackState,
+                mediaAccessStatus = mediaAccessStatus,
                 lastTransitionWallMs = if (current.playbackState != nonUnlockedPlaybackState || current.isAudioActivelyPlaying) nowWallMs else current.lastTransitionWallMs,
                 lastPersistedWallMs = nowWallMs
             )
@@ -532,19 +684,28 @@ object CollegeMusicPassManager {
             return if (allowedPkg.isNotEmpty()) {
                 onMusicPlaybackStarted(context, allowedPkg, nowWallMs, nowElapsedMs)
             } else {
-                onPlaybackDetectionUpdated(context, PlaybackDetectionState.NO_PLAYBACK, null, nowWallMs, nowElapsedMs)
+                onPlaybackDetectionUpdated(
+                    context = context,
+                    detectionState = PlaybackDetectionState.NO_PLAYBACK,
+                    activePackage = null,
+                    nowWallMs = nowWallMs,
+                    nowElapsedMs = nowElapsedMs,
+                    mediaAccessStatus = mediaAccessStatus
+                )
             }
         }
 
         val targetPackage = when (detectionState) {
             PlaybackDetectionState.PAUSED -> allowedPkg.ifEmpty { current.activePlaybackPackage }
             PlaybackDetectionState.BUFFERING,
-            PlaybackDetectionState.STOPPED -> allowedPkg
+            PlaybackDetectionState.STOPPED,
+            PlaybackDetectionState.DETECTION_UNAVAILABLE -> allowedPkg
             else -> ""
         }
         val transitioned = current.isAudioActivelyPlaying ||
             current.playbackState != detectionState ||
-            current.activePlaybackPackage != targetPackage
+            current.activePlaybackPackage != targetPackage ||
+            current.mediaAccessStatus != mediaAccessStatus
         if (!transitioned && current.activeSinceElapsedMs == 0L && settledUsed == current.usedSeconds) {
             return current
         }
@@ -554,6 +715,7 @@ object CollegeMusicPassManager {
             activePlaybackPackage = targetPackage,
             activeSinceElapsedMs = 0L,
             playbackState = detectionState,
+            mediaAccessStatus = mediaAccessStatus,
             lastTransitionWallMs = if (transitioned) nowWallMs else current.lastTransitionWallMs,
             lastPersistedWallMs = nowWallMs
         )
@@ -726,15 +888,78 @@ object CollegeMusicPassManager {
         }
     }
 
+    data class CollegeMusicPassUiState(
+        val pass: DailyCollegeMusicPass,
+        val mediaAccessStatus: MediaAccessProbe.MediaAccessStatus,
+        val activePackage: String,
+        val activePackageDisplayName: String,
+        val playbackState: PlaybackDetectionState,
+        val isTimerRunning: Boolean,
+        val remainingSeconds: Long,
+        val usedSeconds: Long,
+        val dailyAllowanceSeconds: Long,
+        val nextMidnightResetLabel: String,
+        val configuredTimeZoneId: String,
+        val statusLine: String
+    )
+
+    fun getUiState(
+        context: Context,
+        nowWallMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
+    ): CollegeMusicPassUiState {
+        val pass = getOrRolloverTodayPass(context, nowWallMs, nowElapsedMs)
+        val tz = resolveConfiguredTimeZone(context)
+        val probe = MediaAccessProbe.inspect(context, pass.allowedMusicPackages)
+        val effectiveAccessStatus = when {
+            probe.status != MediaAccessProbe.MediaAccessStatus.AVAILABLE -> probe.status
+            pass.playbackState == PlaybackDetectionState.DETECTION_UNAVAILABLE ->
+                pass.mediaAccessStatus.takeIf { it != MediaAccessProbe.MediaAccessStatus.AVAILABLE }
+                    ?: MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED
+            else -> MediaAccessProbe.MediaAccessStatus.AVAILABLE
+        }
+        val effectivePlaybackState = if (
+            effectiveAccessStatus != MediaAccessProbe.MediaAccessStatus.AVAILABLE &&
+            pass.state == PassState.MUSIC_UNLOCKED
+        ) {
+            PlaybackDetectionState.DETECTION_UNAVAILABLE
+        } else {
+            pass.playbackState
+        }
+        val effectivePass = if (
+            effectivePlaybackState != pass.playbackState || effectiveAccessStatus != pass.mediaAccessStatus
+        ) {
+            pass.copy(playbackState = effectivePlaybackState, mediaAccessStatus = effectiveAccessStatus)
+        } else {
+            pass
+        }
+        return CollegeMusicPassUiState(
+            pass = effectivePass,
+            mediaAccessStatus = effectiveAccessStatus,
+            activePackage = effectivePass.activePackage,
+            activePackageDisplayName = displayNameForMusicPackage(effectivePass.activePackage),
+            playbackState = effectivePlaybackState,
+            isTimerRunning = effectivePass.isTimerRunning,
+            remainingSeconds = effectivePass.remainingSeconds(nowElapsedMs),
+            usedSeconds = effectivePass.effectiveUsedSeconds(nowElapsedMs),
+            dailyAllowanceSeconds = effectivePass.dailyAllowanceSeconds,
+            nextMidnightResetLabel = nextMidnightResetLabel(context, nowWallMs),
+            configuredTimeZoneId = tz.id,
+            statusLine = formatPlaybackStatusLine(effectivePass, nowElapsedMs)
+        )
+    }
+
     fun buildCollegeMusicPassCard(
         context: Context,
         onCheckLocation: () -> Unit
     ): LinearLayout {
         val p = EverydayTropicalTheme.palette(context)
+        val nowWall = System.currentTimeMillis()
         val nowElapsed = android.os.SystemClock.elapsedRealtime()
-        val pass = getOrRolloverTodayPass(context, System.currentTimeMillis(), nowElapsed)
-        val remStr = formatDurationHms(pass.remainingSeconds(nowElapsed))
-        val usedMin = pass.effectiveUsedSeconds(nowElapsed) / 60L
+        val uiState = getUiState(context, nowWall, nowElapsed)
+        val pass = uiState.pass
+        val remStr = formatDurationHms(uiState.remainingSeconds)
+        val usedMin = uiState.usedSeconds / 60L
 
         val card = TropicalDesignComponents.standardCard(
             context = context,
@@ -742,27 +967,33 @@ object CollegeMusicPassManager {
             cornerDp = 18f,
             bottomMarginDp = 12f
         )
-        val statusLine = formatPlaybackStatusLine(pass, nowElapsed)
+        val accessHint = if (uiState.mediaAccessStatus == MediaAccessProbe.MediaAccessStatus.LISTENER_PERMISSION_MISSING) {
+            "\nMedia access: Notification Access required"
+        } else if (uiState.mediaAccessStatus == MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED) {
+            "\nMedia access: Detection Unavailable"
+        } else {
+            ""
+        }
         val (badge, tone, desc) = when (pass.state) {
             PassState.MUSIC_UNLOCKED -> Triple(
                 "COLLEGE VERIFIED",
                 StrictRecordsDesignSystem.StatusTone.SUCCESS,
-                "$remStr remaining\n$statusLine\nUsed today: ${usedMin}m · Daily allowance: 120m\nAllowed: Spotify · Samsung Music · YouTube Music"
+                "$remStr remaining\n${uiState.statusLine}$accessHint\nUsed today: ${usedMin}m · Daily allowance: 120m\nNext reset: ${uiState.nextMidnightResetLabel}\nAllowed: Spotify · Samsung Music · YouTube Music"
             )
             PassState.LOCATION_UNCERTAIN, PassState.MUSIC_PAUSED, PassState.OUTSIDE_COLLEGE -> Triple(
                 "MUSIC PAUSED",
                 StrictRecordsDesignSystem.StatusTone.WARNING,
-                "Location verification unavailable or paused.\nRemaining allowance: $remStr"
+                "Location verification unavailable or paused.\nRemaining allowance: $remStr\nNext reset: ${uiState.nextMidnightResetLabel}"
             )
             PassState.DAILY_ALLOWANCE_EXHAUSTED -> Triple(
                 "ALLOWANCE COMPLETED",
                 StrictRecordsDesignSystem.StatusTone.NEUTRAL,
-                "Today's 120-minute College Music Pass allowance has been used. Normal restrictions restored."
+                "Today's 120-minute College Music Pass allowance has been used. Normal restrictions restored.\nNext reset: ${uiState.nextMidnightResetLabel}"
             )
             else -> Triple(
                 "COLLEGE MUSIC PASS",
                 StrictRecordsDesignSystem.StatusTone.INFO,
-                "Verify your registered college location to unlock today's shared 120-minute music allowance."
+                "Verify your registered college location to unlock today's shared 120-minute music allowance.$accessHint\nNext reset: ${uiState.nextMidnightResetLabel}"
             )
         }
         card.addView(StrictRecordsDesignSystem.srStatusBadge(context, badge, tone))
@@ -803,7 +1034,14 @@ object CollegeMusicPassManager {
     }
 
     fun nextMidnightResetLabel(nowWallMs: Long = System.currentTimeMillis()): String {
-        val tz = TimeZone.getTimeZone("Asia/Kolkata")
+        return formatMidnightResetLabel(TimeZone.getTimeZone(DEFAULT_TIMEZONE_ID), nowWallMs)
+    }
+
+    fun nextMidnightResetLabel(context: Context, nowWallMs: Long = System.currentTimeMillis()): String {
+        return formatMidnightResetLabel(resolveConfiguredTimeZone(context), nowWallMs)
+    }
+
+    private fun formatMidnightResetLabel(tz: TimeZone, nowWallMs: Long): String {
         val cal = java.util.Calendar.getInstance(tz).apply {
             timeInMillis = nowWallMs
             add(java.util.Calendar.DAY_OF_YEAR, 1)
@@ -812,12 +1050,13 @@ object CollegeMusicPassManager {
             set(java.util.Calendar.SECOND, 0)
             set(java.util.Calendar.MILLISECOND, 0)
         }
-        val fmt = SimpleDateFormat("dd MMM, 00:00 'IST'", Locale.US).apply { timeZone = tz }
-        return fmt.format(cal.time)
+        val tzShort = if (tz.id == DEFAULT_TIMEZONE_ID) "IST" else tz.getDisplayName(false, TimeZone.SHORT, Locale.US)
+        val fmt = SimpleDateFormat("dd MMM, 00:00", Locale.US).apply { timeZone = tz }
+        return "${fmt.format(cal.time)} $tzShort"
     }
 
     fun scheduleNextMidnightReset(context: Context, nowWallMs: Long = System.currentTimeMillis()) {
-        val tz = TimeZone.getTimeZone("Asia/Kolkata")
+        val tz = resolveConfiguredTimeZone(context)
         val nextMidnight = java.util.Calendar.getInstance(tz).apply {
             timeInMillis = nowWallMs
             add(java.util.Calendar.DAY_OF_YEAR, 1)

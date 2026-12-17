@@ -40,8 +40,8 @@ object AndroidExtendedChildSync {
     )
 
     private val TABLE_SPECS = listOf(
-        TableSyncSpec("travel_heart_ledger", "coins_rewards", listOf("entry_id", "id"), "travel_heart", 60),
-        TableSyncSpec("gym_heart_ledger", "coins_rewards", listOf("entry_id", "id"), "gym_heart", 60),
+        TableSyncSpec("travel_heart_ledger", "coins_rewards", listOf("ledger_id", "entry_id", "id"), "travel_heart", 60),
+        TableSyncSpec("gym_heart_ledger", "coins_rewards", listOf("ledger_id", "entry_id", "id"), "gym_heart", 60),
         TableSyncSpec("early_sleep_video_rewards", "coins_rewards", listOf("reward_id", "wake_date"), "early_sleep_reward", 30),
         TableSyncSpec("hydration_hourly_slots", "hydration_records", listOf("slot_id"), "hydration_slot", 48, "updated_at"),
         TableSyncSpec("hydration_submissions", "hydration_records", listOf("submission_id"), "hydration_submission", 48, "updated_at"),
@@ -50,6 +50,8 @@ object AndroidExtendedChildSync {
         TableSyncSpec("gym_mode_activation_ledger", "workouts", listOf("entry_id", "id"), "gym_ledger", 40),
         TableSyncSpec("sleep_data_submissions", "sleep_records", listOf("submission_id"), "sleep_submission", 30, "created_at"),
         TableSyncSpec("scheduled_activities", "attendance_records", listOf("activity_id"), "scheduled_activity", 80, "date"),
+        TableSyncSpec("college_attendance_sessions", "attendance_records", listOf("session_id"), "college_session", 30, "started_at_ms"),
+        TableSyncSpec("college_attendance_checkpoints", "attendance_records", listOf("checkpoint_id"), "college_checkpoint", 60, "window_start_ms"),
         TableSyncSpec("daily_college_exam_plans", "attendance_records", listOf("date"), "college_exam_plan", 30, "date"),
         TableSyncSpec("daily_bath_plans", "attendance_records", listOf("date"), "bath_plan", 30, "date"),
         TableSyncSpec("exam_prebookings", "bookings", listOf("booking_id"), "exam_prebooking", 40, "updated_at"),
@@ -216,6 +218,11 @@ object AndroidExtendedChildSync {
             }
         }
 
+        // 6. R3 Gym Heart Inventory snapshot (workouts) & Marketplace purchase receipts (coins_rewards)
+        runCatching {
+            pendingWrites.addAll(buildR3PendingWrites(app, db, workspaceId, deviceId, nowIso))
+        }
+
         // Filter out unchanged records by SHA-256 content digest
         val root = FirebaseFirestoreSyncEngine.workspaceRoot(firestore, workspaceId)
         val toCommit = mutableListOf<Triple<String, String, JSONObject>>()
@@ -277,6 +284,112 @@ object AndroidExtendedChildSync {
             }
         }
         return out
+    }
+
+    internal fun buildR3PendingWrites(
+        context: Context,
+        db: StrictRecordsLocalDb,
+        workspaceId: String,
+        deviceId: String,
+        nowIso: String = db.nowIso()
+    ): List<Triple<String, String, JSONObject>> {
+        val writes = mutableListOf<Triple<String, String, JSONObject>>()
+        val inv = db.getGymHeartInventory()
+        val invPayload = JSONObject().apply {
+            put("record_id", "gym_heart_inventory_current")
+            put("record_kind", "gym_heart_inventory")
+            put("source_table", "gym_heart_inventory")
+            put("owner_uid", workspaceId)
+            put("user_id", workspaceId)
+            put("source_platform", "ANDROID")
+            put("source_device_id", deviceId)
+            put("weekly_included_hearts", inv.weeklyIncludedHearts)
+            put("used_weekly_hearts", inv.usedWeeklyHearts)
+            put("remaining_weekly_hearts", inv.remainingWeeklyHearts)
+            put("lifetime_purchased_hearts", inv.lifetimePurchasedHearts)
+            put("lifetime_purchased_hearts_consumed", inv.lifetimePurchasedHeartsConsumed)
+            put("available_purchased_hearts", inv.availablePurchasedHearts)
+            put("purchased_hearts", inv.availablePurchasedHearts)
+            put("total_available_hearts", inv.totalAvailableHearts)
+            put("last_reset_week_key", inv.lastResetWeekKey)
+            put("updated_at", nowIso)
+        }
+        writes.add(Triple("workouts", "gym_heart_inventory_current", invPayload))
+
+        val receiptsByPurchaseId = LinkedHashMap<String, JSONObject>()
+        CoinsMarketplaceManager.getReceiptHistory(context).forEach { r ->
+            val pid = r.optString("purchase_id", "").trim()
+            if (pid.isNotBlank()) receiptsByPurchaseId[pid] = r
+        }
+        val cachedPurchases = CoinsMarketplaceManager.getCachedOverview(context).optJSONArray("purchases")
+        if (cachedPurchases != null) {
+            for (i in 0 until cachedPurchases.length()) {
+                val p = cachedPurchases.optJSONObject(i) ?: continue
+                val pid = p.optString("purchase_id", "").trim()
+                if (pid.isBlank()) continue
+                val merged = JSONObject(p.toString())
+                receiptsByPurchaseId[pid]?.let { rcpt ->
+                    if (rcpt.optString("tx_id").isNotBlank()) merged.put("tx_id", rcpt.optString("tx_id"))
+                    if (rcpt.has("balance_after")) merged.put("balance_after", rcpt.optJSONObject("balance_after"))
+                    if (rcpt.has("gym_hearts_granted")) merged.put("gym_hearts_granted", rcpt.optInt("gym_hearts_granted", 0))
+                    if (rcpt.has("price_coins_paid")) merged.put("price_coins_paid", rcpt.optInt("price_coins_paid", 0))
+                }
+                receiptsByPurchaseId[pid] = merged
+            }
+        }
+
+        receiptsByPurchaseId.values.take(60).forEach { item ->
+            val purchaseId = item.optString("purchase_id", "").trim()
+            if (purchaseId.isBlank()) return@forEach
+            val productId = item.optString("product_id", "")
+            val actMode = item.optString(
+                "activation_mode",
+                if (productId == CoinsMarketplaceManager.PRODUCT_GYM_HEART_1) {
+                    CoinsMarketplaceManager.ACTIVATION_MODE_IMMEDIATE_INVENTORY
+                } else {
+                    CoinsMarketplaceManager.ACTIVATION_MODE_FIRST_USE
+                }
+            )
+            val isGymHeart = actMode.equals(CoinsMarketplaceManager.ACTIVATION_MODE_IMMEDIATE_INVENTORY, ignoreCase = true) ||
+                productId == CoinsMarketplaceManager.PRODUCT_GYM_HEART_1
+            val paid = kotlin.math.abs(
+                item.optInt(
+                    "price_coins_paid",
+                    kotlin.math.abs(item.optInt("coins", item.optInt("coin_delta", 0)))
+                )
+            )
+            val coinDelta = if (paid > 0) -paid else item.optInt("coin_delta", 0)
+            val heartsGranted = item.optInt("gym_hearts_granted", if (isGymHeart) 1 else 0)
+            val txId = item.optString("tx_id", "")
+            val purchasedAt = item.optString("purchased_at", nowIso).ifBlank { nowIso }
+            val updatedAt = item.optString("updated_at", purchasedAt).ifBlank { nowIso }
+
+            val payload = JSONObject().apply {
+                put("record_id", purchaseId)
+                put("record_kind", if (isGymHeart) "gym_heart_purchase" else "marketplace_purchase")
+                put("source_table", "marketplace_purchases")
+                put("owner_uid", workspaceId)
+                put("user_id", workspaceId)
+                put("source_platform", "ANDROID")
+                put("source_device_id", deviceId)
+                put("purchase_id", purchaseId)
+                put("tx_id", txId)
+                put("product_id", productId)
+                put("product_name", item.optString("product_name", if (isGymHeart) "Gym Mode Heart (+1)" else "Marketplace Pass"))
+                put("price_coins_paid", paid)
+                put("coins", coinDelta)
+                put("coin_delta", coinDelta)
+                put("gym_hearts_granted", heartsGranted)
+                put("status", item.optString("status", "PURCHASED"))
+                put("activation_mode", actMode)
+                put("idempotency_key", item.optString("idempotency_key", ""))
+                put("purchased_at", purchasedAt)
+                put("updated_at", updatedAt)
+                item.optJSONObject("balance_after")?.let { put("balance_after", it) }
+            }
+            writes.add(Triple("coins_rewards", "mkt_pur_$purchaseId", payload))
+        }
+        return writes
     }
 
     private fun sha256Short(input: String): String {

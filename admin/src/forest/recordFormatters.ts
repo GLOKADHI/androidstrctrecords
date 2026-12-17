@@ -154,6 +154,7 @@ export function formatStructuredRecord(
 
   const primaryCandidates = [
     cleanStr(row.description),
+    cleanStr(row.product_name),
     cleanStr(row.message),
     cleanStr(row.task_title) || cleanStr(row.task_code),
     cleanStr(row.title),
@@ -196,7 +197,18 @@ export function formatStructuredRecord(
   if (typeof row.coins === "number" || typeof row.coin_delta === "number") {
     const c = (row.coins ?? row.coin_delta) as number;
     chips.push(`${c > 0 ? "+" : ""}${c} coins`);
+  } else if (typeof row.price_coins_paid === "number" && row.price_coins_paid > 0) {
+    chips.push(`-${row.price_coins_paid} coins`);
   }
+  if (typeof row.hearts_delta === "number" && row.hearts_delta !== 0) {
+    chips.push(`${row.hearts_delta > 0 ? "+" : ""}${row.hearts_delta} heart${Math.abs(row.hearts_delta) === 1 ? "" : "s"}`);
+  } else if (typeof row.gym_hearts_granted === "number" && row.gym_hearts_granted > 0) {
+    chips.push(`+${row.gym_hearts_granted} heart`);
+  }
+  const heartSource = cleanStr(row.heart_source);
+  if (heartSource) chips.push(heartSource);
+  const purchaseId = cleanStr(row.purchase_id);
+  if (purchaseId) chips.push(`Receipt: ${purchaseId}`);
   const slot = cleanStr(row.slot_label || row.slot_id);
   if (slot && !details.includes(slot)) chips.push(slot);
   const sourceDevice = cleanStr(row.source_device_id || row.device_id);
@@ -245,7 +257,7 @@ export function formatStructuredRecord(
     status,
     tone,
     details,
-    metaChips: chips.slice(0, 3),
+    metaChips: chips.slice(0, 4),
     storagePath,
     evidenceId: cleanStr(row.id || row.submission_id || row.evidence_id),
     hasPreviewImage,

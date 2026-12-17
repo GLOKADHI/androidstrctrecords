@@ -114,7 +114,6 @@ object GeminiHelpContextBuilder {
             put("current_hour_ist", curHourIst)
             put("verified_points", dayState.optInt("verified_points", dayState.optInt("score", 0)))
             put("provisional_points", dayState.optInt("provisional_points", 0))
-            put("streak_days", dayState.optInt("streak_days", 0))
             put("available_coins", walletGlobal.availableCoins)
             put("gym_planned_today", runCatching { db.isLocalGymPlannedForDate(today).first }.getOrDefault(false))
             put("sync_status", dayState.optString("sync_status", "UNKNOWN"))

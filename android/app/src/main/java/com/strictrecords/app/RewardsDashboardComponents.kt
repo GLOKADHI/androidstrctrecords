@@ -394,12 +394,14 @@ object RewardsDashboardComponents {
                 RewardsDashboardState.ProductKind.YOUTUBE -> pal.error
                 RewardsDashboardState.ProductKind.INSTAGRAM -> pal.accentGold
                 RewardsDashboardState.ProductKind.SOCIAL_COMBO -> pal.green
+                RewardsDashboardState.ProductKind.GYM_HEART -> pal.green
                 RewardsDashboardState.ProductKind.GENERIC -> pal.teal
             }
             val softBg = when (kind) {
                 RewardsDashboardState.ProductKind.YOUTUBE -> pal.errorSoft
                 RewardsDashboardState.ProductKind.INSTAGRAM -> pal.accentGoldSoft
                 RewardsDashboardState.ProductKind.SOCIAL_COMBO -> pal.greenSoft
+                RewardsDashboardState.ProductKind.GYM_HEART -> pal.greenSoft
                 RewardsDashboardState.ProductKind.GENERIC -> pal.tealSoft
             }
 
@@ -438,63 +440,20 @@ object RewardsDashboardComponents {
                     canvas.drawCircle(cx - u * 0.45f, cy, u * 0.58f, strokePaint)
                     canvas.drawCircle(cx + u * 0.45f, cy, u * 0.58f, strokePaint)
                 }
+                RewardsDashboardState.ProductKind.GYM_HEART -> {
+                    path.reset()
+                    path.moveTo(cx, cy + u * 0.85f)
+                    path.cubicTo(cx - u * 0.95f, cy + u * 0.25f, cx - u * 1.0f, cy - u * 0.65f, cx - u * 0.45f, cy - u * 0.85f)
+                    path.cubicTo(cx - u * 0.15f, cy - u * 0.95f, cx, cy - u * 0.55f, cx, cy - u * 0.45f)
+                    path.cubicTo(cx, cy - u * 0.55f, cx + u * 0.15f, cy - u * 0.95f, cx + u * 0.45f, cy - u * 0.85f)
+                    path.cubicTo(cx + u * 1.0f, cy - u * 0.65f, cx + u * 0.95f, cy + u * 0.25f, cx, cy + u * 0.85f)
+                    path.close()
+                    canvas.drawPath(path, iconFill)
+                }
                 RewardsDashboardState.ProductKind.GENERIC -> {
                     canvas.drawCircle(cx, cy, u * 0.72f, strokePaint)
                 }
             }
-        }
-    }
-
-    /** Crisp circular milestone ring indicator (antique-gold when achieved, muted sage otherwise). */
-    class MilestoneRingView(
-        context: Context,
-        private val daysLabel: String,
-        private val progressRatio: Float,
-        private val achieved: Boolean
-    ) : View(context) {
-        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-        }
-        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textAlign = Paint.Align.CENTER
-            typeface = EverydayTropicalTheme.monoBold(context)
-        }
-        private val arcRect = RectF()
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val pal = EverydayTropicalTheme.palette(context)
-            val cx = width / 2f
-            val cy = height / 2f
-            val stroke = dpF(context, 3.5f)
-            val r = minOf(width, height) / 2f - stroke
-            if (r <= 2f) return
-
-            if (achieved) {
-                fillPaint.color = withAlpha(pal.accentGoldSoft, if (pal.isLight) 240 else 225)
-                canvas.drawCircle(cx, cy, r - stroke * 0.5f, fillPaint)
-            }
-
-            arcRect.set(cx - r, cy - r, cx + r, cy + r)
-            trackPaint.color = withAlpha(pal.border, if (pal.isLight) 175 else 150)
-            trackPaint.strokeWidth = stroke
-            canvas.drawCircle(cx, cy, r, trackPaint)
-
-            val sweep = 360f * progressRatio.coerceIn(0f, 1f)
-            if (sweep > 0f) {
-                arcPaint.color = Color.parseColor(if (achieved) pal.accentGold else pal.textSecondary)
-                arcPaint.strokeWidth = stroke
-                canvas.drawArc(arcRect, -90f, sweep, false, arcPaint)
-            }
-
-            textPaint.color = Color.parseColor(if (achieved) pal.accentGoldText else pal.textPrimary)
-            textPaint.textSize = maxOf(r * 0.56f, TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, context.resources.displayMetrics))
-            val fm = textPaint.fontMetrics
-            val baseline = cy - (fm.ascent + fm.descent) / 2f
-            canvas.drawText(daysLabel, cx, baseline, textPaint)
         }
     }
 
@@ -982,6 +941,71 @@ object RewardsDashboardComponents {
         root.addView(scroll)
 
         dlg = AlertDialog.Builder(context)
+            .setView(root)
+            .setPositiveButton("Close", null)
+            .create()
+            .also {
+                it.show()
+                EverydayTropicalTheme.styleThemeDialog(context, it)
+            }
+    }
+
+    fun showGymHeartReceiptModal(
+        context: Context,
+        receipt: RewardsDashboardState.GymHeartReceiptItem
+    ) {
+        val pal = EverydayTropicalTheme.palette(context)
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor(pal.modal))
+            setPadding(dp(context, 20f), dp(context, 20f), dp(context, 20f), dp(context, 16f))
+        }
+        root.addView(TextView(context).apply {
+            text = "Marketplace Receipt"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, Typography.SECTION_HEADING_SP)
+            typeface = EverydayTropicalTheme.serifBold(context)
+            tag = "editorial_serif"
+            setTextColor(Color.parseColor(pal.textPrimary))
+        })
+        root.addView(
+            createText(
+                context = context,
+                text = receipt.productName,
+                sizeSp = Typography.CARD_TITLE_SP,
+                colorHex = pal.accentGoldText,
+                typeface = EverydayTropicalTheme.sansBold(context),
+                preserveColor = true
+            ).apply {
+                setPadding(0, dp(context, 4f), 0, dp(context, 12f))
+            }
+        )
+
+        val detailsBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(context, 14f)
+            setPadding(pad, pad, pad, dp(context, 6f))
+            background = createSubSurfaceDrawable(context, accentBorderHex = pal.green)
+        }
+        detailsBox.addView(createDetailFactRow(context, "Status", receipt.status.ifBlank { "PURCHASED" }, pal.green))
+        detailsBox.addView(createDetailFactRow(context, "Coins spent", "-${receipt.coinsSpent} Coins", pal.accentGoldText, monospaceValue = true))
+        detailsBox.addView(createDetailFactRow(context, "Hearts received", "+${receipt.heartsReceived} Purchased Heart", pal.green, monospaceValue = true))
+        detailsBox.addView(createDetailFactRow(context, "Purchased at", receipt.purchasedAtLabel.ifBlank { "Confirmed" }))
+        detailsBox.addView(createDetailFactRow(context, "Purchase ID", receipt.purchaseId.ifBlank { "—" }, monospaceValue = true))
+        detailsBox.addView(createDetailFactRow(context, "Transaction ID", receipt.txId.ifBlank { "—" }, monospaceValue = true))
+        detailsBox.addView(createDetailFactRow(context, "Idempotency Key", receipt.idempotencyKey.ifBlank { "—" }, monospaceValue = true))
+        receipt.balanceAfter?.let { bal ->
+            detailsBox.addView(
+                createDetailFactRow(
+                    context = context,
+                    label = "Inventory after purchase",
+                    value = "Weekly Free: ${bal.remainingWeeklyHearts}/${bal.weeklyIncludedHearts} · Purchased: ${bal.availablePurchasedHearts} · Total: ${bal.totalAvailableHearts}",
+                    bottomMarginDp = 6f
+                )
+            )
+        }
+        root.addView(detailsBox)
+
+        AlertDialog.Builder(context)
             .setView(root)
             .setPositiveButton("Close", null)
             .create()

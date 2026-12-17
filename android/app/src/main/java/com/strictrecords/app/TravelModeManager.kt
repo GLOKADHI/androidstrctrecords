@@ -121,7 +121,11 @@ object TravelModeManager {
                     homePlaceId = obj.optString("home_place_id", ""),
                     approvedDestinationIds = dests,
                     unlockDurationMinutes = obj.optInt("unlock_duration_minutes", 30).coerceIn(5, 180),
-                    allowedMusicPackages = if (pkgs.isEmpty()) DEFAULT_MUSIC_PACKAGES else (pkgs + DEFAULT_MUSIC_PACKAGES),
+                    allowedMusicPackages = if (pkgs.isEmpty()) {
+                        DEFAULT_MUSIC_PACKAGES
+                    } else {
+                        pkgs.filterTo(mutableSetOf()) { it in MediaRestrictionPolicyEngine.MUSIC_PACKAGES } + DEFAULT_MUSIC_PACKAGES
+                    },
                     autoHomeDepartureEnabled = obj.optBoolean("auto_home_departure", true),
                     manualCollegeConfirmEnabled = obj.optBoolean("manual_college_confirm", true),
                     manualWorkConfirmEnabled = obj.optBoolean("manual_work_confirm", true),
@@ -150,8 +154,42 @@ object TravelModeManager {
         val gpsGraceStartedAtMs: Long = 0L,
         val status: SessionStatus = SessionStatus.ACTIVE,
         val pauseReason: String = "",
-        val endReason: String = ""
+        val endReason: String = "",
+        val activeSinceElapsedMs: Long = 0L,
+        val accumulatedPlaybackMs: Long = 0L,
+        val activePlaybackPackage: String = "",
+        val playbackDetectionState: CollegeMusicPassManager.PlaybackDetectionState =
+            if (status == SessionStatus.ACTIVE) {
+                CollegeMusicPassManager.PlaybackDetectionState.READY
+            } else {
+                CollegeMusicPassManager.PlaybackDetectionState.NO_ELIGIBLE_MODE
+            },
+        val mediaAccessStatus: MediaAccessProbe.MediaAccessStatus = MediaAccessProbe.MediaAccessStatus.AVAILABLE
     ) {
+        val accumulatedElapsedMs: Long
+            get() = accumulatedPlaybackMs
+
+        val isPlaybackTimerRunning: Boolean
+            get() = status == SessionStatus.ACTIVE &&
+                playbackDetectionState == CollegeMusicPassManager.PlaybackDetectionState.PLAYING &&
+                activeSinceElapsedMs > 0L
+
+        fun effectiveAccumulatedPlaybackMs(
+            nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
+        ): Long {
+            val runningDelta = if (
+                status == SessionStatus.ACTIVE &&
+                playbackDetectionState == CollegeMusicPassManager.PlaybackDetectionState.PLAYING &&
+                activeSinceElapsedMs > 0L &&
+                nowElapsedMs > activeSinceElapsedMs
+            ) {
+                (nowElapsedMs - activeSinceElapsedMs).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            return (accumulatedPlaybackMs + runningDelta).coerceAtLeast(0L)
+        }
+
         fun remainingSeconds(nowMs: Long = System.currentTimeMillis()): Long =
             ((expiresAtMs - nowMs) / 1000L).coerceAtLeast(0L)
 
@@ -181,6 +219,11 @@ object TravelModeManager {
             put("status", status.name)
             put("pause_reason", pauseReason)
             put("end_reason", endReason)
+            put("active_since_elapsed_ms", activeSinceElapsedMs)
+            put("accumulated_playback_ms", accumulatedPlaybackMs)
+            put("active_playback_package", activePlaybackPackage)
+            put("playback_detection_state", playbackDetectionState.name)
+            put("media_access_status", mediaAccessStatus.name)
         }
 
         companion object {
@@ -188,6 +231,26 @@ object TravelModeManager {
                 if (obj == null) return null
                 val id = obj.optString("session_id").trim()
                 if (id.isBlank()) return null
+                val parsedStatus = runCatching {
+                    SessionStatus.valueOf(obj.optString("status"))
+                }.getOrDefault(SessionStatus.INACTIVE)
+                val defaultPlayback = if (parsedStatus == SessionStatus.ACTIVE) {
+                    CollegeMusicPassManager.PlaybackDetectionState.READY
+                } else {
+                    CollegeMusicPassManager.PlaybackDetectionState.NO_ELIGIBLE_MODE
+                }
+                val parsedPlaybackState = obj.optString("playback_detection_state", "")
+                    .takeIf { it.isNotBlank() }
+                    ?.let { raw -> runCatching { CollegeMusicPassManager.PlaybackDetectionState.valueOf(raw) }.getOrNull() }
+                    ?: defaultPlayback
+                val parsedAccessStatus = obj.optString("media_access_status", "")
+                    .takeIf { it.isNotBlank() }
+                    ?.let { raw -> runCatching { MediaAccessProbe.MediaAccessStatus.valueOf(raw) }.getOrNull() }
+                    ?: if (parsedPlaybackState == CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE) {
+                        MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED
+                    } else {
+                        MediaAccessProbe.MediaAccessStatus.AVAILABLE
+                    }
                 return TravelSession(
                     sessionId = id,
                     childUid = obj.optString("child_uid", ""),
@@ -204,11 +267,14 @@ object TravelModeManager {
                         LocationConfidenceState.valueOf(obj.optString("location_confidence"))
                     }.getOrDefault(LocationConfidenceState.LOCATION_VALID),
                     gpsGraceStartedAtMs = obj.optLong("gps_grace_started_at_ms", 0L),
-                    status = runCatching {
-                        SessionStatus.valueOf(obj.optString("status"))
-                    }.getOrDefault(SessionStatus.INACTIVE),
+                    status = parsedStatus,
                     pauseReason = obj.optString("pause_reason", ""),
-                    endReason = obj.optString("end_reason", "")
+                    endReason = obj.optString("end_reason", ""),
+                    activeSinceElapsedMs = obj.optLong("active_since_elapsed_ms", 0L).coerceAtLeast(0L),
+                    accumulatedPlaybackMs = obj.optLong("accumulated_playback_ms", 0L).coerceAtLeast(0L),
+                    activePlaybackPackage = obj.optString("active_playback_package", ""),
+                    playbackDetectionState = parsedPlaybackState,
+                    mediaAccessStatus = parsedAccessStatus
                 )
             }
         }
@@ -229,6 +295,12 @@ object TravelModeManager {
         return sdf.format(Date(nowMs))
     }
 
+    fun localDateIso(context: Context, nowMs: Long = System.currentTimeMillis()): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        sdf.timeZone = CollegeMusicPassManager.resolveConfiguredTimeZone(context)
+        return sdf.format(Date(nowMs))
+    }
+
     fun getConfig(context: Context): TravelModeConfig {
         val raw = prefs(context).getString(KEY_CONFIG_JSON, null) ?: return TravelModeConfig()
         return TravelModeConfig.fromJson(runCatching { JSONObject(raw) }.getOrNull())
@@ -238,7 +310,11 @@ object TravelModeManager {
         prefs(context).edit().putString(KEY_CONFIG_JSON, config.toJson().toString()).apply()
     }
 
-    fun getActiveSession(context: Context, nowMs: Long = System.currentTimeMillis()): TravelSession? {
+    fun getActiveSession(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
+    ): TravelSession? {
         val raw = prefs(context).getString(KEY_SESSION_JSON, null) ?: return null
         val session = TravelSession.fromJson(runCatching { JSONObject(raw) }.getOrNull()) ?: return null
         // Automatic expiry check based on absolute expiry timestamp
@@ -247,10 +323,27 @@ object TravelModeManager {
         ) {
             val expired = session.copy(
                 status = SessionStatus.EXPIRED,
-                endReason = "Absolute unlock duration expired"
+                endReason = "Absolute unlock duration expired",
+                accumulatedPlaybackMs = session.effectiveAccumulatedPlaybackMs(nowElapsedMs),
+                activeSinceElapsedMs = 0L,
+                activePlaybackPackage = "",
+                playbackDetectionState = CollegeMusicPassManager.PlaybackDetectionState.NO_ELIGIBLE_MODE
             )
             persistSession(context, expired, archive = true)
             return expired
+        }
+        // Monotonic reboot guard: elapsedRealtime restarted below persisted activeSinceElapsedMs
+        if (session.activeSinceElapsedMs > 0L && nowElapsedMs < session.activeSinceElapsedMs) {
+            val recovered = session.copy(
+                activeSinceElapsedMs = 0L,
+                playbackDetectionState = if (session.status == SessionStatus.ACTIVE) {
+                    CollegeMusicPassManager.PlaybackDetectionState.PAUSED
+                } else {
+                    CollegeMusicPassManager.PlaybackDetectionState.NO_ELIGIBLE_MODE
+                }
+            )
+            persistSession(context, recovered, archive = true)
+            return recovered
         }
         return session
     }
@@ -309,7 +402,7 @@ object TravelModeManager {
             return ActivationResult(true, existing, "Travel Mode already active; preserving original expiry.")
         }
 
-        val today = localDateIso(nowMs)
+        val today = localDateIso(context, nowMs)
         val todayHistory = getSessionHistory(context).filter { it.dateIso == today }
         if (todayHistory.size >= cfg.maxSessionsPerDay) {
             return ActivationResult(false, reason = "Daily Travel Mode session limit (${cfg.maxSessionsPerDay}) reached.")
@@ -327,7 +420,10 @@ object TravelModeManager {
             activatedAtMs = nowMs,
             expiresAtMs = nowMs + durationMs,
             locationConfidence = LocationConfidenceState.LOCATION_VALID,
-            status = SessionStatus.ACTIVE
+            status = SessionStatus.ACTIVE,
+            activeSinceElapsedMs = 0L,
+            accumulatedPlaybackMs = 0L,
+            playbackDetectionState = CollegeMusicPassManager.PlaybackDetectionState.READY
         )
         persistSession(context, session, archive = true)
         return ActivationResult(true, session, "Travel Mode activated for ${cfg.unlockDurationMinutes} minutes.")
@@ -340,9 +436,10 @@ object TravelModeManager {
     fun onLocationUncertainty(
         context: Context,
         uncertaintyState: LocationConfidenceState,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
     ): TravelSession? {
-        val session = getActiveSession(context, nowMs) ?: return null
+        val session = getActiveSession(context, nowMs, nowElapsedMs) ?: return null
         if (session.status !in setOf(SessionStatus.ACTIVE, SessionStatus.PAUSED_GPS_UNCERTAIN)) return session
         val cfg = getConfig(context)
         val graceStart = if (session.gpsGraceStartedAtMs > 0L) session.gpsGraceStartedAtMs else nowMs
@@ -358,7 +455,10 @@ object TravelModeManager {
                 locationConfidence = uncertaintyState,
                 gpsGraceStartedAtMs = graceStart,
                 status = SessionStatus.PAUSED_GPS_UNCERTAIN,
-                pauseReason = "Location confidence lost (${uncertaintyState.name})"
+                pauseReason = "Location confidence lost (${uncertaintyState.name})",
+                accumulatedPlaybackMs = session.effectiveAccumulatedPlaybackMs(nowElapsedMs),
+                activeSinceElapsedMs = 0L,
+                playbackDetectionState = CollegeMusicPassManager.PlaybackDetectionState.LOCATION_UNVERIFIED
             )
         }
         persistSession(context, updated, archive = true)
@@ -373,45 +473,175 @@ object TravelModeManager {
         arrivedAtHome: Boolean = false,
         arrivedAtApprovedDestination: Boolean = false,
         higherPriorityRestrictionActive: Boolean = false,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
     ): TravelSession? {
-        val session = getActiveSession(context, nowMs) ?: return null
+        val session = getActiveSession(context, nowMs, nowElapsedMs) ?: return null
         if (session.status == SessionStatus.EXPIRED || nowMs >= session.expiresAtMs) return session
         val cfg = getConfig(context)
+        val settledMs = session.effectiveAccumulatedPlaybackMs(nowElapsedMs)
 
         val updated = when {
             arrivedAtHome -> session.copy(
                 locationConfidence = LocationConfidenceState.LOCATION_VALID,
                 gpsGraceStartedAtMs = 0L,
                 status = SessionStatus.ENDED_ARRIVED_HOME,
-                endReason = "Verified return inside home geofence"
+                endReason = "Verified return inside home geofence",
+                accumulatedPlaybackMs = settledMs,
+                activeSinceElapsedMs = 0L,
+                activePlaybackPackage = "",
+                playbackDetectionState = CollegeMusicPassManager.PlaybackDetectionState.NO_ELIGIBLE_MODE
             )
             arrivedAtApprovedDestination && cfg.arrivalPolicy == DestinationArrivalPolicy.END_ON_ARRIVAL -> session.copy(
                 locationConfidence = LocationConfidenceState.LOCATION_VALID,
                 gpsGraceStartedAtMs = 0L,
                 status = SessionStatus.ENDED_ARRIVED_DESTINATION,
-                endReason = "Verified arrival at approved destination"
+                endReason = "Verified arrival at approved destination",
+                accumulatedPlaybackMs = settledMs,
+                activeSinceElapsedMs = 0L,
+                activePlaybackPackage = "",
+                playbackDetectionState = CollegeMusicPassManager.PlaybackDetectionState.NO_ELIGIBLE_MODE
             )
             higherPriorityRestrictionActive -> session.copy(
                 locationConfidence = LocationConfidenceState.LOCATION_VALID,
                 gpsGraceStartedAtMs = 0L,
                 status = SessionStatus.PAUSED_HIGHER_PRIORITY,
-                pauseReason = "Higher-priority restriction active"
+                pauseReason = "Higher-priority restriction active",
+                accumulatedPlaybackMs = settledMs,
+                activeSinceElapsedMs = 0L,
+                playbackDetectionState = CollegeMusicPassManager.PlaybackDetectionState.PAUSED
             )
             else -> session.copy(
                 locationConfidence = LocationConfidenceState.LOCATION_VALID,
                 gpsGraceStartedAtMs = 0L,
                 status = SessionStatus.ACTIVE,
-                pauseReason = ""
+                pauseReason = "",
+                playbackDetectionState = if (session.isPlaybackTimerRunning) {
+                    CollegeMusicPassManager.PlaybackDetectionState.PLAYING
+                } else {
+                    CollegeMusicPassManager.PlaybackDetectionState.READY
+                }
             )
         }
         persistSession(context, updated, archive = true)
         return updated
     }
 
-    fun endSessionByUser(context: Context, nowMs: Long = System.currentTimeMillis()): TravelSession? {
-        val session = getActiveSession(context, nowMs) ?: return null
-        val ended = session.copy(status = SessionStatus.ENDED_BY_USER, endReason = "Ended by user")
+    fun onPlaybackDetectionUpdated(
+        context: Context,
+        detectionState: CollegeMusicPassManager.PlaybackDetectionState,
+        activePackage: String? = null,
+        mediaAccessStatus: MediaAccessProbe.MediaAccessStatus =
+            if (detectionState == CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE) {
+                MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED
+            } else {
+                MediaAccessProbe.MediaAccessStatus.AVAILABLE
+            },
+        nowWallMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
+    ): TravelSession? {
+        val session = getActiveSession(context, nowWallMs, nowElapsedMs) ?: return null
+        val cfg = getConfig(context)
+        val pkg = activePackage.orEmpty().trim()
+        val allowedPkg = pkg.takeIf { it in cfg.allowedMusicPackages }.orEmpty()
+        val settledMs = session.effectiveAccumulatedPlaybackMs(nowElapsedMs)
+
+        if (session.status != SessionStatus.ACTIVE || nowWallMs >= session.expiresAtMs || !cfg.enabled) {
+            val nonActiveState = when {
+                detectionState == CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE ->
+                    CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE
+                session.status == SessionStatus.PAUSED_GPS_UNCERTAIN ->
+                    CollegeMusicPassManager.PlaybackDetectionState.LOCATION_UNVERIFIED
+                session.status == SessionStatus.PAUSED_HIGHER_PRIORITY ->
+                    CollegeMusicPassManager.PlaybackDetectionState.PAUSED
+                else -> CollegeMusicPassManager.PlaybackDetectionState.NO_ELIGIBLE_MODE
+            }
+            if (
+                session.activeSinceElapsedMs == 0L &&
+                session.accumulatedPlaybackMs == settledMs &&
+                session.playbackDetectionState == nonActiveState &&
+                session.mediaAccessStatus == mediaAccessStatus
+            ) {
+                return session
+            }
+            val updated = session.copy(
+                accumulatedPlaybackMs = settledMs,
+                activeSinceElapsedMs = 0L,
+                activePlaybackPackage = "",
+                playbackDetectionState = nonActiveState,
+                mediaAccessStatus = mediaAccessStatus
+            )
+            persistSession(context, updated, archive = true)
+            return updated
+        }
+
+        if (detectionState == CollegeMusicPassManager.PlaybackDetectionState.PLAYING && allowedPkg.isNotEmpty()) {
+            val nextAnchor = if (
+                session.playbackDetectionState == CollegeMusicPassManager.PlaybackDetectionState.PLAYING &&
+                session.activeSinceElapsedMs > 0L &&
+                nowElapsedMs >= session.activeSinceElapsedMs
+            ) {
+                nowElapsedMs
+            } else {
+                nowElapsedMs
+            }
+            val updated = session.copy(
+                accumulatedPlaybackMs = settledMs,
+                activeSinceElapsedMs = nextAnchor,
+                activePlaybackPackage = allowedPkg,
+                playbackDetectionState = CollegeMusicPassManager.PlaybackDetectionState.PLAYING,
+                mediaAccessStatus = MediaAccessProbe.MediaAccessStatus.AVAILABLE
+            )
+            persistSession(context, updated, archive = true)
+            return updated
+        }
+
+        val resolvedState = if (detectionState == CollegeMusicPassManager.PlaybackDetectionState.PLAYING) {
+            CollegeMusicPassManager.PlaybackDetectionState.NO_PLAYBACK
+        } else {
+            detectionState
+        }
+        val targetPackage = when (resolvedState) {
+            CollegeMusicPassManager.PlaybackDetectionState.PAUSED -> allowedPkg.ifEmpty { session.activePlaybackPackage }
+            CollegeMusicPassManager.PlaybackDetectionState.BUFFERING,
+            CollegeMusicPassManager.PlaybackDetectionState.STOPPED,
+            CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE -> allowedPkg
+            else -> ""
+        }
+        if (
+            session.activeSinceElapsedMs == 0L &&
+            session.accumulatedPlaybackMs == settledMs &&
+            session.playbackDetectionState == resolvedState &&
+            session.activePlaybackPackage == targetPackage &&
+            session.mediaAccessStatus == mediaAccessStatus
+        ) {
+            return session
+        }
+        val pausedOrIdle = session.copy(
+            accumulatedPlaybackMs = settledMs,
+            activeSinceElapsedMs = 0L,
+            activePlaybackPackage = targetPackage,
+            playbackDetectionState = resolvedState,
+            mediaAccessStatus = mediaAccessStatus
+        )
+        persistSession(context, pausedOrIdle, archive = true)
+        return pausedOrIdle
+    }
+
+    fun endSessionByUser(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
+    ): TravelSession? {
+        val session = getActiveSession(context, nowMs, nowElapsedMs) ?: return null
+        val ended = session.copy(
+            status = SessionStatus.ENDED_BY_USER,
+            endReason = "Ended by user",
+            accumulatedPlaybackMs = session.effectiveAccumulatedPlaybackMs(nowElapsedMs),
+            activeSinceElapsedMs = 0L,
+            activePlaybackPackage = "",
+            playbackDetectionState = CollegeMusicPassManager.PlaybackDetectionState.NO_ELIGIBLE_MODE
+        )
         persistSession(context, ended, archive = true)
         return ended
     }
@@ -434,31 +664,52 @@ object TravelModeManager {
         onEndOrCheck: () -> Unit
     ): LinearLayout {
         val p = EverydayTropicalTheme.palette(context)
-        val session = getActiveSession(context)
+        val nowMs = System.currentTimeMillis()
+        val nowElapsedMs = android.os.SystemClock.elapsedRealtime()
+        val session = getActiveSession(context, nowMs, nowElapsedMs)
+        val accessStatus = MediaAccessProbe.getStatus(context, getConfig(context).allowedMusicPackages)
         val card = TropicalDesignComponents.standardCard(
             context = context,
             paddingDp = 15f,
             cornerDp = 18f,
             bottomMarginDp = 12f
         )
+        val accessLine = if (accessStatus != MediaAccessProbe.MediaAccessStatus.AVAILABLE) {
+            "\nMedia access: ${MediaAccessProbe.statusLabel(accessStatus)}"
+        } else {
+            ""
+        }
         val (badgeLabel, badgeTone, body, btnLabel, btnAction) = when (session?.status) {
             SessionStatus.ACTIVE -> {
-                val remMin = session.remainingSeconds() / 60L
-                val remSec = session.remainingSeconds() % 60L
+                val remMin = session.remainingSeconds(nowMs) / 60L
+                val remSec = session.remainingSeconds(nowMs) % 60L
+                val playedSec = session.effectiveAccumulatedPlaybackMs(nowElapsedMs) / 1000L
+                val playbackLabel = when {
+                    accessStatus != MediaAccessProbe.MediaAccessStatus.AVAILABLE ||
+                        session.playbackDetectionState == CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE ->
+                        "Detection Unavailable"
+                    session.playbackDetectionState == CollegeMusicPassManager.PlaybackDetectionState.PLAYING ->
+                        "${CollegeMusicPassManager.displayNameForMusicPackage(session.activePlaybackPackage).ifBlank { "Music" }} · Playing"
+                    session.playbackDetectionState == CollegeMusicPassManager.PlaybackDetectionState.BUFFERING ->
+                        "Buffering · Playback paused"
+                    session.playbackDetectionState == CollegeMusicPassManager.PlaybackDetectionState.PAUSED ->
+                        "Paused"
+                    else -> "Ready"
+                }
                 Quint(
                     "TRAVEL MODE ACTIVE",
                     StrictRecordsDesignSystem.StatusTone.SUCCESS,
-                    "Verified journey: ${session.journeyLabel}\nRemaining: ${remMin}m ${remSec}s · Location: Verified",
+                    "Verified journey: ${session.journeyLabel}\nRemaining: ${remMin}m ${remSec}s · Playback: $playbackLabel (${playedSec}s played)$accessLine",
                     "End Travel Mode",
                     onEndOrCheck
                 )
             }
             SessionStatus.PAUSED_GPS_UNCERTAIN -> {
-                val remMin = session.remainingSeconds() / 60L
+                val remMin = session.remainingSeconds(nowMs) / 60L
                 Quint(
                     "TRAVEL MODE PAUSED",
                     StrictRecordsDesignSystem.StatusTone.WARNING,
-                    "Location could not be verified. Music access is temporarily restricted.\nRemaining allowance: ${remMin}m",
+                    "Location could not be verified. Music access is temporarily restricted.\nRemaining allowance: ${remMin}m$accessLine",
                     "Check Location",
                     onEndOrCheck
                 )
@@ -466,7 +717,7 @@ object TravelModeManager {
             else -> Quint(
                 "TRAVEL MODE",
                 StrictRecordsDesignSystem.StatusTone.NEUTRAL,
-                "Music access is restricted until a verified journey begins.",
+                "Music access is restricted until a verified journey begins.$accessLine",
                 "Configure Travel Mode",
                 onConfigure
             )

@@ -28,7 +28,6 @@ object SettingsHubUi {
         val levelTitle: String,
         val score: Int,
         val hoursCompleted: Int,
-        val streakDays: Int,
         val isAdminMode: Boolean,
         val isDeviceRegistered: Boolean,
         val configuredEarbuds: String,
@@ -86,6 +85,7 @@ object SettingsHubUi {
         val accActive = AccessibilityPermissionReminderManager.getCurrentDecision(context).state ==
             AccessibilityServiceOperationalState.ENABLED
         val faceState = FaceTemplateStore.resolveAuthoritativeState(context)
+        val mediaAccessOk = MediaAccessProbe.isNotificationListenerEnabled(context)
 
         return OrganizedSettingsHubUi.buildSettingsLandingPage(
             context = context,
@@ -98,7 +98,8 @@ object SettingsHubUi {
                 notificationsGranted = snapshot.requiredPermissionsGranted >= snapshot.requiredPermissionsTotal,
                 monitoringActive = snapshot.monitoringStatus.contains("ACTIVE", ignoreCase = true),
                 healthSyncedToday = false,
-                faceEnrollmentState = faceState
+                faceEnrollmentState = faceState,
+                mediaAccessEnabled = mediaAccessOk
             ),
             callbacks = OrganizedSettingsHubUi.SettingsHubCallbacks(
                 onAccountProfile = {
@@ -113,6 +114,14 @@ object SettingsHubUi {
                 },
                 onNotificationsAlarms = callbacks.onOpenWakeUpMusic,
                 onMonitoringEnforcement = callbacks.onOpenSelectedAppMonitoring,
+                onMediaAccessSettings = {
+                    runCatching {
+                        context.startActivity(
+                            android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                },
                 onHealthIntegrations = callbacks.onOpenDietHealth,
                 onAdvancedDiagnostics = callbacks.onOpenInternalDiagnostics
             )

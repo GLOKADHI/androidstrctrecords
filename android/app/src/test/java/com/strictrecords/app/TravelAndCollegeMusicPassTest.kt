@@ -28,8 +28,16 @@ class TravelAndCollegeMusicPassTest {
 
     @Before
     fun setUp() {
+        StrictRecordsLocalDb.resetForTesting()
         TravelModeManager.resetForTesting(context)
         CollegeMusicPassManager.resetForTesting(context)
+    }
+
+    @org.junit.After
+    fun tearDown() {
+        TravelModeManager.resetForTesting(context)
+        CollegeMusicPassManager.resetForTesting(context)
+        StrictRecordsLocalDb.resetForTesting()
     }
 
     @Test
@@ -765,5 +773,180 @@ class TravelAndCollegeMusicPassTest {
         assertEquals("2026-12-15", day2NoonCheck.dateIso)
         assertEquals(60L, day2NoonCheck.usedSeconds)
         assertEquals(7140L, day2NoonCheck.remainingSeconds(900_000L))
+    }
+
+    @Test
+    fun collegeMusicPassWiresAllowedPackagesConfigConfiguredTimezoneAndPeriodicFlush() {
+        val db = StrictRecordsLocalDb.getInstance(context)
+        db.setConfigValue("college_music_allowed_packages", "[\"com.gaana\",\"com.google.android.youtube\",\"com.netflix.mediaclient\"]")
+
+        val resolved = CollegeMusicPassManager.resolveAllowedMusicPackages(context)
+        assertTrue(resolved.contains("com.spotify.music"))
+        assertTrue(resolved.contains("com.sec.android.app.music"))
+        assertTrue(resolved.contains("com.google.android.apps.youtube.music"))
+        assertTrue(resolved.contains("com.gaana"))
+        assertFalse(resolved.contains("com.google.android.youtube"))
+        assertFalse(resolved.contains("com.netflix.mediaclient"))
+
+        // Configure America/New_York schedule timezone in routine_schedules
+        val todayIst = CollegeMusicPassManager.localDateIso(System.currentTimeMillis())
+        db.writableDatabase.execSQL(
+            "INSERT OR REPLACE INTO routine_schedules (schedule_id, account_id, schedule_version, schedule_date, timezone, status, updated_at) VALUES (?, 'user_lok', 99, ?, 'America/New_York', 'SCHEDULED', '2026-12-17T00:00:00Z')",
+            arrayOf("sched_ny_test", todayIst)
+        )
+        db.invalidateCachedTimezone()
+        assertEquals("America/New_York", CollegeMusicPassManager.resolveConfiguredTimeZone(context).id)
+
+        // 2026-12-15 04:30:00 UTC is 2026-12-15 10:00 IST, but still 2026-12-14 23:30 EST!
+        val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            set(2026, Calendar.DECEMBER, 15, 4, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val beforeNyMidnight = utcCal.timeInMillis
+        val afterNyMidnight = beforeNyMidnight + 60L * 60_000L // 05:30 UTC = 00:30 EST on 2026-12-15
+        assertEquals("2026-12-14", CollegeMusicPassManager.localDateIso(context, beforeNyMidnight))
+        assertEquals("2026-12-15", CollegeMusicPassManager.localDateIso(context, afterNyMidnight))
+        assertTrue(CollegeMusicPassManager.nextMidnightResetLabel(context, beforeNyMidnight).contains("00:00 EST"))
+
+        val e0 = 100_000L
+        CollegeMusicPassManager.onCollegeLocationVerified(
+            context = context,
+            collegePlaceId = "college_1",
+            nowWallMs = beforeNyMidnight,
+            nowElapsedMs = e0
+        )
+        val playingGaana = CollegeMusicPassManager.onMusicPlaybackStarted(context, "com.gaana", beforeNyMidnight, e0)
+        assertTrue(playingGaana.isTimerRunning)
+        assertEquals("com.gaana", playingGaana.activePackage)
+
+        // Before 30s interval, periodic flush with minIntervalMs=30s is a no-op; at 31s it flushes!
+        val skippedFlush = CollegeMusicPassManager.flushActivePlayback(
+            context = context,
+            nowWallMs = beforeNyMidnight + 10_000L,
+            nowElapsedMs = e0 + 10_000L,
+            minIntervalMs = CollegeMusicPassManager.PERIODIC_FLUSH_INTERVAL_MS
+        )
+        assertEquals(0L, skippedFlush.usedSeconds)
+
+        val periodicFlushed = CollegeMusicPassManager.flushActivePlayback(
+            context = context,
+            nowWallMs = beforeNyMidnight + 31_000L,
+            nowElapsedMs = e0 + 31_000L,
+            minIntervalMs = CollegeMusicPassManager.PERIODIC_FLUSH_INTERVAL_MS
+        )
+        assertEquals(31L, periodicFlushed.usedSeconds)
+
+        // Pause immediately flushes remaining seconds
+        val paused = CollegeMusicPassManager.onMusicPlaybackPaused(
+            context = context,
+            nowWallMs = beforeNyMidnight + 40_000L,
+            nowElapsedMs = e0 + 40_000L
+        )
+        assertEquals(40L, paused.usedSeconds)
+        assertFalse(paused.isTimerRunning)
+
+        val uiState = CollegeMusicPassManager.getUiState(context, beforeNyMidnight + 40_000L, e0 + 40_000L)
+        assertEquals("com.gaana", uiState.activePackage)
+        assertEquals(7200L, uiState.dailyAllowanceSeconds)
+        assertEquals(7160L, uiState.remainingSeconds)
+        assertFalse(uiState.isTimerRunning)
+        assertTrue(uiState.nextMidnightResetLabel.contains("00:00 EST"))
+
+        // Crossing America/New_York midnight resets pass cleanly
+        val rolledOver = CollegeMusicPassManager.getOrRolloverTodayPass(
+            context = context,
+            nowWallMs = afterNyMidnight,
+            nowElapsedMs = e0 + 3_600_000L
+        )
+        assertEquals("2026-12-15", rolledOver.dateIso)
+        assertEquals(0L, rolledOver.usedSeconds)
+
+        // Clean up timezone override
+        db.writableDatabase.execSQL("DELETE FROM routine_schedules WHERE schedule_id = 'sched_ny_test'")
+        db.invalidateCachedTimezone()
+        db.setConfigValue("college_music_allowed_packages", "")
+    }
+
+    @Test
+    fun travelModeTracksMonotonicPlaybackSeparatelyAndUnexposedPlaybackReportsDetectionUnavailable() {
+        val t0 = 1797220000000L
+        val e0 = 200_000L
+        TravelModeManager.saveConfig(
+            context,
+            TravelModeManager.TravelModeConfig(enabled = true, unlockDurationMinutes = 30)
+        )
+        val activated = TravelModeManager.activateVerifiedTravel(
+            context = context,
+            source = TravelModeManager.ActivationSource.HOME_DEPARTURE,
+            locationVerified = true,
+            higherPriorityRestrictionActive = false,
+            nowMs = t0
+        )
+        assertTrue(activated.activated)
+        val originalExpiry = activated.session!!.expiresAtMs
+
+        // Start Spotify playback under Travel Mode -> monotonic elapsedRealtime accounting starts, expiresAtMs unchanged
+        val playing = TravelModeManager.onPlaybackDetectionUpdated(
+            context = context,
+            detectionState = CollegeMusicPassManager.PlaybackDetectionState.PLAYING,
+            activePackage = "com.spotify.music",
+            nowWallMs = t0 + 1_000L,
+            nowElapsedMs = e0
+        )!!
+        assertEquals(originalExpiry, playing.expiresAtMs)
+        assertTrue(playing.isPlaybackTimerRunning)
+        assertEquals(12_000L, playing.effectiveAccumulatedPlaybackMs(e0 + 12_000L))
+
+        // Buffering pauses monotonic playback timer without altering expiresAtMs
+        val buffering = TravelModeManager.onPlaybackDetectionUpdated(
+            context = context,
+            detectionState = CollegeMusicPassManager.PlaybackDetectionState.BUFFERING,
+            activePackage = "com.spotify.music",
+            nowWallMs = t0 + 13_000L,
+            nowElapsedMs = e0 + 12_000L
+        )!!
+        assertEquals(12_000L, buffering.accumulatedPlaybackMs)
+        assertEquals(12_000L, buffering.accumulatedElapsedMs)
+        assertEquals(0L, buffering.activeSinceElapsedMs)
+        assertEquals(12_000L, buffering.effectiveAccumulatedPlaybackMs(e0 + 40_000L))
+        assertEquals(originalExpiry, buffering.expiresAtMs)
+
+        // Unexposed MediaSession (playbackState == null) reports DETECTION_UNAVAILABLE, NOT NO_PLAYBACK
+        CollegeMusicPassManager.onCollegeLocationVerified(
+            context = context,
+            collegePlaceId = "college_1",
+            nowWallMs = t0 + 50_000L,
+            nowElapsedMs = e0 + 50_000L
+        )
+        val unexposedCollege = BackgroundMusicRestrictionManager.syncCollegeMusicPassPlaybackFromSessions(
+            context = context,
+            sessions = listOf(
+                BackgroundMusicRestrictionManager.ObservedMediaSession(
+                    packageName = "com.spotify.music",
+                    playbackState = null
+                )
+            ),
+            nowWallMs = t0 + 50_000L,
+            nowElapsedMs = e0 + 50_000L
+        )
+        assertEquals(CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE, unexposedCollege.playbackState)
+        assertEquals(MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED, unexposedCollege.mediaAccessStatus)
+
+        val travelAfterUnexposed = TravelModeManager.getActiveSession(context, t0 + 50_000L, e0 + 50_000L)!!
+        assertEquals(CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE, travelAfterUnexposed.playbackDetectionState)
+        assertEquals(MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED, travelAfterUnexposed.mediaAccessStatus)
+
+        // Reboot guard on TravelSession preserves accumulatedPlaybackMs and clears stale activeSinceElapsedMs
+        TravelModeManager.onPlaybackDetectionUpdated(
+            context = context,
+            detectionState = CollegeMusicPassManager.PlaybackDetectionState.PLAYING,
+            activePackage = "com.spotify.music",
+            nowWallMs = t0 + 60_000L,
+            nowElapsedMs = e0 + 60_000L
+        )
+        val rebooted = TravelModeManager.getActiveSession(context, t0 + 65_000L, 1_000L)!!
+        assertEquals(0L, rebooted.activeSinceElapsedMs)
+        assertEquals(12_000L, rebooted.accumulatedPlaybackMs)
+        assertEquals(originalExpiry, rebooted.expiresAtMs)
     }
 }

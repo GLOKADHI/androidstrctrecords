@@ -305,6 +305,224 @@ object CollegeAttendanceManager {
         }
     }
 
+    fun startCollegeSessionRemote(
+        context: Context,
+        session: CollegeAttendanceSession,
+        checkpoint: CollegeAttendanceCheckpoint,
+        onComplete: ((Boolean, JSONObject?) -> Unit)? = null
+    ) {
+        val app = context.applicationContext
+        io.execute {
+            val payload = JSONObject().apply {
+                put("session_id", session.sessionId)
+                put("attendance_date", session.attendanceDate)
+                put("place_id", session.placeId)
+                put("place_name", session.placeName)
+                put("started_at_ms", session.startedAtMs)
+                put("status", session.status)
+                put("gps_state", session.gpsState)
+                put("timezone_id", session.timezoneId)
+                put("checkpoint_id", checkpoint.checkpointId)
+                put("checkpoint_index", checkpoint.checkpointIndex)
+                put("window_start_ms", checkpoint.windowStartMs)
+                put("due_at_ms", checkpoint.dueAtMs)
+            }
+            try {
+                val res = PrebookingClient.request(app, "/api/prebooking/college/session/start", payload)
+                val syncedAt = System.currentTimeMillis()
+                StrictRecordsLocalDb.getInstance(app).markCollegeSessionAndCheckpointsSynced(
+                    sessionId = session.sessionId,
+                    checkpointIds = listOf(checkpoint.checkpointId),
+                    syncedAtMs = syncedAt
+                )
+                onComplete?.invoke(res.optBoolean("success", true), res)
+            } catch (_: Exception) {
+                runCatching {
+                    StrictRecordsLocalDb.getInstance(app).enqueueSyncEvent(
+                        "COLLEGE_SESSION_START_PENDING",
+                        payload,
+                        app,
+                        idempotencyKey = "col_ses_start_${session.sessionId}"
+                    )
+                }
+                onComplete?.invoke(false, null)
+            }
+        }
+    }
+
+    fun updateCollegeSessionGpsStateRemote(
+        context: Context,
+        session: CollegeAttendanceSession,
+        reason: String = "",
+        onComplete: ((Boolean, JSONObject?) -> Unit)? = null
+    ) {
+        val app = context.applicationContext
+        io.execute {
+            val payload = JSONObject().apply {
+                put("session_id", session.sessionId)
+                put("attendance_date", session.attendanceDate)
+                put("status", session.status)
+                put("gps_state", session.gpsState)
+                put("pause_started_at_ms", session.pauseStartedAtMs ?: JSONObject.NULL)
+                put("total_paused_ms", session.totalPausedMs)
+                put("next_checkpoint_due_ms", session.nextCheckpointDueMs)
+                if (reason.isNotBlank()) put("reason", reason)
+                put("updated_at_ms", session.updatedAtMs)
+            }
+            try {
+                val res = PrebookingClient.request(app, "/api/prebooking/college/session/gps-state", payload)
+                StrictRecordsLocalDb.getInstance(app).markCollegeSessionAndCheckpointsSynced(
+                    sessionId = session.sessionId,
+                    syncedAtMs = System.currentTimeMillis()
+                )
+                onComplete?.invoke(res.optBoolean("success", true), res)
+            } catch (_: Exception) {
+                runCatching {
+                    StrictRecordsLocalDb.getInstance(app).enqueueSyncEvent(
+                        "COLLEGE_SESSION_GPS_STATE_PENDING",
+                        payload,
+                        app,
+                        idempotencyKey = "col_ses_gps_${session.sessionId}_${session.updatedAtMs}"
+                    )
+                }
+                onComplete?.invoke(false, null)
+            }
+        }
+    }
+
+    fun completeCollegeCheckpointRemote(
+        context: Context,
+        session: CollegeAttendanceSession,
+        completedCheckpoint: CollegeAttendanceCheckpoint,
+        nextCheckpoint: CollegeAttendanceCheckpoint? = null,
+        onComplete: ((Boolean, JSONObject?) -> Unit)? = null
+    ) {
+        val app = context.applicationContext
+        io.execute {
+            val payload = JSONObject().apply {
+                put("session_id", session.sessionId)
+                put("checkpoint_id", completedCheckpoint.checkpointId)
+                put("checkpoint_index", completedCheckpoint.checkpointIndex)
+                put("status", completedCheckpoint.status)
+                put("evidence_id", completedCheckpoint.evidenceId)
+                put("submitted_at_ms", completedCheckpoint.submittedAtMs ?: System.currentTimeMillis())
+                put("closed_at_ms", completedCheckpoint.closedAtMs ?: System.currentTimeMillis())
+                put("points_awarded", maxOf(0, completedCheckpoint.pointsAwarded))
+                if (nextCheckpoint != null) {
+                    put("next_checkpoint_id", nextCheckpoint.checkpointId)
+                    put("next_checkpoint_index", nextCheckpoint.checkpointIndex)
+                    put("next_window_start_ms", nextCheckpoint.windowStartMs)
+                    put("next_due_at_ms", nextCheckpoint.dueAtMs)
+                }
+            }
+            try {
+                val res = PrebookingClient.request(app, "/api/prebooking/college/checkpoint/complete", payload)
+                val syncedIds = listOfNotNull(completedCheckpoint.checkpointId, nextCheckpoint?.checkpointId)
+                StrictRecordsLocalDb.getInstance(app).markCollegeSessionAndCheckpointsSynced(
+                    sessionId = session.sessionId,
+                    checkpointIds = syncedIds,
+                    syncedAtMs = System.currentTimeMillis()
+                )
+                onComplete?.invoke(res.optBoolean("success", true), res)
+            } catch (_: Exception) {
+                runCatching {
+                    StrictRecordsLocalDb.getInstance(app).enqueueSyncEvent(
+                        "COLLEGE_CHECKPOINT_COMPLETE_PENDING",
+                        payload,
+                        app,
+                        idempotencyKey = "col_chk_${completedCheckpoint.checkpointId}"
+                    )
+                }
+                onComplete?.invoke(false, null)
+            }
+        }
+    }
+
+    fun endCollegeSessionRemote(
+        context: Context,
+        session: CollegeAttendanceSession,
+        onComplete: ((Boolean, JSONObject?) -> Unit)? = null
+    ) {
+        val app = context.applicationContext
+        io.execute {
+            val payload = JSONObject().apply {
+                put("session_id", session.sessionId)
+                put("attendance_date", session.attendanceDate)
+                put("status", session.status)
+                put("ended_at_ms", session.endedAtMs ?: System.currentTimeMillis())
+            }
+            try {
+                val res = PrebookingClient.request(app, "/api/prebooking/college/session/end", payload)
+                StrictRecordsLocalDb.getInstance(app).markCollegeSessionAndCheckpointsSynced(
+                    sessionId = session.sessionId,
+                    syncedAtMs = System.currentTimeMillis()
+                )
+                onComplete?.invoke(res.optBoolean("success", true), res)
+            } catch (_: Exception) {
+                runCatching {
+                    StrictRecordsLocalDb.getInstance(app).enqueueSyncEvent(
+                        "COLLEGE_SESSION_END_PENDING",
+                        payload,
+                        app,
+                        idempotencyKey = "col_ses_end_${session.sessionId}"
+                    )
+                }
+                onComplete?.invoke(false, null)
+            }
+        }
+    }
+
+    fun fetchCollegeSessionStatusRemote(
+        context: Context,
+        attendanceDate: String = "",
+        onComplete: ((Boolean, JSONObject?) -> Unit)? = null
+    ) {
+        val app = context.applicationContext
+        io.execute {
+            try {
+                val query = if (attendanceDate.isNotBlank()) {
+                    "?attendance_date=${java.net.URLEncoder.encode(attendanceDate, "UTF-8")}"
+                } else {
+                    ""
+                }
+                val res = PrebookingClient.request(app, "/api/prebooking/college/session/status$query", null)
+                val remoteSession = res.optJSONObject("session")
+                if (remoteSession != null) {
+                    val sid = remoteSession.optString("session_id", "").trim()
+                    if (sid.isNotBlank()) {
+                        val db = StrictRecordsLocalDb.getInstance(app)
+                        val syncedAt = System.currentTimeMillis()
+                        val syncedCpIds = mutableListOf<String>()
+                        val cps = res.optJSONArray("checkpoints") ?: JSONArray()
+                        for (i in 0 until cps.length()) {
+                            val c = cps.optJSONObject(i) ?: continue
+                            val cpId = c.optString("checkpoint_id", "").trim()
+                            if (cpId.isBlank()) continue
+                            syncedCpIds.add(cpId)
+                            val localCp = db.getCollegeCheckpointById(cpId)
+                            val remoteStatus = c.optString("status", "")
+                            if (localCp != null && remoteStatus in setOf("APPROVED", "REJECTED")) {
+                                val pts = if (remoteStatus == "APPROVED") maxOf(0, c.optInt("points_awarded", 0)) else 0
+                                db.upsertCollegeAttendanceCheckpoint(
+                                    localCp.copy(
+                                        status = remoteStatus,
+                                        pointsAwarded = pts,
+                                        lastSyncedAtMs = syncedAt,
+                                        updatedAtMs = syncedAt
+                                    )
+                                )
+                            }
+                        }
+                        db.markCollegeSessionAndCheckpointsSynced(sid, syncedCpIds, syncedAt)
+                    }
+                }
+                onComplete?.invoke(res.optBoolean("success", true), res)
+            } catch (_: Exception) {
+                onComplete?.invoke(false, null)
+            }
+        }
+    }
+
     private fun resolveDeviceGps(context: Context): JSONObject? {
         return try {
             val hasFine = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED

@@ -221,11 +221,21 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.USER_UNLOCKED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".CollegeCheckpointAlarmReceiver"
+            android:exported="false" />
+
+        <provider
+            android:name=".AppForegroundTrackerInitProvider"
+            android:authorities="${applicationId}.appforegroundtracker"
+            android:exported="false" />
 
         <receiver
             android:name=".StrictSessionCommandReceiver"

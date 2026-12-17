@@ -15979,7 +15979,7 @@ async function loadAdminDashboardData() {
               <td style="font-family:monospace; font-weight:700;">${u.username}</td>
               <td>${u.display_name || u.username}</td>
               <td style="font-weight:700; color:var(--primary);">${u.score || 0}</td>
-              <td>${u.streak || 0} days</td>
+              <td>—</td>
               <td><span class="status-pill status-pill-active">${u.device_status || 'Unpaired'}</span></td>
               <td>
                 <button class="btn btn-outline btn-sm" onclick="showToast('Candidate ' + '${u.username}' + ' selected', 'info')">Manage</button>
@@ -21544,7 +21544,6 @@ function renderGymRoutineStatistics() {
   if (typeof stats.provisional_points==='number') items.push(['Provisional points',stats.provisional_points]);
   if (typeof stats.recorded_unverified_points==='number' && stats.recorded_unverified_points) items.push(['Recorded unverified points',stats.recorded_unverified_points]);
   if (Number(stats.recorded_adjustment_credits)>0) items.push(['Recorded correction credits',stats.recorded_adjustment_credits]);
-  if (typeof stats.streak==='number') items.push(['Verified gym streak',stats.streak+' sessions']);
   for (const [label,value] of items) {
     const card=gymRoutineNode('div',null,'gym-routine-metric');
     card.append(gymRoutineNode('span',label),gymRoutineNode('strong',value===undefined || value===null ? 'Not available' : value)); metrics.appendChild(card);
@@ -21553,7 +21552,7 @@ function renderGymRoutineStatistics() {
   const empty=document.getElementById('gymRoutineStatsEmpty');
   empty.hidden=!(stats.empty_state || (!history.length && !Number(stats.verified_sessions) && !Number(stats.pending_sessions) && !Number(stats.missed_sessions)));
   empty.textContent=typeof stats.empty_state==='string' && stats.empty_state ? stats.empty_state : 'No gym sessions recorded in this period since the routine started. Planned days do not count as workouts.';
-  document.getElementById('gymRoutineStatsNote').textContent='Totals use attributable recorded transactions. '+(stats.unattributed_count ? stats.unattributed_count+' unattributed record(s) excluded. ' : '')+(stats.provisional_points===null ? 'Provisional points are not tracked separately. ' : '')+(stats.streak===null ? 'A verified streak is not available.' : '');
+  document.getElementById('gymRoutineStatsNote').textContent='Totals use attributable recorded transactions. '+(stats.unattributed_count ? stats.unattributed_count+' unattributed record(s) excluded. ' : '')+(stats.provisional_points===null ? 'Provisional points are not tracked separately. ' : '');
   const trend=document.getElementById('gymRoutineTrend'); trend.replaceChildren();
   const daily=Array.isArray(stats.daily) ? stats.daily : [];
   const recorded=daily.filter(day=>day.date<=gymRoutineSnapshot.routine.today.date && day.date>=GYM_ROUTINE_LAUNCH && (Number(day.verified_sessions) || Number(day.verified_points) || Number(day.deductions) || Number(day.net_points)));
@@ -21786,7 +21785,15 @@ async function refreshGymModeUI() {
     if(next && !localStorage.getItem('collegeChoicePending') && document.getElementById('schedCollegeDecision')?.dataset.dirty!=='true')renderCollegeChoice('sched',plannedDate,next.college);
     if(document.getElementById('todayGymDecision')?.dataset.dirty!=='true')renderDailyGymChoice('today',gymState.date,gymState.decision);
     const status=document.getElementById('gymModeStatus');
-    if(status) status.textContent=gymState.message+' · Activation 5:00 PM–8:30 PM · Auto-off 8:30 PM · '+gymState.lives_balance+'/3 lives · '+(gymState.proof_status || 'No activated proof obligation');
+    if(status) {
+      const weeklyRem = gymState.remaining_weekly_hearts ?? gymState.lives_balance;
+      const purchasedAvail = Number(gymState.available_purchased_hearts || 0);
+      const totalHearts = gymState.total_available_hearts ?? gymState.lives_balance;
+      const heartSummary = purchasedAvail > 0
+        ? `${weeklyRem}/3 weekly + ${purchasedAvail} purchased (${totalHearts} total)`
+        : `${weeklyRem}/3 weekly lives`;
+      status.textContent=gymState.message+' · Activation 5:00 PM–8:30 PM · Auto-off 8:30 PM · '+heartSummary+' · '+(gymState.proof_status || 'No activated proof obligation');
+    }
     const selector=document.getElementById('todayGymDecision');
     if(selector && selector.dataset.dirty!=='true') selector.value=gymState.decision.gym_planned===true?'YES':gymState.decision.gym_planned===false?'NO':'';
     const choices=document.getElementById('gymSessionSelect');

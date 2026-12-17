@@ -190,6 +190,87 @@ class TestCoinsMarketplace(unittest.TestCase):
         self.assertEqual(adm["settings"]["conversion_threshold_points"], 100)
         self.assertEqual(self.mkt.get_coin_wallet(self.account)["eligible_coin_entitlement"], 3)
 
+    def test_07_gym_heart_purchase_atomic_idempotent_nonrefundable_and_overview(self):
+        """R3: 3 Coins = 1 Gym Mode Heart, status='PURCHASED', IMMEDIATE_INVENTORY, idempotent, non-refundable."""
+        # 450 pts = 3 Coins (insufficient for 2nd heart)
+        self._add_points(450, "ev_heart_450")
+        ov0 = self.mkt.get_marketplace_overview(self.account)
+        heart_prod = next((p for p in ov0["products"] if p["product_id"] == "mkt_gym_heart_1"), None)
+        self.assertIsNotNone(heart_prod)
+        self.assertEqual(heart_prod["price_coins"], 3)
+        self.assertEqual(heart_prod["activation_mode"], "IMMEDIATE_INVENTORY")
+
+        # Purchase 1 heart for 3 coins
+        res = self.mkt.purchase_product(product_id="mkt_gym_heart_1", idempotency_key="idem_heart_01")
+        self.assertTrue(res["success"])
+        self.assertEqual(res["purchase"]["status"], "PURCHASED")
+        self.assertEqual(res["purchase"]["activation_mode"], "IMMEDIATE_INVENTORY")
+        self.assertEqual(res["purchase"]["price_coins_paid"], 3)
+        self.assertEqual(res["wallet"]["available_coins"], 0)
+        self.assertEqual(res["wallet"]["current_eligible_points_balance"], 450)
+        self.assertEqual(res["gym_hearts"]["weekly_included_hearts"], 3)
+        self.assertEqual(res["gym_hearts"]["available_purchased_hearts"], 1)
+        self.assertEqual(res["gym_hearts"]["lifetime_purchased_hearts"], 1)
+        self.assertEqual(res["gym_hearts"]["total_available_hearts"], 4)
+        self.assertEqual(res["receipt"]["coin_delta"], -3)
+        self.assertEqual(res["receipt"]["coins"], -3)
+        self.assertEqual(res["receipt"]["gym_hearts_granted"], 1)
+
+        # Replay with same idempotency_key does not double-spend or grant second heart
+        rep = self.mkt.purchase_product(product_id="mkt_gym_heart_1", idempotency_key="idem_heart_01")
+        self.assertTrue(rep["success"])
+        self.assertTrue(rep.get("idempotent_replay"))
+        self.assertEqual(rep["gym_hearts"]["lifetime_purchased_hearts"], 1)
+        self.assertEqual(rep["gym_hearts"]["total_available_hearts"], 4)
+
+        # Insufficient coins rejects cleanly without crediting heart
+        fail = self.mkt.purchase_product(product_id="mkt_gym_heart_1", idempotency_key="idem_heart_02")
+        self.assertFalse(fail["success"])
+        self.assertEqual(fail["code"], "INSUFFICIENT_COINS")
+        self.assertEqual(self.mkt.get_gym_heart_inventory(self.account)["lifetime_purchased_hearts"], 1)
+
+        # Refund is blocked for immediate inventory gym heart purchase
+        ref = self.mkt.refund_purchase(purchase_id=res["purchase"]["purchase_id"], idempotency_key="idem_ref_heart")
+        self.assertFalse(ref["success"])
+        self.assertEqual(ref["code"], "REFUND_NOT_ELIGIBLE")
+
+        # Never expires in activation window sweep and does not unlock YouTube/Instagram
+        with self.db._connect() as conn:
+            self.mkt._expire_stale_activation_windows(conn, self.account, datetime.now().astimezone() + timedelta(days=30))
+        purchases = self.mkt.list_purchases(self.account)
+        self.assertEqual(purchases[0]["status"], "PURCHASED")
+        yt = self.mkt.evaluate_app_access(app_name="YouTube", activate_on_use=True, is_foreground=True)
+        self.assertFalse(yt["allowed"])
+
+    def test_08_r4_streak_bonus_disabled_but_historical_preserved(self):
+        """R4: New STREAK_BONUS awards & 7_DAY_STREAK removed; historical STREAK_BONUS rows still readable."""
+        # Historical STREAK_BONUS row already in DB counts toward eligible points balance
+        self._add_points(150, "ev_hist_streak", event_type="STREAK_BONUS")
+        w = self.mkt.get_coin_wallet(self.account)
+        self.assertEqual(w["current_eligible_points_balance"], 150)
+        self.assertEqual(w["available_coins"], 1)
+
+        # New STREAK_BONUS award is rejected by ScoringEngine
+        from core.models import ScoreEventType
+        award = self.scoring.record_score_event(
+            date="2026-12-17",
+            event_type=ScoreEventType.STREAK_BONUS.value,
+            points=5,
+            device_id="windows_pc",
+            description="7-day streak bonus",
+        )
+        self.assertFalse(award["awarded"])
+        self.assertEqual(award["points"], 0)
+        self.assertIn("disabled", award["reason"].lower())
+
+        # Analytics achievements exclude 7_DAY_STREAK and streak_metrics reports 0
+        analytics = self.scoring.get_analytics_and_reports("2026-12-17")
+        codes = {a["code"] for a in analytics["achievements"]}
+        self.assertNotIn("7_DAY_STREAK", codes)
+        streaks = self.scoring.calculate_streak_metrics()
+        self.assertEqual(streaks["current_streak"], 0)
+        self.assertEqual(streaks["longest_streak"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,23 @@ import { ModalDialog } from "./forest/ModalDialog";
 import { extractStructuredFields, formatStructuredRecord } from "./forest/recordFormatters";
 import "./forest/pages.css";
 
+type GymHeartSummary = {
+  weeklyIncludedHearts: number;
+  usedWeeklyHearts: number;
+  remainingWeeklyHearts: number;
+  availablePurchasedHearts: number;
+  lifetimePurchasedHearts: number;
+  lifetimePurchasedHeartsConsumed: number;
+  totalAvailableHearts: number;
+  lastResetWeekKey?: string;
+};
+
+type ExtendedChildDataResponse = ChildDataResponse & {
+  summary: ChildDataResponse["summary"] & {
+    gymHearts?: GymHeartSummary | null;
+  };
+};
+
 type CategoryTab = {
   id: string;
   label: string;
@@ -79,7 +96,7 @@ export default function LinkedStudentDashboard({
   const [category, setCategory] = useState(categoryOverride || "overview");
   const [activityFilter, setActivityFilter] = useState("all");
   const [dateFilter, setDateFilter] = useState("");
-  const [data, setData] = useState<ChildDataResponse | null>(null);
+  const [data, setData] = useState<ExtendedChildDataResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -112,7 +129,7 @@ export default function LinkedStudentDashboard({
           category,
         });
         if (dateFilter.trim()) params.set("date", dateFilter.trim());
-        const res = await api<ChildDataResponse>(`/api/parent-data?${params.toString()}`, token);
+        const res = await api<ExtendedChildDataResponse>(`/api/parent-data?${params.toString()}`, token);
         setData(res);
       } catch (e) {
         if (!silent) {
@@ -189,6 +206,60 @@ export default function LinkedStudentDashboard({
   };
 
   const summary = data?.summary;
+  const fallbackGymDoc =
+    (data?.collections?.workouts || []).find(
+      (d) =>
+        d.id === "gym_heart_inventory_current" ||
+        d.entity_table === "gym_heart_inventory" ||
+        typeof d.weekly_included_hearts === "number" ||
+        typeof d.available_purchased_hearts === "number",
+    ) ||
+    (data?.collections?.coins_rewards || []).find(
+      (d) =>
+        d.id === "gym_heart_inventory_current" ||
+        d.entity_table === "gym_heart_inventory" ||
+        typeof d.weekly_included_hearts === "number",
+    ) ||
+    null;
+
+  const gymHearts: GymHeartSummary | null =
+    summary?.gymHearts ??
+    (fallbackGymDoc
+      ? {
+          weeklyIncludedHearts: Number(fallbackGymDoc.weekly_included_hearts ?? 3),
+          usedWeeklyHearts: Number(fallbackGymDoc.used_weekly_hearts ?? 0),
+          remainingWeeklyHearts: Number(
+            fallbackGymDoc.remaining_weekly_hearts ??
+              Math.max(
+                0,
+                Number(fallbackGymDoc.weekly_included_hearts ?? 3) -
+                  Number(fallbackGymDoc.used_weekly_hearts ?? 0),
+              ),
+          ),
+          availablePurchasedHearts: Number(
+            fallbackGymDoc.available_purchased_hearts ?? fallbackGymDoc.purchased_hearts ?? 0,
+          ),
+          lifetimePurchasedHearts: Number(fallbackGymDoc.lifetime_purchased_hearts ?? 0),
+          lifetimePurchasedHeartsConsumed: Number(
+            fallbackGymDoc.lifetime_purchased_hearts_consumed ?? 0,
+          ),
+          totalAvailableHearts: Number(
+            fallbackGymDoc.total_available_hearts ??
+              Math.max(
+                0,
+                Number(fallbackGymDoc.weekly_included_hearts ?? 3) -
+                  Number(fallbackGymDoc.used_weekly_hearts ?? 0),
+              ) +
+                Number(
+                  fallbackGymDoc.available_purchased_hearts ?? fallbackGymDoc.purchased_hearts ?? 0,
+                ),
+          ),
+          lastResetWeekKey: String(
+            fallbackGymDoc.last_reset_week_key || fallbackGymDoc.last_reset_week || "",
+          ),
+        }
+      : null);
+
   const rawRecords = data?.records || [];
   const filteredRecords =
     category === "activity-feed" && activityFilter !== "all"
@@ -423,6 +494,29 @@ export default function LinkedStudentDashboard({
             <StatusPill tone="warning">Pending / Review: {proofCounts.pending}</StatusPill>
             <StatusPill tone="danger">Rejected: {proofCounts.rejected}</StatusPill>
             <StatusPill tone="neutral">Processed: {rows.length}</StatusPill>
+          </div>
+        </div>
+      )}
+
+      {gymHearts && (category === "overview" || category === "coins" || category === "workouts") && (
+        <div className="sr-card sr-proof-stats">
+          <span className="sr-eyebrow">GYM MODE HEART INVENTORY</span>
+          <div className="sr-proof-counts">
+            <StatusPill tone="success">
+              Weekly Free: {gymHearts.remainingWeeklyHearts}/{gymHearts.weeklyIncludedHearts}
+            </StatusPill>
+            <StatusPill tone="info">
+              Purchased Available: {gymHearts.availablePurchasedHearts}
+            </StatusPill>
+            <StatusPill tone="neutral">
+              Lifetime Purchased: {gymHearts.lifetimePurchasedHearts}
+            </StatusPill>
+            <StatusPill tone="neutral">
+              Purchased Consumed: {gymHearts.lifetimePurchasedHeartsConsumed}
+            </StatusPill>
+            <StatusPill tone="success">
+              Total Hearts: {gymHearts.totalAvailableHearts}
+            </StatusPill>
           </div>
         </div>
       )}

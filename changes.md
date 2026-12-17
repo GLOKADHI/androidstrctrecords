@@ -584,3 +584,19 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - **Tests Run**:
   - `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.FirestoreInlineEvidenceCodecTest" --tests "com.strictrecords.app.WakeUpInlineFallbackPipelineTest" --tests "com.strictrecords.app.SwarmUploadProgressPanelTest" :app:assembleDebug --offline --no-daemon`: **28/29 passed**, `:app:assembleDebug` **BUILD SUCCESSFUL** (`scenario3_appRestartReconciliation_restoresProgressAndReconcilesWithoutDuplicates` at `WakeUpInlineFallbackPipelineTest.kt:507` still fails with `expected:<UPLOADING_WRITING_EVIDENCE> but was:<PREPARING_EVIDENCE>`).
 - **Status**: `Tested`, `In Progress` (1 test in `WakeUpInlineFallbackPipelineTest` remains).
+
+---
+
+## 2026-12-17 20:25 IST — Hourly College Attendance, Playback Detection, Gym Heart Marketplace & Streak Milestone Removal
+- **Branch / Remote**: `main` -> `cloud/main`
+- **Features Implemented**:
+  - **R1 — Hourly College Attendance Checkpoint**: Added `CollegeCheckpointManager.kt`, `CollegeCheckpointWorker.kt`, `AppForegroundTracker.kt`, and `CollegeCheckpointTest.kt`, plus `CollegeAttendanceManager.kt`, `StrictRecordsBootReceiver.kt`, `WakeUpAlarmReceiver.kt`, and `core/college_attendance_engine.py` / `core/college_attendance_api.py` updates for persistent 60-minute hourly checkpoints, foreground in-app popups, background notifications, and idempotent checkpoint IDs.
+  - **R2 — Music & Video Playback Timer**: Updated `CollegeMusicPassManager.kt`, `TravelModeManager.kt`, `BackgroundMusicRestrictionManager.kt`, `MediaRestrictionPolicyEngine.kt`, `StrictMediaNotificationListener.kt`, `StrictEnforcementService.kt`, and added `MediaAccessProbe.kt` for `MediaSessionManager` / `PlaybackState` detection, monotonic elapsed-time accounting, and midnight-only daily reset.
+  - **R3 — Gym Mode Heart Marketplace**: Updated `core/coins_marketplace_engine.py`, `core/marketplace_api.py`, `core/gym_mode_engine.py`, `core/gym_commitment_manager.py`, `admin/server/childDataService.ts`, and `admin/src/LinkedStudentDashboard.tsx` for atomic 3-coin heart purchases, separate weekly vs. purchased heart inventory, and Monday-reset preservation.
+  - **R4 — Streak Milestone Removal**: Removed active streak milestone UI, award calculations, and background triggers across `core/scoring_engine.py`, `core/ui_dashboard.py`, `core/strictbot.py`, `core/server.py`, `admin/src/forest/recordFormatters.ts`, `shared/product_policy.json`, and `core/product_policy.py` while preserving historical records.
+- **Tests Executed**:
+  - **Android**: `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.CollegeCheckpointTest" --tests "com.strictrecords.app.BackgroundMusicRestrictionTest" --tests "com.strictrecords.app.TravelAndCollegeMusicPassTest" :app:assembleDebug --offline --no-daemon` — **BUILD SUCCESSFUL** (all selected tests passed).
+  - **Admin Portal**: `cd admin ; npm run build` (`tsc -b && vite build`) — **PASSED**.
+  - **Python**: `python -m pytest tests/test_coins_marketplace.py tests/test_college_attendance_prebook_and_validation.py tests/test_gym_mode_engine.py tests/test_gym_routine_ui.py tests/test_r1_r3_r4_acceptance.py` — **32/33 passed** (`test_gym_routine_ui.py::GymRoutineUiContractTest::test_feature_is_inside_existing_settings` failed due to a nested `</section>` tag inside `page-settings`).
+- **Remaining Platform Limitations**:
+  - Physical-device third-party app playback (Spotify, Samsung Music), lock-screen accounting, and exact `AlarmManager` delivery timing under OEM Doze/battery optimization were verified via unit tests and code inspection rather than live hardware execution.

@@ -197,6 +197,54 @@ export async function fetchAuthorizedChildCategory(params: {
 
   const pointsRows = bucketed.points_transactions || [];
   const coinsRows = bucketed.coins_rewards || [];
+  let workoutsRows = bucketed.workouts || [];
+  if (!workoutsRows.length && (catKey === "overview" || catKey === "coins") && link.expandedScopes.has("workouts:read")) {
+    workoutsRows = await readWorkspaceCollection(params.db, link.childUid, "workouts", undefined, 40);
+  }
+  const gymInvDoc =
+    workoutsRows.find(
+      (d) =>
+        d.id === "gym_heart_inventory_current" ||
+        d.entity_table === "gym_heart_inventory" ||
+        typeof d.weekly_included_hearts === "number" ||
+        typeof d.available_purchased_hearts === "number",
+    ) ||
+    coinsRows.find(
+      (d) =>
+        d.id === "gym_heart_inventory_current" ||
+        d.entity_table === "gym_heart_inventory" ||
+        typeof d.weekly_included_hearts === "number",
+    ) ||
+    null;
+
+  const gymHearts = gymInvDoc
+    ? (() => {
+        const weeklyIncluded = Number(gymInvDoc.weekly_included_hearts ?? 3);
+        const usedWeekly = Number(gymInvDoc.used_weekly_hearts ?? 0);
+        const remainingWeekly = Number(
+          gymInvDoc.remaining_weekly_hearts ?? Math.max(0, weeklyIncluded - usedWeekly),
+        );
+        const availablePurchased = Number(
+          gymInvDoc.available_purchased_hearts ?? gymInvDoc.purchased_hearts ?? 0,
+        );
+        const lifetimePurchased = Number(gymInvDoc.lifetime_purchased_hearts ?? 0);
+        const lifetimeConsumed = Number(gymInvDoc.lifetime_purchased_hearts_consumed ?? 0);
+        const totalAvailable = Number(
+          gymInvDoc.total_available_hearts ?? remainingWeekly + availablePurchased,
+        );
+        return {
+          weeklyIncludedHearts: weeklyIncluded,
+          usedWeeklyHearts: usedWeekly,
+          remainingWeeklyHearts: remainingWeekly,
+          availablePurchasedHearts: availablePurchased,
+          lifetimePurchasedHearts: lifetimePurchased,
+          lifetimePurchasedHeartsConsumed: lifetimeConsumed,
+          totalAvailableHearts: totalAvailable,
+          lastResetWeekKey: String(gymInvDoc.last_reset_week_key || gymInvDoc.last_reset_week || ""),
+        };
+      })()
+    : null;
+
   const confirmedBalance = profileDoc?.confirmed_score ?? null;
   const provisionalPoints = pointsRows
     .filter((r) => String(r.ledger_state || "").toUpperCase() === "PROVISIONAL")
@@ -222,6 +270,7 @@ export async function fetchAuthorizedChildCategory(params: {
       profileDoc?.daily_productivity_pct ??
       null,
     deviceCount: devices.length,
+    gymHearts,
   };
 
   return {

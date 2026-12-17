@@ -691,7 +691,12 @@ def activate_gym_mode_directly(
             if win_state == "ENFORCED"
             else "Windows PC is offline; enforcement queued for sync."
         )
-        reason = f"Gym Mode is already active (session {act.get('session_id')}). Spotify & Samsung Music unlocked until 8:30 PM cutoff ({lives_balance}/3 lives). {win_note}"
+        weekly_rem = gym_state.get("remaining_weekly_hearts", lives_balance)
+        purchased_avail = gym_state.get("available_purchased_hearts", 0)
+        reason = (
+            f"Gym Mode is already active (session {act.get('session_id')}). Spotify & Samsung Music unlocked until 8:30 PM cutoff "
+            f"({lives_balance} hearts: {weekly_rem}/3 weekly, {purchased_avail} purchased). {win_note}"
+        )
         return {
             "success": True,
             "approval_status": "ACTIVATED",

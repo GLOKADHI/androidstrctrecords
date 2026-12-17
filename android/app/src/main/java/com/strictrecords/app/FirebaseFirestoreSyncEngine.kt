@@ -274,7 +274,6 @@ object FirebaseFirestoreSyncEngine {
         val db = StrictRecordsLocalDb.getInstance(app)
         val today = db.nowDate()
         val score = db.getScore(today, false)
-        val streak = db.calculateStreakDays(false)
         val gen = db.getLocalLedgerGeneration(false)
         val deviceId = resolveDeviceId(db)
         val studentEmail = FirebaseAuthManager.currentUserEmail(app).trim().lowercase()
@@ -283,7 +282,6 @@ object FirebaseFirestoreSyncEngine {
         val payload = JSONObject().apply {
             put("confirmed_score", score)
             put("score_date", today)
-            put("streak_days", streak)
             put("ledger_generation", gen)
             put("points_ledger_generation", gen)
             if (studentEmail.isNotBlank()) put("student_email", studentEmail)
@@ -1443,9 +1441,6 @@ object FirebaseFirestoreSyncEngine {
                     val s = prof.optInt("confirmed_score", 0).toString()
                     db.setConfigValue("server_verified_points", s, syncToCloud = false)
                     db.setConfigValue("server_shared_score", s, syncToCloud = false)
-                }
-                if (prof.has("streak_days")) {
-                    db.setConfigValue("server_streak_days", prof.optInt("streak_days", 0).toString(), syncToCloud = false)
                 }
             }
         }

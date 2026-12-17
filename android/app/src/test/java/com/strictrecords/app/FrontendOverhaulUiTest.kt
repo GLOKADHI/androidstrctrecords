@@ -234,7 +234,6 @@ class FrontendOverhaulUiTest {
             levelTitle = "Strict Steward",
             score = 84,
             hoursCompleted = 6,
-            streakDays = 5,
             isAdminMode = false,
             isDeviceRegistered = true,
             configuredEarbuds = "Galaxy Buds2 Pro",

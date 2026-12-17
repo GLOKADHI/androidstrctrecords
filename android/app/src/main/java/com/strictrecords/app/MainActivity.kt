@@ -408,7 +408,6 @@ class MainActivity : Activity() {
 
     // Image 1 Dashboard live references
     private var headerClockPill: TextView? = null
-    private var headerStreakLabel: TextView? = null
     private var headerTitleLabel: TextView? = null
     private var headerSubLabel: TextView? = null
     private var heroTimePill: TextView? = null
@@ -935,6 +934,8 @@ class MainActivity : Activity() {
                 AiServiceHealthManager.synchronizeConfigWithBackend(applicationContext, force = false)
                 AccessibilityGraceManager.checkAccessibilityState(applicationContext, forceRescheduleAlarm = true)
                 UsageAccessMonitor.reconcile(applicationContext)
+                runCatching { CollegeCheckpointManager.reconcile(applicationContext, triggerNotifications = true, evaluateGps = true) }
+                runCatching { CollegeCheckpointManager.syncPendingSessionsAsync(applicationContext) }
                 runCatching { db.reconcileValidatedSubmissions(db.nowDate()) }
                 runCatching { EvidencePipelineRepository.reconcileOnStartup(applicationContext) }
                 PersistentUploadQueueManager.triggerQueueProcessingAsync(applicationContext)
@@ -958,7 +959,12 @@ class MainActivity : Activity() {
             }
             activeHourlyCheckInUiCallback?.invoke()
         }
-        uiHandler.post { if (screenResumed) checkAutoPromptOnLaunch() }
+        uiHandler.post {
+            if (screenResumed) {
+                checkAutoPromptOnLaunch()
+                runCatching { CollegeCheckpointManager.consumePendingForegroundPromptIfAny(this) }
+            }
+        }
     }
 
     private var hasAutoPromptedOnLaunch = false
@@ -1192,7 +1198,7 @@ class MainActivity : Activity() {
                             }
                         }
                         val activityState = activitiesForPreflight.joinToString("|") { "${it.activityId}:${it.status}:${it.scheduleVersion}" }
-                        val newHash = "${db.getScore(today, isDevMode)}_${db.calculateStreakDays(isDevMode)}_${db.getRemoteAppLocks()}_${routineGate}_${activityState}_$ok"
+                        val newHash = "${db.getScore(today, isDevMode)}_${db.getRemoteAppLocks()}_${routineGate}_${activityState}_$ok"
                         runOnUiThread {
                             if (isFinishing || isDestroyed || !screenResumed) return@runOnUiThread
                             if (::headerSyncDot.isInitialized) {
@@ -3633,7 +3639,6 @@ class MainActivity : Activity() {
             else -> "Overview"
         }
         headerSubLabel?.text = if (isAdminMode) "ADMIN ACTIVE" else if (isDevMode) "DEV ACTIVE" else "STRICT ACTIVE"
-        headerStreakLabel?.text = "${st.optInt("streak_days", 0)}D"
 
         tropicalBackdrop?.applyScene(sceneForActiveTab())
         refreshHeaderThemeColors()
@@ -4034,7 +4039,6 @@ class MainActivity : Activity() {
             }
             "REWARDS" -> {
                 val verifiedScore = st.optInt("verified_points", score).coerceAtMost(100)
-                val currentStreak = st.optInt("streak_days", 0).coerceAtLeast(0)
                 val configuredPrivileges = DisciplineScoringRules.CONFIGURED_RESTRICTED_APPS.distinctBy { it.displayName }.sortedBy { it.requiredScore }
                 val remoteLocks = db.getRemoteAppLocks()
                 val nextPrivilege = configuredPrivileges.firstOrNull { privilege ->
@@ -4044,13 +4048,11 @@ class MainActivity : Activity() {
                     ).isRestricted
                     !unlocked
                 }
-                val nextMilestone = listOf(7, 14, 30).firstOrNull { currentStreak < it }
                 val pointsNeeded = nextPrivilege?.let { (it.requiredScore - verifiedScore).coerceAtLeast(0) }
                 panel.addView(TextView(this).apply {
                     text = when {
                         nextPrivilege != null -> "$pointsNeeded verified points to reach ${nextPrivilege.displayName}."
-                        nextMilestone != null -> "Keep your $currentStreak-day streak moving toward the $nextMilestone-day milestone."
-                        else -> "All configured privilege thresholds and streak milestones are reached."
+                        else -> "All configured privilege thresholds are reached."
                     }
                     textSize = 11f
                     setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
@@ -4083,7 +4085,7 @@ class MainActivity : Activity() {
                     panel.addView(progressRow)
                 } else {
                     panel.addView(TextView(this).apply {
-                        text = "Current streak: $currentStreak days"
+                        text = "Verified score: $verifiedScore / 100 pts"
                         textSize = 13f
                         setTypeface(typeface, Typeface.BOLD)
                         setTextColor(Color.parseColor(CLR_GREEN))
@@ -5131,11 +5133,18 @@ class MainActivity : Activity() {
             it.category == VerifiedPlacesManager.PlaceCategory.COLLEGE
         }
         val nowElapsedForPass = android.os.SystemClock.elapsedRealtime()
+        val nowWallForPass = System.currentTimeMillis()
         val collegePass = CollegeMusicPassManager.getOrRolloverTodayPass(
             context = this,
-            nowWallMs = System.currentTimeMillis(),
+            nowWallMs = nowWallForPass,
             nowElapsedMs = nowElapsedForPass
         )
+        val collegeMusicUi = runCatching {
+            CollegeMusicPassManager.getUiState(this, nowWallForPass, nowElapsedForPass)
+        }.getOrNull()
+        val collegeCheckpointSnap = runCatching {
+            CollegeCheckpointManager.getStatusSnapshot(this, todayDateStr, db.authoritativeNowMs())
+        }.getOrNull()
 
         contentContainer.addView(
             HomeDashboardUi.buildCollegeAttendanceQuickCard(
@@ -5145,11 +5154,15 @@ class MainActivity : Activity() {
                     hasLocationPermission = hasLocPerm,
                     isChecking = collegeLocationChecking,
                     lastFix = curCollegeFix,
-                    musicPass = collegePass,
-                    remainingSeconds = collegePass.remainingSeconds(nowElapsedForPass),
+                    musicPass = collegeMusicUi?.pass ?: collegePass,
+                    remainingSeconds = collegeMusicUi?.remainingSeconds ?: collegePass.remainingSeconds(nowElapsedForPass),
                     pendingSyncCount = pendingPlacesSync,
                     lastVerificationSummary = lastVerObj,
-                    isRetryingSync = collegePlaceSyncRetrying
+                    isRetryingSync = collegePlaceSyncRetrying,
+                    checkpointSnapshot = collegeCheckpointSnap,
+                    mediaAccessStatus = collegeMusicUi?.mediaAccessStatus ?: collegePass.mediaAccessStatus,
+                    nextMidnightResetLabel = collegeMusicUi?.nextMidnightResetLabel ?: CollegeMusicPassManager.nextMidnightResetLabel(this),
+                    playbackStateOverride = collegeMusicUi?.playbackState
                 ),
                 onVerifyCollegeLocation = {
                     val targetCollege = registeredCollege ?: return@buildCollegeAttendanceQuickCard
@@ -5184,6 +5197,13 @@ class MainActivity : Activity() {
                             }.getOrDefault(false)
                             when (fix.status) {
                                 VerifiedPlacesManager.GlobalLocationStatus.VERIFIED -> {
+                                    runCatching {
+                                        CollegeCheckpointManager.startOrResumeSession(
+                                            context = this,
+                                            placeId = targetCollege.placeId,
+                                            placeName = targetCollege.placeName
+                                        )
+                                    }
                                     val updatedPass = CollegeMusicPassManager.onCollegeLocationVerified(
                                         context = this,
                                         collegePlaceId = targetCollege.placeId,
@@ -5192,13 +5212,21 @@ class MainActivity : Activity() {
                                     )
                                     BackgroundMusicRestrictionManager.onRestrictionStateChanged(this, "college_location_verified")
                                     val msg = if (higherLock || updatedPass.state != CollegeMusicPassManager.PassState.MUSIC_UNLOCKED) {
-                                        "College verified, but Music Pass paused (${updatedPass.pauseReason.ifBlank { "Strict/Exam lock active" }})."
+                                        "College verified & hourly checkpoints active; Music Pass paused (${updatedPass.pauseReason.ifBlank { "Strict/Exam lock active" }})."
                                     } else {
-                                        "College location verified! 120-min Music Pass active."
+                                        "College location verified! Hourly checkpoints & 120-min Music Pass active."
                                     }
                                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                                 }
                                 VerifiedPlacesManager.GlobalLocationStatus.OUTSIDE_REGISTERED_GEOFENCE -> {
+                                    runCatching {
+                                        CollegeCheckpointManager.updateGpsState(
+                                            context = this,
+                                            authorized = false,
+                                            reason = "OUTSIDE_CONFIRMED_COLLEGE",
+                                            isBriefJitter = false
+                                        )
+                                    }
                                     CollegeMusicPassManager.pausePass(
                                         context = this,
                                         reason = fix.explanation.ifBlank { "Outside registered college geofence" },
@@ -5258,9 +5286,43 @@ class MainActivity : Activity() {
                             if (activeTab == "HOME") refreshUi()
                         }
                     }
+                },
+                onSubmitCheckpoint = {
+                    collegeCheckpointSnap?.let { launchCollegeCheckpointCapture(it) }
+                },
+                onGrantNotificationAccess = {
+                    runCatching {
+                        startActivity(
+                            Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
                 }
             )
         )
+
+        if (TravelModeManager.getConfig(this).enabled || TravelModeManager.getActiveSession(this) != null) {
+            contentContainer.addView(
+                TravelModeManager.buildTravelModeCard(
+                    context = this,
+                    onConfigure = {
+                        activeTab = "PROFILE"
+                        refreshUi()
+                    },
+                    onEndOrCheck = {
+                        val activeTravel = TravelModeManager.getActiveSession(this)
+                        if (activeTravel?.status == TravelModeManager.SessionStatus.ACTIVE) {
+                            TravelModeManager.endSessionByUser(this)
+                            BackgroundMusicRestrictionManager.onRestrictionStateChanged(this, "travel_ended_by_user")
+                            refreshUi()
+                        } else {
+                            homeLastGpsCheckMs = 0L
+                            refreshUi()
+                        }
+                    }
+                )
+            )
+        }
 
         // ════════════════════════════════════════════════════════
         // 3B. GLOBAL LOCATION & VERIFIED PLACES (CENTRAL REGISTRY)
@@ -5286,6 +5348,13 @@ class MainActivity : Activity() {
                             val higherLock = runCatching {
                                 db.isStrictSessionActive() || ExamProtectionManager.isSuspended(this)
                             }.getOrDefault(false)
+                            runCatching {
+                                CollegeCheckpointManager.startOrResumeSession(
+                                    context = this,
+                                    placeId = passiveCollege.placeId,
+                                    placeName = passiveCollege.placeName
+                                )
+                            }
                             CollegeMusicPassManager.onCollegeLocationVerified(
                                 context = this,
                                 collegePlaceId = passiveCollege.placeId,
@@ -6331,6 +6400,7 @@ class MainActivity : Activity() {
             onQuickBookOfficialEvent = { showOfficialEventBookingDialog() },
             onOpenMovieBookingDetails = { booking -> showMovieBookingDetailsDialog(booking) },
             onOpenEventAudit = { ev -> showEventAudit(ev) },
+            onSubmitCollegeCheckpoint = { cpSnap -> launchCollegeCheckpointCapture(cpSnap) },
             onBindCountdownViews = { _, countdownLabel, _, _ ->
                 // Bind only the numeric countdown label so periodic ticks stay live
                 // without overwriting the refined tropical badge/title/button styling.
@@ -9804,7 +9874,6 @@ class MainActivity : Activity() {
             levelTitle = levelTitle,
             score = score,
             hoursCompleted = st.optInt("hourly_completed", 0),
-            streakDays = st.optInt("streak_days", 0),
             isAdminMode = isAdminMode,
             isDeviceRegistered = db.isDeviceRegistered(),
             configuredEarbuds = db.getEarbudsConfig(),
@@ -12154,6 +12223,7 @@ class MainActivity : Activity() {
             val returnedContext = data.getStringExtra(LocationEvidenceCaptureActivity.EXTRA_RESULT_CONTEXT).orEmpty().uppercase(Locale.US)
             val routedPurpose = when (returnedContext) {
                 "COLLEGE_ATTENDANCE", "EXAM_ATTENDANCE" -> "COLLEGE_CLAIM"
+                "COLLEGE_HOURLY_CHECKPOINT" -> "COLLEGE_HOURLY_CHECKPOINT"
                 "GYM" -> "GYM"
                 "TRAVEL" -> "TRAVEL"
                 else -> pendingPhotoPurpose
@@ -12372,6 +12442,7 @@ class MainActivity : Activity() {
     ) {
         val route = when (evidenceContext?.uppercase(Locale.US)) {
             "COLLEGE_ATTENDANCE", "EXAM_ATTENDANCE" -> "COLLEGE_CLAIM"
+            "COLLEGE_HOURLY_CHECKPOINT" -> "COLLEGE_HOURLY_CHECKPOINT"
             "GYM" -> "GYM"
             "TRAVEL" -> "TRAVEL"
             null, "" -> pendingPhotoPurpose
@@ -12431,6 +12502,27 @@ class MainActivity : Activity() {
             } else {
                 Toast.makeText(this, "None of the selected files were valid images.", Toast.LENGTH_LONG).show()
             }
+            return
+        }
+        if (route == "COLLEGE_HOURLY_CHECKPOINT") {
+            val validPhotos = list.filter { isValidProofImage(it.first) }
+            if (validPhotos.isEmpty()) {
+                Toast.makeText(this, "Valid photo evidence is required to complete the checkpoint.", Toast.LENGTH_LONG).show()
+                return
+            }
+            val cpSnap = CollegeCheckpointManager.getStatusSnapshot(this)
+            val cpId = cpSnap.currentCheckpoint?.checkpointId.orEmpty()
+            val evidenceRef = "ev_col_chk_${cpId.ifBlank { System.currentTimeMillis().toString() }}"
+            CollegeCheckpointManager.completeCheckpoint(
+                context = this,
+                sessionId = cpSnap.session?.sessionId,
+                checkpointId = cpId.takeIf { it.isNotBlank() },
+                evidenceId = evidenceRef,
+                submissionStatus = CollegeCheckpointManager.CP_SUBMITTED,
+                approvedPoints = 0
+            )
+            Toast.makeText(this, "College checkpoint submitted for review. Next 60-minute interval started.", Toast.LENGTH_LONG).show()
+            refreshUi()
             return
         }
         if (route == "COLLEGE_CLAIM") {
@@ -17921,6 +18013,23 @@ class MainActivity : Activity() {
                     "Attached $name · text extracted; campus and date will be checked."
                 }
             }
+    }
+
+    private fun launchCollegeCheckpointCapture(snapshot: CollegeCheckpointManager.CollegeSessionUiSnapshot) {
+        val cp = snapshot.currentCheckpoint
+        if (!snapshot.hasActiveSession || cp == null) {
+            Toast.makeText(this, "Verify your college location first to start hourly checkpoints.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val capIntent = Intent(this, LocationEvidenceCaptureActivity::class.java).apply {
+            putExtra(LocationEvidenceCaptureActivity.EXTRA_PLACE_ID, snapshot.placeId)
+            putExtra(LocationEvidenceCaptureActivity.EXTRA_ACTIVITY_TYPE, "COLLEGE_CHECKPOINT")
+            putExtra(LocationEvidenceCaptureActivity.EXTRA_ACTIVITY_ID, cp.checkpointId)
+            putExtra(LocationEvidenceCaptureActivity.EXTRA_REQUIRED_PHOTOS, 2)
+            putExtra(LocationEvidenceCaptureActivity.EXTRA_EVIDENCE_CONTEXT, "COLLEGE_HOURLY_CHECKPOINT")
+        }
+        pendingPhotoPurpose = "COLLEGE_HOURLY_CHECKPOINT"
+        startActivityForResult(capIntent, LocationEvidenceCaptureActivity.REQUEST_CODE)
     }
 
     private fun showCollegeEvidenceDialog() {
@@ -24907,6 +25016,22 @@ class MainActivity : Activity() {
                     Toast.makeText(this, "Hourly checkpoint already submitted (${occurrence.status}).", Toast.LENGTH_SHORT).show()
                 } else {
                     showHourlySubmissionDialog(occurrence)
+                }
+            }
+            return
+        }
+        if (openModal == "COLLEGE_CHECKPOINT") {
+            activeTab = "HOME"
+            window?.decorView?.post {
+                if (!screenResumed || isFinishing || isDestroyed) return@post
+                refreshUi()
+                val cpSnap = CollegeCheckpointManager.getStatusSnapshot(this)
+                if (cpSnap.hasActiveSession && cpSnap.currentCheckpoint != null) {
+                    CollegeCheckpointPromptDialog.show(this, cpSnap) { snap ->
+                        launchCollegeCheckpointCapture(snap)
+                    }
+                } else {
+                    Toast.makeText(this, "No active college checkpoint session.", Toast.LENGTH_SHORT).show()
                 }
             }
             return

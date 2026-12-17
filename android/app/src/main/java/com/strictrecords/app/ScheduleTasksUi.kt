@@ -52,6 +52,7 @@ object ScheduleTasksUi {
         val onQuickBookOfficialEvent: () -> Unit = {},
         val onOpenMovieBookingDetails: (JSONObject) -> Unit = {},
         val onOpenEventAudit: (JSONObject) -> Unit = {},
+        val onSubmitCollegeCheckpoint: (CollegeCheckpointManager.CollegeSessionUiSnapshot) -> Unit = {},
         val onBindCountdownViews: (statusBadge: TextView, countdownLabel: TextView, titleLabel: TextView, actionBtn: TextView) -> Unit = { _, _, _, _ -> },
         val onBindTrackProgressBar: (ProgressBar) -> Unit = {}
     )
@@ -833,6 +834,10 @@ object ScheduleTasksUi {
         val canSkipGym = gymOccurrence != null && !gymSkipped &&
             gymOccurrence.status !in listOf("VERIFIED", "COMPLETED", "MISSED", "CLOSED", "EXPIRED")
 
+        val collegeCheckpoint = runCatching {
+            CollegeCheckpointManager.getStatusSnapshot(context, reportDate, nowMs)
+        }.getOrNull()
+
         return ScheduleTasksState.Snapshot(
             overview = overview,
             nextAction = nextAction,
@@ -844,7 +849,8 @@ object ScheduleTasksUi {
             initialFilter = ScheduleTasksState.ProtocolFilter.fromKey(currentFilterKey),
             canSkipGym = canSkipGym,
             gymSkipPending = gymSkipState == "PENDING",
-            gymSkipActivityId = gymOccurrence?.activityId
+            gymSkipActivityId = gymOccurrence?.activityId,
+            collegeCheckpoint = collegeCheckpoint
         )
     }
 
@@ -879,6 +885,12 @@ object ScheduleTasksUi {
 
         // ── 2. NEXT ACTION PANEL ─────────────────────────────────────────────
         root.addView(buildNextActionSection(context, pal, snapshot.nextAction, snapshot.timeline, callbacks))
+
+        // ── 2B. COLLEGE HOURLY CHECKPOINT STATUS (IF ACTIVE OR RECORDED) ─────
+        val cpSnap = snapshot.collegeCheckpoint
+        if (cpSnap != null && (cpSnap.hasActiveSession || cpSnap.checkpoints.isNotEmpty())) {
+            root.addView(buildCollegeCheckpointSection(context, pal, cpSnap, callbacks))
+        }
 
         // ── 3. WAKE-UP VERIFICATION (COMPACT) ────────────────────────────────
         root.addView(buildWakeUpSection(context, pal, snapshot.wakeUp, isCompact, callbacks))
@@ -2357,5 +2369,104 @@ object ScheduleTasksUi {
 
         wrapper.addView(listBox)
         return wrapper
+    }
+
+    private fun buildCollegeCheckpointSection(
+        context: Context,
+        pal: EverydayTropicalTheme.TropicalPalette,
+        cpSnap: CollegeCheckpointManager.CollegeSessionUiSnapshot,
+        callbacks: Callbacks
+    ): View {
+        fun dp(v: Int) = ScheduleTasksComponents.dp(context, v)
+        val isPaused = cpSnap.statusLabel == CollegeCheckpointManager.STATUS_PAUSED_GPS_SUSPENDED
+        val isActive = cpSnap.statusLabel == CollegeCheckpointManager.STATUS_ACTIVE && cpSnap.currentCheckpoint != null
+        val tone = when {
+            isActive -> ScheduleTasksState.StatusTone.SUCCESS
+            isPaused -> ScheduleTasksState.StatusTone.WARNING
+            else -> ScheduleTasksState.StatusTone.NEUTRAL
+        }
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "section_college_checkpoints"
+            background = ScheduleTasksComponents.createPlannerSurface(
+                context,
+                pal,
+                radiusDp = 18,
+                accentBorderColor = if (isActive) Color.parseColor(pal.green) else null
+            )
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+
+        val head = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+        }
+        titleCol.addView(TextView(context).apply {
+            text = "COLLEGE HOURLY CHECKPOINTS"
+            textSize = 11f
+            letterSpacing = 0.07f
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(pal.green))
+        })
+        titleCol.addView(TextView(context).apply {
+            text = cpSnap.placeName.ifBlank { "Registered College" }
+            textSize = 15.5f
+            typeface = EverydayTropicalTheme.serifBold(context)
+            tag = "editorial_serif"
+            setTextColor(Color.parseColor(pal.textPrimary))
+        })
+        head.addView(titleCol)
+        head.addView(
+            ScheduleTasksComponents.createStatusPill(
+                context,
+                pal,
+                cpSnap.statusLabel.replace('_', ' '),
+                tone
+            )
+        )
+        card.addView(head)
+
+        val intervalText = cpSnap.currentCheckpoint?.let { "Interval #${it.checkpointIndex}" }
+            ?: "Session ${cpSnap.statusLabel.lowercase(Locale.US)}"
+        val missedSuffix = if (cpSnap.missedCount > 0) " · ${cpSnap.missedCount} missed" else ""
+        card.addView(TextView(context).apply {
+            text = "$intervalText · Next due: ${cpSnap.formattedCountdown}\nCompleted: ${cpSnap.completedCount}$missedSuffix · Evidence: ${cpSnap.pendingEvidenceState}"
+            textSize = 12.5f
+            typeface = EverydayTropicalTheme.sansRegular(context)
+            setTextColor(Color.parseColor(pal.textSecondary))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = if (isActive) dp(10) else 0 }
+        })
+
+        if (isActive) {
+            card.addView(
+                ScheduleTasksComponents.createPrimaryActionButton(
+                    context = context,
+                    palette = pal,
+                    label = "Submit Checkpoint",
+                    urgent = false
+                ) {
+                    callbacks.onSubmitCollegeCheckpoint(cpSnap)
+                }.apply {
+                    tag = "tasks_submit_college_checkpoint_btn"
+                }
+            )
+        }
+        return card
     }
 }

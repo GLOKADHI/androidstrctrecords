@@ -313,6 +313,7 @@ class StrictEnforcementService : Service() {
         // Schedule alarms once at startup (never in a 15-second loop)
         try {
             WakeUpAlarmReceiver.scheduleHourlyWindows(this)
+            CollegeCheckpointScheduler.reconcile(this)
         } catch (_: Exception) {}
 
         startEnforcementLoop()
@@ -739,6 +740,7 @@ class StrictEnforcementService : Service() {
     }
 
     private fun reconcileOpenHourlyWindow(manager: AppUpdateManager) {
+        if (runCatching { db.hasActiveCollegeAttendanceSession(db.nowDate()) }.getOrDefault(false)) return
         var connection: HttpURLConnection? = null
         try {
             val endpoint = manager.getBaseServerUrl().trimEnd('/') + "/api/hourly/status"
@@ -784,6 +786,7 @@ class StrictEnforcementService : Service() {
 
     private fun postHourlyWindowNotification(eventType: String, rawPayload: String) {
         if (ExamProtectionManager.isSuspended(this)) return
+        if (runCatching { db.hasActiveCollegeAttendanceSession(db.nowDate()) }.getOrDefault(false)) return
         try {
             val event = JSONObject(rawPayload)
             event.optJSONObject("daily_routine_gate")?.let { db.applyAuthoritativeRoutineGate(it) }

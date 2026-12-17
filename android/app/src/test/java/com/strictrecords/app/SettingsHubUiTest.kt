@@ -17,7 +17,7 @@ class SettingsHubUiTest {
         get() = ApplicationProvider.getApplicationContext()
 
     @Test
-    fun settingsHubRendersAllSevenCategoriesAndRoutesClicks() {
+    fun settingsHubRendersAllCategoriesIncludingMediaAccessAndRoutesClicks() {
         var clicked = ""
         val page = OrganizedSettingsHubUi.buildSettingsLandingPage(
             context = context,
@@ -29,7 +29,8 @@ class SettingsHubUiTest {
                 windowsConnected = false,
                 notificationsGranted = true,
                 monitoringActive = true,
-                healthSyncedToday = false
+                healthSyncedToday = false,
+                mediaAccessEnabled = false
             ),
             callbacks = OrganizedSettingsHubUi.SettingsHubCallbacks(
                 onAccountProfile = { clicked = "account" },
@@ -37,13 +38,15 @@ class SettingsHubUiTest {
                 onDeviceConnectivity = { clicked = "device" },
                 onNotificationsAlarms = { clicked = "notifications" },
                 onMonitoringEnforcement = { clicked = "monitoring" },
+                onMediaAccessSettings = { clicked = "media_access" },
                 onHealthIntegrations = { clicked = "health" },
                 onAdvancedDiagnostics = { clicked = "diagnostics" }
             )
         )
         assertNotNull(page)
-        // Profile summary + 3 section headers + 3 settings groups = 7 top-level views
-        assertEquals(7, page.childCount)
+        // Profile summary + 4 section headers (Account & System, Wake-Up & Verification,
+        // Routines & Integrations, Diagnostics) + 4 settings groups = 9 top-level views
+        assertEquals(9, page.childCount)
 
         val header = StrictRecordsDesignSystem.srPageHeader(context, "Account & Profile", "Firebase & Consent") {
             clicked = "back"

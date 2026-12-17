@@ -309,6 +309,158 @@ class TestCollegeAttendanceValidation(unittest.TestCase):
         self.assertFalse(claim_res["validation_details"]["location_consistency"])
         self.assertEqual(claim_res["points_awarded"], 0)
 
+    def test_09_live_session_checkpoints_gps_pause_reconcile_and_end(self):
+        """R1: Rolling 60m checkpoints from arrival, deterministic IDs, GPS pause, expiry without free points, end."""
+        t0 = 1_765_942_200_000  # 2026-12-17 ~09:00 IST (exact ms anchor)
+        hour_ms = 3_600_000
+
+        # 1. Start session at verified college arrival
+        s1 = self.store.start_session(
+            account_id="user_lok",
+            place_id="place_col_1",
+            place_name="Sathyabama Campus",
+            started_at_ms=t0,
+            attendance_date="2026-12-17",
+            now_ms=t0,
+        )
+        self.assertTrue(s1["success"])
+        self.assertTrue(s1["active"])
+        sid = s1["session"]["session_id"]
+        self.assertEqual(s1["session"]["place_name"], "Sathyabama Campus")
+        self.assertEqual(s1["current_checkpoint"]["checkpoint_id"], f"COL_CHK_{sid}_01")
+        self.assertEqual(s1["current_checkpoint"]["due_at_ms"], t0 + hour_ms)
+        self.assertEqual(s1["current_checkpoint"]["points_awarded"], 0)
+        self.assertEqual(s1["remaining_ms"], hour_ms)
+
+        # Idempotent restart does not duplicate session or checkpoint
+        s_dup = self.store.start_session(
+            account_id="user_lok",
+            place_id="place_col_1",
+            place_name="Sathyabama Campus",
+            started_at_ms=t0 + 60_000,
+            attendance_date="2026-12-17",
+            now_ms=t0 + 60_000,
+        )
+        self.assertTrue(s_dup.get("already_active"))
+        self.assertEqual(s_dup["session"]["session_id"], sid)
+        self.assertEqual(len(s_dup["checkpoints"]), 1)
+
+        # 2. Complete checkpoint 1 at t0 + 50m -> closes #1 and opens #2
+        t_comp1 = t0 + 50 * 60_000
+        c1 = self.store.complete_checkpoint(
+            account_id="user_lok",
+            session_id=sid,
+            checkpoint_id=f"COL_CHK_{sid}_01",
+            evidence_id="ev_chk_01",
+            submission_status="SUBMITTED",
+            now_ms=t_comp1,
+        )
+        self.assertEqual(c1["completed_checkpoint"]["status"], "SUBMITTED")
+        self.assertEqual(c1["completed_checkpoint"]["points_awarded"], 0)
+        self.assertEqual(c1["current_checkpoint"]["checkpoint_id"], f"COL_CHK_{sid}_02")
+        self.assertEqual(c1["current_checkpoint"]["due_at_ms"], t_comp1 + hour_ms)
+        self.assertEqual(len(c1["checkpoints"]), 2)
+
+        # 3. Suspend GPS after 15m -> freezes timer & blocks new checkpoint creation past original due
+        t_pause = t_comp1 + 15 * 60_000
+        p_res = self.store.update_gps_state(account_id="user_lok", session_id=sid, gps_state="SUSPENDED", now_ms=t_pause)
+        self.assertEqual(p_res["session"]["status"], "PAUSED_GPS_SUSPENDED")
+        self.assertEqual(p_res["remaining_ms"], 45 * 60_000)
+
+        # Even 90m later while paused, timer stays frozen & no new checkpoint created
+        p_later = self.store.get_session_status(account_id="user_lok", session_id=sid, now_ms=t_pause + 90 * 60_000)
+        self.assertEqual(p_later["session"]["status"], "PAUSED_GPS_SUSPENDED")
+        self.assertEqual(p_later["remaining_ms"], 45 * 60_000)
+        self.assertEqual(len(p_later["checkpoints"]), 2)
+
+        # Resume GPS after 20m pause -> due_at_ms shifts forward by 20m
+        t_resume = t_pause + 20 * 60_000
+        r_res = self.store.update_gps_state(account_id="user_lok", session_id=sid, gps_state="AUTHORIZED", now_ms=t_resume)
+        self.assertEqual(r_res["session"]["status"], "ACTIVE")
+        self.assertEqual(r_res["session"]["total_paused_ms"], 20 * 60_000)
+        self.assertEqual(r_res["current_checkpoint"]["due_at_ms"], t_comp1 + hour_ms + 20 * 60_000)
+        self.assertEqual(r_res["remaining_ms"], 45 * 60_000)
+
+        # 4. Simulate user away for 2h 10m past checkpoint #2 due_at -> #2 and #3 close MISSED_EXPIRED (0 pts), #4 opens
+        due2 = r_res["current_checkpoint"]["due_at_ms"]
+        t_return = due2 + hour_ms + 10 * 60_000
+        rec = self.store.get_session_status(account_id="user_lok", session_id=sid, now_ms=t_return)
+        by_id = {c["checkpoint_id"]: c for c in rec["checkpoints"]}
+        self.assertEqual(by_id[f"COL_CHK_{sid}_02"]["status"], "MISSED_EXPIRED")
+        self.assertEqual(by_id[f"COL_CHK_{sid}_02"]["points_awarded"], 0)
+        self.assertEqual(by_id[f"COL_CHK_{sid}_03"]["status"], "MISSED_EXPIRED")
+        self.assertEqual(by_id[f"COL_CHK_{sid}_03"]["points_awarded"], 0)
+        self.assertEqual(rec["current_checkpoint"]["checkpoint_id"], f"COL_CHK_{sid}_04")
+        self.assertEqual(rec["current_checkpoint"]["status"], "OPEN")
+
+        # 5. End session -> closes open #4 cleanly (0 pts) and creates zero new checkpoints
+        ended = self.store.end_session(account_id="user_lok", session_id=sid, now_ms=t_return + 5 * 60_000)
+        self.assertEqual(ended["session"]["status"], "COMPLETED")
+        self.assertFalse(ended["active"])
+        self.assertIsNone(ended["current_checkpoint"])
+        self.assertEqual(len(ended["checkpoints"]), 4)
+        self.assertTrue(all(c["points_awarded"] == 0 for c in ended["checkpoints"]))
+
+        # Later status query does not create any checkpoints after session ended
+        after_end = self.store.get_session_status(account_id="user_lok", session_id=sid, now_ms=t_return + 4 * hour_ms)
+        self.assertEqual(len(after_end["checkpoints"]), 4)
+
+    def test_10_college_session_api_routes(self):
+        """R1: Verify all 5 /api/prebooking/college/* session & checkpoint endpoints."""
+        from core import college_attendance_api
+
+        class FakeHandler:
+            def __init__(self, db):
+                self.db = db
+                self.client_address = ("127.0.0.1", 12345)
+                self.headers = {}
+                self.last_status = None
+                self.last_payload = None
+
+            def _send_json(self, payload, status=200):
+                self.last_status = status
+                self.last_payload = payload
+
+        h = FakeHandler(self.db)
+        t0 = 1_765_942_200_000
+
+        self.assertTrue(college_attendance_api.dispatch(
+            h, "POST", "/api/prebooking/college/session/start", {},
+            {"account_id": "user_lok", "place_id": "col_1", "place_name": "Campus", "started_at_ms": t0, "now_ms": t0}
+        ))
+        self.assertEqual(h.last_status, 200)
+        sid = h.last_payload["session"]["session_id"]
+
+        self.assertTrue(college_attendance_api.dispatch(
+            h, "GET", "/api/prebooking/college/session/status",
+            {"account_id": ["user_lok"], "session_id": [sid], "now_ms": [str(t0 + 60_000)]}, {}
+        ))
+        self.assertEqual(h.last_payload["remaining_ms"], 3_540_000)
+
+        self.assertTrue(college_attendance_api.dispatch(
+            h, "POST", "/api/prebooking/college/session/gps-state", {},
+            {"account_id": "user_lok", "session_id": sid, "gps_state": "SUSPENDED", "now_ms": t0 + 120_000}
+        ))
+        self.assertEqual(h.last_payload["session"]["status"], "PAUSED_GPS_SUSPENDED")
+
+        self.assertTrue(college_attendance_api.dispatch(
+            h, "POST", "/api/prebooking/college/session/gps-state", {},
+            {"account_id": "user_lok", "session_id": sid, "gps_state": "AUTHORIZED", "now_ms": t0 + 180_000}
+        ))
+        self.assertEqual(h.last_payload["session"]["status"], "ACTIVE")
+
+        self.assertTrue(college_attendance_api.dispatch(
+            h, "POST", "/api/prebooking/college/checkpoint/complete", {},
+            {"account_id": "user_lok", "session_id": sid, "evidence_id": "ev_api_1", "now_ms": t0 + 240_000}
+        ))
+        self.assertEqual(h.last_payload["current_checkpoint"]["checkpoint_index"], 2)
+
+        self.assertTrue(college_attendance_api.dispatch(
+            h, "POST", "/api/prebooking/college/session/end", {},
+            {"account_id": "user_lok", "session_id": sid, "now_ms": t0 + 300_000}
+        ))
+        self.assertEqual(h.last_payload["session"]["status"], "COMPLETED")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -198,7 +198,8 @@ object ScheduleTasksState {
         val initialFilter: ProtocolFilter = ProtocolFilter.ALL,
         val canSkipGym: Boolean = false,
         val gymSkipPending: Boolean = false,
-        val gymSkipActivityId: String? = null
+        val gymSkipActivityId: String? = null,
+        val collegeCheckpoint: CollegeCheckpointManager.CollegeSessionUiSnapshot? = null
     )
 
     /**

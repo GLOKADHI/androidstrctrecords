@@ -67,7 +67,7 @@ object BackgroundMusicRestrictionManager {
     }
 
     fun isMediaSessionControlAvailable(context: Context): Boolean =
-        StrictMediaNotificationListener.isNotificationAccessGranted(context)
+        MediaAccessProbe.isNotificationListenerEnabled(context)
 
     fun mayControlPackageSession(context: Context, packageName: String?): Boolean {
         if (packageName.isNullOrBlank() || packageName == context.packageName) return false
@@ -100,6 +100,30 @@ object BackgroundMusicRestrictionManager {
         return baseDecision
     }
 
+    fun onListenerConnected(context: Context, controllers: List<MediaController>?) {
+        val app = context.applicationContext
+        worker.post { reconcile(app, controllers.orEmpty()) }
+    }
+
+    fun onListenerAccessUnavailable(
+        context: Context,
+        status: MediaAccessProbe.MediaAccessStatus = MediaAccessProbe.MediaAccessStatus.LISTENER_PERMISSION_MISSING
+    ) {
+        val app = context.applicationContext
+        worker.post {
+            collegePassRecheck?.let { worker.removeCallbacks(it) }
+            collegePassRecheck = null
+            subscriptions.keys.toList().forEach { detach(it) }
+            enforcer.clear()
+            syncCollegeMusicPassPlayback(
+                context = app,
+                controllers = emptyList(),
+                detectionAvailable = false,
+                mediaAccessStatus = status
+            )
+        }
+    }
+
     fun onActiveSessionsChanged(context: Context, controllers: List<MediaController>?) {
         val app = context.applicationContext
         worker.post { reconcile(app, controllers.orEmpty()) }
@@ -107,12 +131,15 @@ object BackgroundMusicRestrictionManager {
 
     private fun reconcile(context: Context, controllers: List<MediaController>) {
         val pass = CollegeMusicPassManager.getOrRolloverTodayPass(context)
+        val travelSession = TravelModeManager.getActiveSession(context)
+        val travelCfg = TravelModeManager.getConfig(context)
         val permitted = controllers.filter {
             it.packageName != context.packageName &&
                 (
                     (isMonitoredPlaybackPackage(it.packageName) || it.packageName in MediaRestrictionPolicyEngine.BROWSER_MEDIA_PACKAGES) &&
                         mayControlPackageSession(context, it.packageName)
                     || (pass.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED && it.packageName in pass.allowedMusicPackages)
+                    || (travelSession?.status == TravelModeManager.SessionStatus.ACTIVE && travelCfg.enabled && it.packageName in travelCfg.allowedMusicPackages)
                 )
         }
         val current = permitted.map { it.sessionToken }.toSet()
@@ -122,7 +149,11 @@ object BackgroundMusicRestrictionManager {
             if (token !in subscriptions) {
                 val callback = object : MediaController.Callback() {
                     override fun onPlaybackStateChanged(state: PlaybackState?) {
-                        if (state != null) enforce(context, controller)
+                        if (state != null) {
+                            enforce(context, controller)
+                        } else {
+                            syncCollegeMusicPassPlayback(context, subscriptions.values.map { it.controller })
+                        }
                     }
                     override fun onSessionDestroyed() {
                         detach(token)
@@ -141,34 +172,15 @@ object BackgroundMusicRestrictionManager {
 
     data class ObservedMediaSession(
         val packageName: String,
-        val playbackState: Int
+        val playbackState: Int? = null,
+        val hasUsablePlaybackState: Boolean = playbackState != null
     )
 
-    internal fun mapAndroidPlaybackState(playbackState: Int): CollegeMusicPassManager.PlaybackDetectionState {
-        return when (playbackState) {
-            PlaybackState.STATE_PLAYING -> CollegeMusicPassManager.PlaybackDetectionState.PLAYING
-            PlaybackState.STATE_BUFFERING,
-            PlaybackState.STATE_CONNECTING -> CollegeMusicPassManager.PlaybackDetectionState.BUFFERING
-            PlaybackState.STATE_PAUSED -> CollegeMusicPassManager.PlaybackDetectionState.PAUSED
-            PlaybackState.STATE_STOPPED -> CollegeMusicPassManager.PlaybackDetectionState.STOPPED
-            PlaybackState.STATE_NONE -> CollegeMusicPassManager.PlaybackDetectionState.NO_PLAYBACK
-            else -> CollegeMusicPassManager.PlaybackDetectionState.PAUSED
-        }
-    }
+    internal fun mapAndroidPlaybackState(playbackState: Int): CollegeMusicPassManager.PlaybackDetectionState =
+        MediaRestrictionPolicyEngine.toDetectionState(playbackState)
 
-    private fun queryActiveControllersOrNull(context: Context): List<MediaController>? {
-        if (!isMediaSessionControlAvailable(context)) return null
-        return try {
-            val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
-                ?: return null
-            msm.getActiveSessions(StrictMediaNotificationListener.getComponentName(context))
-        } catch (_: SecurityException) {
-            null
-        } catch (e: Exception) {
-            Log.w(TAG, "getActiveSessions failed: ${e.javaClass.simpleName}")
-            null
-        }
-    }
+    internal fun mapAndroidPlaybackStateOrNull(playbackState: Int?): CollegeMusicPassManager.PlaybackDetectionState =
+        MediaRestrictionPolicyEngine.toDetectionState(playbackState)
 
     internal fun syncCollegeMusicPassPlaybackWithSessionQuery(
         context: Context,
@@ -183,6 +195,7 @@ object BackgroundMusicRestrictionManager {
                 context = context,
                 sessions = emptyList(),
                 detectionAvailable = false,
+                mediaAccessStatus = MediaAccessProbe.MediaAccessStatus.LISTENER_PERMISSION_MISSING,
                 nowWallMs = nowWallMs,
                 nowElapsedMs = nowElapsedMs
             )
@@ -191,6 +204,121 @@ object BackgroundMusicRestrictionManager {
             context = context,
             sessions = sessions,
             detectionAvailable = true,
+            mediaAccessStatus = MediaAccessProbe.MediaAccessStatus.AVAILABLE,
+            nowWallMs = nowWallMs,
+            nowElapsedMs = nowElapsedMs
+        )
+    }
+
+    private fun pickCanonicalSessionPackage(
+        matching: List<ObservedMediaSession>,
+        preferredPackage: String
+    ): String {
+        val preferred = matching.firstOrNull { it.packageName == preferredPackage }
+        return (preferred ?: matching.first()).packageName
+    }
+
+    private fun syncTravelModePlaybackFromSessions(
+        context: Context,
+        sessions: List<ObservedMediaSession>,
+        detectionAvailable: Boolean,
+        mediaAccessStatus: MediaAccessProbe.MediaAccessStatus,
+        nowWallMs: Long,
+        nowElapsedMs: Long
+    ) {
+        val travelSession = TravelModeManager.getActiveSession(context, nowWallMs, nowElapsedMs) ?: return
+        val travelCfg = TravelModeManager.getConfig(context)
+        if (!detectionAvailable) {
+            TravelModeManager.onPlaybackDetectionUpdated(
+                context = context,
+                detectionState = CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE,
+                activePackage = null,
+                mediaAccessStatus = mediaAccessStatus,
+                nowWallMs = nowWallMs,
+                nowElapsedMs = nowElapsedMs
+            )
+            return
+        }
+
+        if (travelSession.status != TravelModeManager.SessionStatus.ACTIVE || !travelCfg.enabled) {
+            TravelModeManager.onPlaybackDetectionUpdated(
+                context = context,
+                detectionState = CollegeMusicPassManager.PlaybackDetectionState.NO_ELIGIBLE_MODE,
+                activePackage = null,
+                mediaAccessStatus = MediaAccessProbe.MediaAccessStatus.AVAILABLE,
+                nowWallMs = nowWallMs,
+                nowElapsedMs = nowElapsedMs
+            )
+            return
+        }
+
+        val allowed = sessions.filter { it.packageName in travelCfg.allowedMusicPackages }
+        val playing = allowed.filter { session ->
+            if (!session.hasUsablePlaybackState) return@filter false
+            if (mapAndroidPlaybackStateOrNull(session.playbackState) != CollegeMusicPassManager.PlaybackDetectionState.PLAYING) {
+                return@filter false
+            }
+            val policy = MediaRestrictionPolicyEngine.evaluateLivePackage(context, session.packageName, "PLAYING")
+            !policy.isBlockedOrExpired && policy.authorizationSource == "TRAVEL_MODE_MUSIC"
+        }
+
+        val (resolvedState, resolvedPkg, resolvedAccess) = when {
+            playing.isNotEmpty() -> Triple(
+                CollegeMusicPassManager.PlaybackDetectionState.PLAYING,
+                pickCanonicalSessionPackage(playing, travelSession.activePlaybackPackage),
+                MediaAccessProbe.MediaAccessStatus.AVAILABLE
+            )
+            allowed.any { !it.hasUsablePlaybackState } -> {
+                val unexposed = allowed.filter { !it.hasUsablePlaybackState }
+                Triple(
+                    CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE,
+                    pickCanonicalSessionPackage(unexposed, travelSession.activePlaybackPackage),
+                    MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED
+                )
+            }
+            else -> {
+                val buffering = allowed.filter {
+                    mapAndroidPlaybackStateOrNull(it.playbackState) == CollegeMusicPassManager.PlaybackDetectionState.BUFFERING &&
+                        MediaRestrictionPolicyEngine.evaluateLivePackage(context, it.packageName, "BUFFERING").let { policy ->
+                            !policy.isBlockedOrExpired && policy.authorizationSource == "TRAVEL_MODE_MUSIC"
+                        }
+                }
+                val paused = allowed.filter {
+                    mapAndroidPlaybackStateOrNull(it.playbackState) == CollegeMusicPassManager.PlaybackDetectionState.PAUSED
+                }
+                val stopped = allowed.filter {
+                    mapAndroidPlaybackStateOrNull(it.playbackState) == CollegeMusicPassManager.PlaybackDetectionState.STOPPED
+                }
+                when {
+                    buffering.isNotEmpty() -> Triple(
+                        CollegeMusicPassManager.PlaybackDetectionState.BUFFERING,
+                        pickCanonicalSessionPackage(buffering, travelSession.activePlaybackPackage),
+                        MediaAccessProbe.MediaAccessStatus.AVAILABLE
+                    )
+                    paused.isNotEmpty() -> Triple(
+                        CollegeMusicPassManager.PlaybackDetectionState.PAUSED,
+                        pickCanonicalSessionPackage(paused, travelSession.activePlaybackPackage),
+                        MediaAccessProbe.MediaAccessStatus.AVAILABLE
+                    )
+                    stopped.isNotEmpty() -> Triple(
+                        CollegeMusicPassManager.PlaybackDetectionState.STOPPED,
+                        pickCanonicalSessionPackage(stopped, travelSession.activePlaybackPackage),
+                        MediaAccessProbe.MediaAccessStatus.AVAILABLE
+                    )
+                    else -> Triple(
+                        CollegeMusicPassManager.PlaybackDetectionState.NO_PLAYBACK,
+                        null,
+                        MediaAccessProbe.MediaAccessStatus.AVAILABLE
+                    )
+                }
+            }
+        }
+
+        TravelModeManager.onPlaybackDetectionUpdated(
+            context = context,
+            detectionState = resolvedState,
+            activePackage = resolvedPkg,
+            mediaAccessStatus = resolvedAccess,
             nowWallMs = nowWallMs,
             nowElapsedMs = nowElapsedMs
         )
@@ -201,9 +329,23 @@ object BackgroundMusicRestrictionManager {
         sessions: List<ObservedMediaSession>,
         detectionAvailable: Boolean = true,
         nowWallMs: Long = System.currentTimeMillis(),
-        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+        mediaAccessStatus: MediaAccessProbe.MediaAccessStatus =
+            if (detectionAvailable) {
+                MediaAccessProbe.MediaAccessStatus.AVAILABLE
+            } else {
+                MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED
+            }
     ): CollegeMusicPassManager.DailyCollegeMusicPass {
         val currentPass = CollegeMusicPassManager.getOrRolloverTodayPass(context, nowWallMs, nowElapsedMs)
+        syncTravelModePlaybackFromSessions(
+            context = context,
+            sessions = sessions,
+            detectionAvailable = detectionAvailable,
+            mediaAccessStatus = mediaAccessStatus,
+            nowWallMs = nowWallMs,
+            nowElapsedMs = nowElapsedMs
+        )
 
         if (!detectionAvailable) {
             return CollegeMusicPassManager.onPlaybackDetectionUpdated(
@@ -211,7 +353,8 @@ object BackgroundMusicRestrictionManager {
                 detectionState = CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE,
                 activePackage = null,
                 nowWallMs = nowWallMs,
-                nowElapsedMs = nowElapsedMs
+                nowElapsedMs = nowElapsedMs,
+                mediaAccessStatus = mediaAccessStatus
             )
         }
 
@@ -221,12 +364,15 @@ object BackgroundMusicRestrictionManager {
                 detectionState = CollegeMusicPassManager.defaultPlaybackStateFor(currentPass.state, false),
                 activePackage = null,
                 nowWallMs = nowWallMs,
-                nowElapsedMs = nowElapsedMs
+                nowElapsedMs = nowElapsedMs,
+                mediaAccessStatus = MediaAccessProbe.MediaAccessStatus.AVAILABLE
             )
         }
 
         val higherLock = runCatching {
-            ExamProtectionManager.isSuspended(context) || FamilyModeManager.isFamilyModeActive(context)
+            ExamProtectionManager.isSuspended(context) ||
+                FamilyModeManager.isFamilyModeActive(context) ||
+                MediaRestrictionPolicyEngine.isEmergencyRestrictionActive(StrictRecordsLocalDb.getInstance(context))
         }.getOrDefault(false)
         if (higherLock) {
             return CollegeMusicPassManager.onPlaybackDetectionUpdated(
@@ -234,13 +380,15 @@ object BackgroundMusicRestrictionManager {
                 detectionState = CollegeMusicPassManager.PlaybackDetectionState.PAUSED,
                 activePackage = null,
                 nowWallMs = nowWallMs,
-                nowElapsedMs = nowElapsedMs
+                nowElapsedMs = nowElapsedMs,
+                mediaAccessStatus = MediaAccessProbe.MediaAccessStatus.AVAILABLE
             )
         }
 
         val allowedSessions = sessions.filter { it.packageName in currentPass.allowedMusicPackages }
         val playingSessions = allowedSessions.filter { session ->
-            if (mapAndroidPlaybackState(session.playbackState) != CollegeMusicPassManager.PlaybackDetectionState.PLAYING) {
+            if (!session.hasUsablePlaybackState) return@filter false
+            if (mapAndroidPlaybackStateOrNull(session.playbackState) != CollegeMusicPassManager.PlaybackDetectionState.PLAYING) {
                 return@filter false
             }
             val policy = MediaRestrictionPolicyEngine.evaluateLivePackage(context, session.packageName, "PLAYING")
@@ -249,39 +397,56 @@ object BackgroundMusicRestrictionManager {
 
         // Resolve a single canonical playback state across all allowed sessions so overlapping
         // active sessions (e.g., Spotify + Samsung Music) can never double-count elapsed time.
-        val (resolvedState, resolvedPkg) = when {
+        val (resolvedState, resolvedPkg, resolvedAccessStatus) = when {
             playingSessions.isNotEmpty() -> {
-                val chosen = playingSessions.firstOrNull { it.packageName == currentPass.activePlaybackPackage }
-                    ?: playingSessions.first()
-                CollegeMusicPassManager.PlaybackDetectionState.PLAYING to chosen.packageName
+                Triple(
+                    CollegeMusicPassManager.PlaybackDetectionState.PLAYING,
+                    pickCanonicalSessionPackage(playingSessions, currentPass.activePlaybackPackage),
+                    MediaAccessProbe.MediaAccessStatus.AVAILABLE
+                )
+            }
+            allowedSessions.any { !it.hasUsablePlaybackState } -> {
+                val unexposed = allowedSessions.filter { !it.hasUsablePlaybackState }
+                Triple(
+                    CollegeMusicPassManager.PlaybackDetectionState.DETECTION_UNAVAILABLE,
+                    pickCanonicalSessionPackage(unexposed, currentPass.activePlaybackPackage),
+                    MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED
+                )
             }
             else -> {
                 val buffering = allowedSessions.filter {
-                    mapAndroidPlaybackState(it.playbackState) == CollegeMusicPassManager.PlaybackDetectionState.BUFFERING
+                    mapAndroidPlaybackStateOrNull(it.playbackState) == CollegeMusicPassManager.PlaybackDetectionState.BUFFERING &&
+                        MediaRestrictionPolicyEngine.evaluateLivePackage(context, it.packageName, "BUFFERING").let { policy ->
+                            !policy.isBlockedOrExpired && policy.authorizationSource == "COLLEGE_MUSIC_PASS"
+                        }
                 }
                 val paused = allowedSessions.filter {
-                    mapAndroidPlaybackState(it.playbackState) == CollegeMusicPassManager.PlaybackDetectionState.PAUSED
+                    mapAndroidPlaybackStateOrNull(it.playbackState) == CollegeMusicPassManager.PlaybackDetectionState.PAUSED
                 }
                 val stopped = allowedSessions.filter {
-                    mapAndroidPlaybackState(it.playbackState) == CollegeMusicPassManager.PlaybackDetectionState.STOPPED
+                    mapAndroidPlaybackStateOrNull(it.playbackState) == CollegeMusicPassManager.PlaybackDetectionState.STOPPED
                 }
                 when {
-                    buffering.isNotEmpty() -> {
-                        val chosen = buffering.firstOrNull { it.packageName == currentPass.activePlaybackPackage }
-                            ?: buffering.first()
-                        CollegeMusicPassManager.PlaybackDetectionState.BUFFERING to chosen.packageName
-                    }
-                    paused.isNotEmpty() -> {
-                        val chosen = paused.firstOrNull { it.packageName == currentPass.activePlaybackPackage }
-                            ?: paused.first()
-                        CollegeMusicPassManager.PlaybackDetectionState.PAUSED to chosen.packageName
-                    }
-                    stopped.isNotEmpty() -> {
-                        val chosen = stopped.firstOrNull { it.packageName == currentPass.activePlaybackPackage }
-                            ?: stopped.first()
-                        CollegeMusicPassManager.PlaybackDetectionState.STOPPED to chosen.packageName
-                    }
-                    else -> CollegeMusicPassManager.PlaybackDetectionState.NO_PLAYBACK to null
+                    buffering.isNotEmpty() -> Triple(
+                        CollegeMusicPassManager.PlaybackDetectionState.BUFFERING,
+                        pickCanonicalSessionPackage(buffering, currentPass.activePlaybackPackage),
+                        MediaAccessProbe.MediaAccessStatus.AVAILABLE
+                    )
+                    paused.isNotEmpty() -> Triple(
+                        CollegeMusicPassManager.PlaybackDetectionState.PAUSED,
+                        pickCanonicalSessionPackage(paused, currentPass.activePlaybackPackage),
+                        MediaAccessProbe.MediaAccessStatus.AVAILABLE
+                    )
+                    stopped.isNotEmpty() -> Triple(
+                        CollegeMusicPassManager.PlaybackDetectionState.STOPPED,
+                        pickCanonicalSessionPackage(stopped, currentPass.activePlaybackPackage),
+                        MediaAccessProbe.MediaAccessStatus.AVAILABLE
+                    )
+                    else -> Triple(
+                        CollegeMusicPassManager.PlaybackDetectionState.NO_PLAYBACK,
+                        null,
+                        MediaAccessProbe.MediaAccessStatus.AVAILABLE
+                    )
                 }
             }
         }
@@ -291,14 +456,21 @@ object BackgroundMusicRestrictionManager {
             detectionState = resolvedState,
             activePackage = resolvedPkg,
             nowWallMs = nowWallMs,
-            nowElapsedMs = nowElapsedMs
+            nowElapsedMs = nowElapsedMs,
+            mediaAccessStatus = resolvedAccessStatus
         )
     }
 
     private fun syncCollegeMusicPassPlayback(
         context: Context,
         controllers: List<MediaController>,
-        detectionAvailable: Boolean = true
+        detectionAvailable: Boolean = true,
+        mediaAccessStatus: MediaAccessProbe.MediaAccessStatus =
+            if (detectionAvailable) {
+                MediaAccessProbe.MediaAccessStatus.AVAILABLE
+            } else {
+                MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED
+            }
     ) {
         collegePassRecheck?.let { worker.removeCallbacks(it) }
         collegePassRecheck = null
@@ -306,33 +478,56 @@ object BackgroundMusicRestrictionManager {
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
         val observed = controllers.map { ctrl ->
+            val pb = runCatching { ctrl.playbackState }.getOrNull()
             ObservedMediaSession(
-                packageName = ctrl.packageName,
-                playbackState = ctrl.playbackState?.state ?: PlaybackState.STATE_NONE
+                packageName = ctrl.packageName.orEmpty(),
+                playbackState = pb?.state,
+                hasUsablePlaybackState = MediaAccessProbe.isPlaybackStateUsable(pb)
             )
+        }
+        var effectiveAvailable = detectionAvailable
+        var effectiveStatus = mediaAccessStatus
+        if (effectiveAvailable && observed.isEmpty()) {
+            val allowlist = CollegeMusicPassManager.resolveAllowedMusicPackages(context) +
+                TravelModeManager.getConfig(context).allowedMusicPackages
+            val probe = MediaAccessProbe.inspect(context, allowlist)
+            if (probe.status != MediaAccessProbe.MediaAccessStatus.AVAILABLE) {
+                effectiveAvailable = false
+                effectiveStatus = probe.status
+            }
         }
         val updated = syncCollegeMusicPassPlaybackFromSessions(
             context = context,
             sessions = observed,
-            detectionAvailable = detectionAvailable,
+            detectionAvailable = effectiveAvailable,
             nowWallMs = nowWall,
-            nowElapsedMs = nowElapsed
+            nowElapsedMs = nowElapsed,
+            mediaAccessStatus = effectiveStatus
         )
 
-        if (
-            updated.state == CollegeMusicPassManager.PassState.MUSIC_UNLOCKED &&
-            updated.playbackState == CollegeMusicPassManager.PlaybackDetectionState.PLAYING &&
-            updated.isAudioActivelyPlaying
-        ) {
-            val remSec = updated.remainingSeconds(nowElapsed)
+        val travelRunning = TravelModeManager.getActiveSession(context, nowWall, nowElapsed)?.isPlaybackTimerRunning == true
+        if (updated.isTimerRunning || travelRunning) {
+            val remSec = if (updated.isTimerRunning) updated.remainingSeconds(nowElapsed) else 5L
             val delayMs = if (remSec <= 0L) 250L else minOf(remSec, 5L) * 1000L
             val runnable = Runnable {
                 collegePassRecheck = null
-                val latest = queryActiveControllersOrNull(context)
-                if (latest == null) {
-                    syncCollegeMusicPassPlayback(context, emptyList(), detectionAvailable = false)
+                val allowlist = CollegeMusicPassManager.resolveAllowedMusicPackages(context) +
+                    TravelModeManager.getConfig(context).allowedMusicPackages
+                val probe = MediaAccessProbe.inspect(context, allowlist)
+                if (!probe.isAvailable) {
+                    syncCollegeMusicPassPlayback(
+                        context = context,
+                        controllers = probe.activeSessions,
+                        detectionAvailable = false,
+                        mediaAccessStatus = probe.status
+                    )
                 } else {
-                    syncCollegeMusicPassPlayback(context, latest, detectionAvailable = true)
+                    syncCollegeMusicPassPlayback(
+                        context = context,
+                        controllers = probe.activeSessions,
+                        detectionAvailable = true,
+                        mediaAccessStatus = MediaAccessProbe.MediaAccessStatus.AVAILABLE
+                    )
                 }
             }
             collegePassRecheck = runnable
@@ -356,6 +551,16 @@ object BackgroundMusicRestrictionManager {
         }
     }
 
+    fun onListenerDisconnected(context: Context) {
+        val app = context.applicationContext
+        val probeStatus = if (MediaAccessProbe.isNotificationListenerEnabled(app)) {
+            MediaAccessProbe.MediaAccessStatus.UNAVAILABLE_UNEXPOSED
+        } else {
+            MediaAccessProbe.MediaAccessStatus.LISTENER_PERMISSION_MISSING
+        }
+        onListenerAccessUnavailable(app, probeStatus)
+    }
+
     private fun enforce(context: Context, controller: MediaController) {
         if (ExamProtectionManager.isSuspended(context) || FamilyModeManager.isFamilyModeActive(context)) return
         val pkg = controller.packageName
@@ -365,8 +570,9 @@ object BackgroundMusicRestrictionManager {
             val authorized = pkg != context.packageName &&
                 (isMonitoredPlaybackPackage(pkg) || pkg in MediaRestrictionPolicyEngine.BROWSER_MEDIA_PACKAGES) &&
                 mayControlPackageSession(context, pkg)
-            val pbState = controller.playbackState?.state ?: PlaybackState.STATE_NONE
-            val isPlaying = MediaRestrictionPolicyEngine.isPlaybackStateActive(pbState)
+            val pb = runCatching { controller.playbackState }.getOrNull()
+            val pbState = pb?.state ?: PlaybackState.STATE_NONE
+            val isPlaying = pb != null && MediaRestrictionPolicyEngine.isPlaybackStateActive(pbState)
             val mediaPolicy = if (authorized) {
                 MediaRestrictionPolicyEngine.evaluateLivePackage(
                     context,
@@ -378,8 +584,8 @@ object BackgroundMusicRestrictionManager {
             val shouldBlock = (decision?.isRestricted == true) || (mediaPolicy?.isBlockedOrExpired == true)
 
             var collegePassRecheckMs: Long? = null
-            val mappedCollegeState = mapAndroidPlaybackState(pbState)
-            if (!shouldBlock && mediaPolicy?.authorizationSource == "COLLEGE_MUSIC_PASS") {
+            val mappedCollegeState = mapAndroidPlaybackStateOrNull(pb?.state)
+            if (!shouldBlock && mediaPolicy?.authorizationSource in setOf("COLLEGE_MUSIC_PASS", "TRAVEL_MODE_MUSIC")) {
                 val allKnownControllers = (subscriptions.values.map { it.controller } + controller).distinctBy { it.sessionToken }
                 syncCollegeMusicPassPlayback(context, allKnownControllers, detectionAvailable = true)
                 val nowElapsed = SystemClock.elapsedRealtime()
@@ -396,6 +602,14 @@ object BackgroundMusicRestrictionManager {
                 val existing = CollegeMusicPassManager.getOrRolloverTodayPass(context)
                 if (existing.isAudioActivelyPlaying && existing.activePlaybackPackage == pkg) {
                     CollegeMusicPassManager.onPlaybackDetectionUpdated(
+                        context = context,
+                        detectionState = CollegeMusicPassManager.PlaybackDetectionState.PAUSED,
+                        activePackage = pkg
+                    )
+                }
+                val activeTravel = TravelModeManager.getActiveSession(context)
+                if (activeTravel?.isPlaybackTimerRunning == true && activeTravel.activePlaybackPackage == pkg) {
+                    TravelModeManager.onPlaybackDetectionUpdated(
                         context = context,
                         detectionState = CollegeMusicPassManager.PlaybackDetectionState.PAUSED,
                         activePackage = pkg
@@ -465,18 +679,20 @@ object BackgroundMusicRestrictionManager {
         val app = context.applicationContext
         worker.post {
             checkQueued.set(false)
-            if (!isMediaSessionControlAvailable(app)) {
+            val allowlist = CollegeMusicPassManager.resolveAllowedMusicPackages(app) +
+                TravelModeManager.getConfig(app).allowedMusicPackages
+            val probe = MediaAccessProbe.inspect(app, allowlist)
+            if (!probe.isAvailable) {
                 subscriptions.keys.toList().forEach { detach(it) }
-                syncCollegeMusicPassPlayback(app, emptyList(), detectionAvailable = false)
+                syncCollegeMusicPassPlayback(
+                    context = app,
+                    controllers = probe.activeSessions,
+                    detectionAvailable = false,
+                    mediaAccessStatus = probe.status
+                )
                 return@post
             }
-            val controllers = queryActiveControllersOrNull(app)
-            if (controllers == null) {
-                subscriptions.keys.toList().forEach { detach(it) }
-                syncCollegeMusicPassPlayback(app, emptyList(), detectionAvailable = false)
-                return@post
-            }
-            reconcile(app, controllers)
+            reconcile(app, probe.activeSessions)
         }
     }
 

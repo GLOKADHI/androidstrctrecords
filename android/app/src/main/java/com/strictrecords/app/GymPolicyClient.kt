@@ -78,10 +78,19 @@ object GymPolicyClient {
         payload.optJSONObject("state")?.let { state ->
             if (state.optString("account_id")==account(db) && state.optString("date")==db.nowDate() && stateIsCurrent(db,state)) {
                 db.setConfigValue("gym_authoritative_state_${account(db)}",state.toString())
-                db.updateGymModeLivesAuthoritative(
-                    state.optInt("lives_balance").coerceIn(0,ProductPolicy.GYM_MAX_LIVES),
-                    db.parseIsoToMs(state.optString("server_time"))
-                )
+                val serverMs = db.parseIsoToMs(state.optString("server_time"))
+                val gymHeartsObj = state.optJSONObject("gym_hearts")
+                    ?: state.takeIf { it.has("weekly_included_hearts") || it.has("available_purchased_hearts") }
+                if (gymHeartsObj != null) {
+                    db.applyAuthoritativeGymHeartInventoryFromJson(gymHeartsObj, serverMs)
+                } else {
+                    val totalHearts = state.optInt("total_available_hearts", state.optInt("lives_balance", 3)).coerceAtLeast(0)
+                    db.updateGymModeLivesAuthoritative(
+                        totalHearts,
+                        serverMs,
+                        state.optString("last_reset_week_key", "")
+                    )
+                }
             }
         }
     }
@@ -191,10 +200,19 @@ object GymPolicyClient {
         response.optJSONObject("state")?.let { state ->
             if (state.optString("date") != db.nowDate() || state.optString("account_id") != account(db) || !stateIsCurrent(db,state)) return@let
             db.setConfigValue("gym_authoritative_state_${account(db)}", state.toString())
-            db.updateGymModeLivesAuthoritative(
-                state.optInt("lives_balance").coerceIn(0,ProductPolicy.GYM_MAX_LIVES),
-                db.parseIsoToMs(state.optString("server_time"))
-            )
+            val serverMs = db.parseIsoToMs(state.optString("server_time"))
+            val gymHeartsObj = state.optJSONObject("gym_hearts")
+                ?: state.takeIf { it.has("weekly_included_hearts") || it.has("available_purchased_hearts") }
+            if (gymHeartsObj != null) {
+                db.applyAuthoritativeGymHeartInventoryFromJson(gymHeartsObj, serverMs)
+            } else {
+                val totalHearts = state.optInt("total_available_hearts", state.optInt("lives_balance", 3)).coerceAtLeast(0)
+                db.updateGymModeLivesAuthoritative(
+                    totalHearts,
+                    serverMs,
+                    state.optString("last_reset_week_key", "")
+                )
+            }
             state.optJSONObject("decision")?.let { incomingDec ->
                 if (db.getConfigValue(pendingKey(db, db.nowDate()), "").isBlank()) {
                     db.setConfigValue(key(db,db.nowDate()), incomingDec.toString())

@@ -1647,10 +1647,10 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
     val resetBtn = TextView(this).apply {
         text = "RESET TO 0"
         textSize = 11f
-        setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.parseColor(CLR_AMBER))
-        setPadding(dp(8), dp(6), dp(8), dp(6))
-        background = surfaceBg(CLR_ELEVATED, 12, CLR_AMBER, 1)
+        typeface = EverydayTropicalTheme.sansBold(hostAct)
+        setTextColor(Color.parseColor(p.accentGoldText))
+        setPadding(dp(10), dp(6), dp(10), dp(6))
+        background = surfaceBg(p.surfaceAlt, 12, p.accentGold, 1)
         setOnClickListener {
             android.app.AlertDialog.Builder(hostAct)
                 .setTitle("Reset Points Balance & Clear Visible History")
@@ -1767,11 +1767,11 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
         if (include) filteredTxList.add(tx)
     }
 
-    // 2. Hero Balance Card (GPay style)
+    // 2. Hero Balance Card (EverydayTropicalTheme forest-green/mint/gold)
     val heroCard = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(20), dp(20), dp(20), dp(20))
-        background = gradientBg("#0F2231", "#08131C", 24, strokeHex = CLR_CYAN)
+        background = gradientBg(p.surfaceForest, p.surfaceSolid, 20, strokeHex = p.accentGold)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(14)
         }
@@ -1784,19 +1784,20 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
     }
     balHeaderRow.addView(TextView(this).apply {
         text = "AUTHORITATIVE CONFIRMED BALANCE"
-        textSize = 13f
-        setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
-        letterSpacing = 0.04f
+        textSize = 12f
+        typeface = EverydayTropicalTheme.sansBold(hostAct)
+        setTextColor(Color.parseColor(p.textSecondary))
+        letterSpacing = 0.05f
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
     })
     balHeaderRow.addView(TextView(this).apply {
         text = "✓ Verified"
-        textSize = 13f
-        setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.parseColor(CLR_GREEN))
+        textSize = 12f
+        typeface = EverydayTropicalTheme.sansBold(hostAct)
+        tag = "tropical_preserve_color"
+        setTextColor(Color.parseColor(p.green))
         setPadding(dp(10), dp(4), dp(10), dp(4))
-        background = surfaceBg("#064E3B", 12, CLR_GREEN, 1)
+        background = surfaceBg(p.greenSoft, 99, p.green, 1)
     })
     heroCard.addView(balHeaderRow)
 
@@ -1811,14 +1812,15 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
     scoreRow.addView(TextView(this).apply {
         text = confirmedScore.toString()
         textSize = if (isTablet) 42f else 36f
-        setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.parseColor(scoreColor(confirmedScore)))
+        typeface = EverydayTropicalTheme.monoBold(hostAct)
+        tag = "telemetry_type"
+        setTextColor(Color.parseColor(if (confirmedScore >= 80) p.green else if (confirmedScore >= 60) p.accentGold else p.textPrimary))
     })
     scoreRow.addView(TextView(this).apply {
         text = " POINTS"
         textSize = 14f
-        setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+        typeface = EverydayTropicalTheme.sansBold(hostAct)
+        setTextColor(Color.parseColor(p.textSecondary))
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             leftMargin = dp(6)
             bottomMargin = dp(6)
@@ -1832,7 +1834,8 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
     heroCard.addView(TextView(this).apply {
         text = "Android ledger confirmed • $unverifiedCount pending deduction${if (unverifiedCount == 1) "" else "s"} • ${historyData.optString("sync_status")}"
         textSize = 13f
-        setTextColor(Color.parseColor(CLR_TEXT_MUTED))
+        typeface = EverydayTropicalTheme.sansRegular(hostAct)
+        setTextColor(Color.parseColor(p.textDim))
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(14)
         }
@@ -1848,20 +1851,21 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(10), dp(8), dp(10))
-            background = surfaceBg(CLR_SURFACE, 14, CLR_BORDER, 1)
+            background = surfaceBg(p.surface, 14, p.border, 1)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(dp(3), 0, dp(3), 0)
             }
             addView(TextView(hostAct).apply {
                 text = label
                 textSize = 13f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(CLR_TEXT_MUTED))
+                typeface = EverydayTropicalTheme.sansBold(hostAct)
+                setTextColor(Color.parseColor(p.textDim))
             })
             addView(TextView(hostAct).apply {
                 text = value
                 textSize = 15f
-                setTypeface(typeface, Typeface.BOLD)
+                typeface = EverydayTropicalTheme.monoBold(hostAct)
+                tag = "tropical_preserve_color"
                 setTextColor(Color.parseColor(colorHex))
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     topMargin = dp(2)
@@ -1869,9 +1873,9 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
             })
         }
     }
-    metricsRow.addView(createMetricBox("Gained (+)", "+$totalGained pts", CLR_GREEN))
-    metricsRow.addView(createMetricBox("Lost (−)", "-$totalLost pts", CLR_RED))
-    metricsRow.addView(createMetricBox("Entries", "${filteredTxList.size}", CLR_CYAN))
+    metricsRow.addView(createMetricBox("Gained (+)", "+$totalGained pts", p.green))
+    metricsRow.addView(createMetricBox("Lost (−)", "-$totalLost pts", p.error))
+    metricsRow.addView(createMetricBox("Entries", "${filteredTxList.size}", p.accentGoldText))
     heroCard.addView(metricsRow)
     contentContainer.addView(heroCard)
 
@@ -1881,7 +1885,7 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
         gravity = Gravity.CENTER_VERTICAL
         minimumHeight = dp(48)
         setPadding(dp(12), dp(6), dp(12), dp(6))
-        background = surfaceBg(CLR_SURFACE, 14, CLR_BORDER, 1)
+        background = surfaceBg(p.surface, 14, p.border, 1)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(10)
         }
@@ -1895,8 +1899,8 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
     })
     val searchEdit = EditText(this).apply {
         hint = "Search reason, task, or ID..."
-        setHintTextColor(Color.parseColor(CLR_TEXT_DIM))
-        setTextColor(Color.parseColor(CLR_TEXT))
+        setHintTextColor(Color.parseColor(p.textDim))
+        setTextColor(Color.parseColor(p.textPrimary))
         textSize = 14.5f
         minHeight = dp(48)
         background = null
@@ -1920,8 +1924,8 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
     val goBtn = TextView(this).apply {
         text = "Filter"
         textSize = 13.5f
-        setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.parseColor(CLR_CYAN))
+        typeface = EverydayTropicalTheme.sansBold(hostAct)
+        setTextColor(Color.parseColor(p.accentGoldText))
         gravity = Gravity.CENTER
         minHeight = dp(48)
         setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -1952,16 +1956,16 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
                 else -> chip
             }
             textSize = 13.5f
-            setTypeface(typeface, if (isActive) Typeface.BOLD else Typeface.NORMAL)
-            val p = EverydayTropicalTheme.palette(hostAct)
-            setTextColor(Color.parseColor(if (isActive) p.onAccent else CLR_TEXT_SECONDARY))
+            typeface = if (isActive) EverydayTropicalTheme.sansBold(hostAct) else EverydayTropicalTheme.sansRegular(hostAct)
+            tag = "tropical_preserve_color"
+            setTextColor(Color.parseColor(if (isActive) p.onAccent else p.textSecondary))
             gravity = Gravity.CENTER
             minHeight = dp(48)
             setPadding(dp(14), dp(10), dp(14), dp(10))
             background = if (isActive) {
                 surfaceBg(p.green, 16)
             } else {
-                surfaceBg(CLR_SURFACE, 16, CLR_BORDER, 1)
+                surfaceBg(p.surface, 16, p.border, 1)
             }
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = dp(6)
@@ -1996,7 +2000,7 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = surfaceBg(CLR_SURFACE, 16, CLR_BORDER, 1)
+            background = surfaceBg(p.surface, 16, p.border, 1)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(8)
             }
@@ -2022,7 +2026,7 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
             textSize = 18f
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(8), dp(8), dp(8))
-            background = surfaceBg(CLR_ELEVATED, 14)
+            background = surfaceBg(p.surfaceAlt, 14)
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
                 rightMargin = dp(12)
             }
@@ -2037,13 +2041,14 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
         midCol.addView(TextView(this).apply {
             text = title
             textSize = 15f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT))
+            typeface = EverydayTropicalTheme.sansBold(hostAct)
+            setTextColor(Color.parseColor(p.textPrimary))
         })
         midCol.addView(TextView(this).apply {
             text = cleanUserFacingText(reason)
             textSize = 13.5f
-            setTextColor(Color.parseColor(CLR_TEXT_SECONDARY))
+            typeface = EverydayTropicalTheme.sansRegular(hostAct)
+            setTextColor(Color.parseColor(p.textSecondary))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(2)
                 bottomMargin = dp(4)
@@ -2052,7 +2057,7 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
         val metaRow = TextView(this).apply {
             text = "📅 $ts  •  🏷️ $cat  •  📱 $origin"
             textSize = 13f
-            setTextColor(Color.parseColor(CLR_TEXT_DIM))
+            setTextColor(Color.parseColor(p.textDim))
         }
         midCol.addView(metaRow)
         txCard.addView(midCol)
@@ -2066,29 +2071,31 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
             }
         }
         val amtColor = when {
-            status == "Proposed — Not Deducted" -> CLR_AMBER
-            amtStr.contains("Balance set") -> CLR_CYAN
-            amt > 0 -> CLR_GREEN
-            amt < 0 -> CLR_RED
-            else -> CLR_TEXT_MUTED
+            status == "Proposed — Not Deducted" -> p.amber
+            amtStr.contains("Balance set") -> p.accentGoldText
+            amt > 0 -> p.green
+            amt < 0 -> p.error
+            else -> p.textDim
         }
         rightCol.addView(TextView(this).apply {
             text = amtStr
             textSize = 15.5f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = EverydayTropicalTheme.monoBold(hostAct)
+            tag = "tropical_preserve_color"
             setTextColor(Color.parseColor(amtColor))
         })
         val (statusColor, statusBg) = when (status) {
-            "Proposed — Not Deducted" -> Pair(CLR_AMBER, "#451A03")
-            "Rejected" -> Pair(CLR_TEXT_MUTED, CLR_SURFACE_LOW)
-            "Reversed" -> Pair("#C084FC", "#3B0764")
-            "Completed" -> Pair(CLR_CYAN, "#083344")
-            else -> Pair(CLR_GREEN, "#064E3B")
+            "Proposed — Not Deducted" -> Pair(p.amber, p.amberSoft)
+            "Rejected" -> Pair(p.textDim, p.surfaceLow)
+            "Reversed" -> Pair(p.accentGoldText, p.accentGoldSoft)
+            "Completed" -> Pair(p.teal, p.tealSoft)
+            else -> Pair(p.green, p.greenSoft)
         }
         rightCol.addView(TextView(this).apply {
             text = if (status == "Proposed — Not Deducted") "PENDING" else status.uppercase()
             textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = EverydayTropicalTheme.sansBold(hostAct)
+            tag = "tropical_preserve_color"
             setTextColor(Color.parseColor(statusColor))
             setPadding(dp(8), dp(3), dp(8), dp(3))
             background = surfaceBg(statusBg, 8, statusColor, 1)
@@ -2104,6 +2111,7 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
 
 internal fun MainActivity.showTransactionDetailDialog(tx: JSONObject) {
     val hostAct = this
+    val p = EverydayTropicalTheme.palette(this)
     val title = tx.optString("title", "Transaction Details")
     val reason = tx.optString("reason", "Legacy transaction — reason unavailable")
     val amtStr = tx.optString("amount_formatted", "${tx.optInt("amount")} pts")
@@ -2116,39 +2124,22 @@ internal fun MainActivity.showTransactionDetailDialog(tx: JSONObject) {
     val refId = tx.optString("reference_id", tx.optString("transaction_id", "—"))
     val isProp = status == "Proposed — Not Deducted"
 
-    val panel = FrameLayout(this).apply {
-        background = surfaceBg(CLR_MODAL, 28, CLR_BLUE, 1)
-        elevation = dp(24).toFloat()
-        layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
-        translationY = dp(700).toFloat()
-    }
-    val scroll = ScrollView(this).apply {
-        isVerticalScrollBarEnabled = false
-        overScrollMode = View.OVER_SCROLL_NEVER
-    }
     val inner = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(22), dp(24), dp(22), dp(40))
+        setBackgroundColor(Color.parseColor(p.modal))
+        setPadding(dp(20), dp(20), dp(20), dp(16))
     }
-
-    // Handle pill
-    inner.addView(View(this).apply {
-        background = surfaceBg(CLR_TEXT_DIM, 4)
-        layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            bottomMargin = dp(16)
-        }
-    })
 
     // Top category badge & title
     inner.addView(TextView(this).apply {
         text = cat.uppercase()
         textSize = 13f
-        setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.parseColor(CLR_CYAN))
+        typeface = EverydayTropicalTheme.sansBold(hostAct)
+        tag = "tropical_preserve_color"
+        setTextColor(Color.parseColor(p.accentGoldText))
         letterSpacing = 0.05f
         setPadding(dp(10), dp(4), dp(10), dp(4))
-        background = surfaceBg("#0E2A38", 8, CLR_CYAN, 1)
+        background = surfaceBg(p.accentGoldSoft, 8, p.accentGold, 1)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(6)
         }
@@ -2156,8 +2147,9 @@ internal fun MainActivity.showTransactionDetailDialog(tx: JSONObject) {
     inner.addView(TextView(this).apply {
         text = title
         textSize = 20f
-        setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.parseColor(CLR_TEXT))
+        typeface = EverydayTropicalTheme.serifBold(hostAct)
+        tag = "editorial_serif"
+        setTextColor(Color.parseColor(p.textPrimary))
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(12)
         }
@@ -2168,7 +2160,7 @@ internal fun MainActivity.showTransactionDetailDialog(tx: JSONObject) {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(16), dp(12), dp(16), dp(12))
-        background = surfaceBg(CLR_SURFACE, 14, CLR_BORDER, 1)
+        background = surfaceBg(p.surface, 14, p.border, 1)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(16)
         }
@@ -2180,19 +2172,20 @@ internal fun MainActivity.showTransactionDetailDialog(tx: JSONObject) {
     amtLeft.addView(TextView(this).apply {
         text = "TRANSACTION IMPACT"
         textSize = 13f
-        setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.parseColor(CLR_TEXT_MUTED))
+        typeface = EverydayTropicalTheme.sansBold(hostAct)
+        setTextColor(Color.parseColor(p.textDim))
     })
     amtLeft.addView(TextView(this).apply {
         text = amtStr
         textSize = 26f
-        setTypeface(typeface, Typeface.BOLD)
+        typeface = EverydayTropicalTheme.monoBold(hostAct)
+        tag = "tropical_preserve_color"
         val amtCol = when {
-            isProp -> CLR_AMBER
-            amtStr.contains("Balance set") -> CLR_CYAN
-            tx.optInt("amount") > 0 -> CLR_GREEN
-            tx.optInt("amount") < 0 -> CLR_RED
-            else -> CLR_TEXT_MUTED
+            isProp -> p.amber
+            amtStr.contains("Balance set") -> p.accentGoldText
+            tx.optInt("amount") > 0 -> p.green
+            tx.optInt("amount") < 0 -> p.error
+            else -> p.textDim
         }
         setTextColor(Color.parseColor(amtCol))
     })
@@ -2200,10 +2193,11 @@ internal fun MainActivity.showTransactionDetailDialog(tx: JSONObject) {
     amtCard.addView(TextView(this).apply {
         text = status
         textSize = 13f
-        setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.parseColor(if (isProp) CLR_AMBER else CLR_GREEN))
+        typeface = EverydayTropicalTheme.sansBold(hostAct)
+        tag = "tropical_preserve_color"
+        setTextColor(Color.parseColor(if (isProp) p.amber else p.green))
         setPadding(dp(10), dp(4), dp(10), dp(4))
-        background = surfaceBg(if (isProp) "#451A03" else "#064E3B", 10, if (isProp) CLR_AMBER else CLR_GREEN, 1)
+        background = surfaceBg(if (isProp) p.amberSoft else p.greenSoft, 10, if (isProp) p.amber else p.green, 1)
     })
     inner.addView(amtCard)
 
@@ -2218,15 +2212,15 @@ internal fun MainActivity.showTransactionDetailDialog(tx: JSONObject) {
         fieldLayout.addView(TextView(this).apply {
             text = label.uppercase()
             textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor(CLR_TEXT_MUTED))
+            typeface = EverydayTropicalTheme.sansBold(hostAct)
+            setTextColor(Color.parseColor(p.textDim))
             letterSpacing = 0.04f
         })
         fieldLayout.addView(TextView(this).apply {
             text = value
             textSize = 14.5f
-            if (isMono) typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor(CLR_TEXT))
+            typeface = if (isMono) EverydayTropicalTheme.monoRegular(hostAct) else EverydayTropicalTheme.sansRegular(hostAct)
+            setTextColor(Color.parseColor(p.textPrimary))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(2)
             }
@@ -2253,6 +2247,8 @@ internal fun MainActivity.showTransactionDetailDialog(tx: JSONObject) {
         addField("Human Confirmation Status", confTxt)
     }
 
+    var dlgRef: AlertDialog? = null
+
     // Proposal action buttons
     if (isProp) {
         val actRow = LinearLayout(this).apply {
@@ -2262,12 +2258,12 @@ internal fun MainActivity.showTransactionDetailDialog(tx: JSONObject) {
                 bottomMargin = dp(8)
             }
         }
-        val authBtn = makePrimaryButton("AUTHORIZE DEDUCTION", CLR_GREEN) {
+        val authBtn = makePrimaryButton("AUTHORIZE DEDUCTION", p.green) {
             promptAdminPinDialog("Enter Administrator PIN to authorize deduction") {
                 val (ok, resMsg) = db.approveDeductionProposal(refId, approver = "Primary Administrator", isDevMode = isDevMode)
                 if (ok) {
                     Toast.makeText(hostAct, "Deduction proposal authorized ✓", Toast.LENGTH_SHORT).show()
-                    panel.animate().translationY(dp(700).toFloat()).setDuration(DUR_MED).withEndAction { rootFrame.removeView(panel) }.start()
+                    dlgRef?.dismiss()
                     refreshUi()
                 } else {
                     Toast.makeText(hostAct, "Authorization failed: $resMsg", Toast.LENGTH_SHORT).show()
@@ -2277,12 +2273,12 @@ internal fun MainActivity.showTransactionDetailDialog(tx: JSONObject) {
         authBtn.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) }
         actRow.addView(authBtn)
 
-        val rejBtn = makePrimaryButton("REJECT PROPOSAL", CLR_RED) {
+        val rejBtn = makePrimaryButton("REJECT PROPOSAL", p.error) {
             promptAdminPinDialog("Enter Administrator PIN to reject proposal") {
                 val (ok, resMsg) = db.rejectDeductionProposal(refId, approver = "Primary Administrator", reason = "Rejected by administrator")
                 if (ok) {
                     Toast.makeText(hostAct, "Proposal rejected (0 points deducted) ✓", Toast.LENGTH_SHORT).show()
-                    panel.animate().translationY(dp(700).toFloat()).setDuration(DUR_MED).withEndAction { rootFrame.removeView(panel) }.start()
+                    dlgRef?.dismiss()
                     refreshUi()
                 } else {
                     Toast.makeText(hostAct, "Rejection failed: $resMsg", Toast.LENGTH_SHORT).show()
@@ -2295,20 +2291,18 @@ internal fun MainActivity.showTransactionDetailDialog(tx: JSONObject) {
         inner.addView(actRow)
     }
 
-    // Close button
-    val closeBtn = makePrimaryButton("CLOSE", CLR_BLUE, widthMatchParent = true) {
-        panel.animate().translationY(dp(700).toFloat()).setDuration(DUR_MED).withEndAction { rootFrame.removeView(panel) }.start()
+    val scroll = ScrollView(this).apply {
+        isVerticalScrollBarEnabled = false
+        overScrollMode = View.OVER_SCROLL_NEVER
+        addView(inner)
     }
-    closeBtn.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(12)
-    }
-    inner.addView(closeBtn)
 
-    scroll.addView(inner)
-    panel.addView(scroll)
-    rootFrame.addView(panel)
-    panel.animate().translationY(0f).setDuration(DUR_SLOW).setInterpolator(DecelerateInterpolator(1.8f)).start()
-    panel.setOnClickListener {
-        panel.animate().translationY(dp(700).toFloat()).setDuration(DUR_MED).withEndAction { rootFrame.removeView(panel) }.start()
-    }
+    dlgRef = AlertDialog.Builder(this)
+        .setView(scroll)
+        .setPositiveButton("Close", null)
+        .create()
+        .also {
+            it.show()
+            EverydayTropicalTheme.styleThemeDialog(this, it)
+        }
 }

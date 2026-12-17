@@ -1779,6 +1779,18 @@ class ScoringEngine:
         # that has an approved review. Activity claims and client supplied values
         # remain zero until that transaction exists.
         if points > 0:
+            if event_type == ScoreEventType.STREAK_BONUS.value:
+                return {
+                    "awarded": False,
+                    "date": date,
+                    "timestamp": ts,
+                    "event_type": event_type,
+                    "device_id": device_id,
+                    "description": description,
+                    "points": 0,
+                    "evidence_id": evidence_id,
+                    "reason": "Streak milestone bonuses disabled",
+                }
             if not is_dev_mode:
                 allowed_types = (
                     ScoreEventType.PROOF_APPROVED.value,
@@ -1791,7 +1803,6 @@ class ScoringEngine:
                     ScoreEventType.FOCUS_SESSION_COMPLETED.value,
                     ScoreEventType.DEEP_WORK_COMPLETED.value,
                     ScoreEventType.CUSTOM_TASK_COMPLETED.value,
-                    ScoreEventType.STREAK_BONUS.value,
                     ScoreEventType.CONSISTENCY_BONUS.value,
                     ScoreEventType.PC_SHUTDOWN_BONUS.value,
                     ScoreEventType.SCORE_CORRECTION.value,
@@ -6202,11 +6213,11 @@ class ScoringEngine:
 
         total_days = max(1, len(day_rows))
         total_xp = sum(int(r["final_score"]) * 10 for r in day_rows)
-        if total_xp >= 2500 or streaks["current_streak"] >= 14:
+        if total_xp >= 2500:
             level = "ELITE"
-        elif total_xp >= 1500 or streaks["current_streak"] >= 7:
+        elif total_xp >= 1500:
             level = "FOCUSED"
-        elif total_xp >= 800 or streaks["current_streak"] >= 3:
+        elif total_xp >= 800:
             level = "CONSISTENT"
         elif total_xp >= 300:
             level = "DISCIPLINED"
@@ -6251,11 +6262,6 @@ class ScoringEngine:
                 "code": "FIRST_PERFECT_DAY",
                 "title": "First Elite Day",
                 "unlocked": any(int(r["final_score"]) >= 90 for r in day_rows),
-            },
-            {
-                "code": "7_DAY_STREAK",
-                "title": "7-Day Discipline Streak",
-                "unlocked": streaks["longest_streak"] >= 7,
             },
             {
                 "code": "30_HOURLY_CHECKS",
@@ -6491,7 +6497,6 @@ class ScoringEngine:
         strictbot = StrictBot.evaluate_state(
             daily,
             settings,
-            current_streak=streaks.get("current_streak", 0),
             today_activities=today_activities,
             next_day_schedule=next_day_schedule.get("summary") or next_day_schedule,
         )
@@ -6668,18 +6673,9 @@ class ScoringEngine:
         total_snoozes = sum(int(r["snooze_count"]) for r in rows)
         total_violations = sum(int(r["violation_count"]) for r in rows)
 
-        cur_streak = 0
-        max_streak = 0
-        for s in scores:
-            if s >= settings.controlled_mode_threshold:
-                cur_streak += 1
-                max_streak = max(max_streak, cur_streak)
-            else:
-                cur_streak = 0
-
         return {
-            "current_streak": cur_streak,
-            "longest_streak": max_streak,
+            "current_streak": 0,
+            "longest_streak": 0,
             "average_daily_score": round(sum(scores) / len(scores), 1),
             "highest_daily_score": max(scores),
             "perfect_days": perfect_days,

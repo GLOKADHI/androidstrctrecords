@@ -32,6 +32,7 @@ import java.util.TimeZone
  */
 object GymModeRules {
 
+    const val MAX_WEEKLY_LIVES = ProductPolicy.GYM_WEEKLY_INCLUDED_LIVES
     const val MAX_LIVES = ProductPolicy.GYM_MAX_LIVES
     const val ACTIVATION_START_HOUR = ProductPolicy.GYM_START_HOUR
     const val CUTOFF_HOUR = ProductPolicy.GYM_CUTOFF_HOUR
@@ -283,21 +284,44 @@ object GymModeRules {
     }
 
     /**
-     * Formats the 3-life badge string:
+     * Formats the Gym lives/hearts badge string.
+     * Weekly quota is 0..3; purchased hearts are never clamped to 3.
      * 3 -> "♥ ♥ ♥ — 3/3 lives"
      * 2 -> "♥ ♥ ♡ — 2/3 lives"
      * 1 -> "♥ ♡ ♡ — 1/3 lives"
      * 0 -> "♡ ♡ ♡ — 0/3 lives"
+     * 5 -> "♥ ♥ ♥ + 2 purchased (5 total)"
      */
     fun formatLivesBadge(lives: Int): String {
-        val clamped = lives.coerceIn(0, MAX_LIVES)
-        val hearts = when (clamped) {
+        val safe = lives.coerceAtLeast(0)
+        if (safe > MAX_WEEKLY_LIVES) {
+            val extra = safe - MAX_WEEKLY_LIVES
+            return "♥ ♥ ♥ + $extra purchased ($safe total)"
+        }
+        val hearts = when (safe) {
             3 -> "♥ ♥ ♥"
             2 -> "♥ ♥ ♡"
             1 -> "♥ ♡ ♡"
             else -> "♡ ♡ ♡"
         }
-        return "$hearts — $clamped/$MAX_LIVES lives"
+        return "$hearts — $safe/$MAX_WEEKLY_LIVES lives"
+    }
+
+    fun formatHeartsWithPurchasedBadge(weeklyRemaining: Int, purchasedRemaining: Int): String {
+        val w = weeklyRemaining.coerceIn(0, MAX_WEEKLY_LIVES)
+        val p = purchasedRemaining.coerceAtLeast(0)
+        val total = w + p
+        val hearts = when (w) {
+            3 -> "♥ ♥ ♥"
+            2 -> "♥ ♥ ♡"
+            1 -> "♥ ♡ ♡"
+            else -> "♡ ♡ ♡"
+        }
+        return if (p > 0) {
+            "$hearts + $p purchased ($total total)"
+        } else {
+            "$hearts — $w/$MAX_WEEKLY_LIVES lives"
+        }
     }
 
     /**

@@ -322,4 +322,29 @@ class ThreeHeartAccountabilityTest {
         assertEquals(entry.decision, restored.decision)
         assertEquals(entry.timestampMs, restored.timestampMs)
     }
+
+    @Test
+    fun testFormatHeartsBadge_supportsPurchasedHeartsAboveThreeWithoutClamping() {
+        val fiveHearts = ThreeHeartAccountabilityEngine.formatHeartsBadge(5, "GYM")
+        assertTrue(fiveHearts.contains("GYM: "))
+        assertTrue(fiveHearts.contains("+2 purchased"))
+        assertTrue(fiveHearts.contains("5 total hearts remaining"))
+
+        val splitZeroWeeklyTwoPurchased = ThreeHeartAccountabilityEngine.formatHeartsBadge(0, 2, "GYM")
+        assertTrue(splitZeroWeeklyTwoPurchased.contains("♡ ♡ ♡"))
+        assertTrue(splitZeroWeeklyTwoPurchased.contains("+2 purchased"))
+        assertTrue(splitZeroWeeklyTwoPurchased.contains("2 total hearts remaining"))
+
+        val eval = ThreeHeartAccountabilityEngine.evaluateDeduction(
+            domain = ThreeHeartAccountabilityEngine.Domain.GYM,
+            activityId = "GYM-PURCHASED-001",
+            currentHearts = 5,
+            isDeadlineExpiredWithoutSubmission = true,
+            isFakeOrManipulated = false,
+            alreadyDeductedActivityIds = emptySet(),
+            alreadyFulfilledActivityIds = emptySet()
+        )
+        assertTrue(eval.shouldDeduct)
+        assertEquals(4, eval.newHearts)
+    }
 }

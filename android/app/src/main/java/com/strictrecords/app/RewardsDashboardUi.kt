@@ -46,7 +46,6 @@ object RewardsDashboardUi {
         val statusLabel: String,
         val displayDate: String,
         val verifiedScore: Int,
-        val currentStreakDays: Int,
         val coinsHero: RewardsDashboardState.CoinsHeroState,
         val products: List<RewardsDashboardState.MarketplaceProductItem>,
         val purchases: List<RewardsDashboardState.PurchasedPackageItem>,
@@ -57,7 +56,6 @@ object RewardsDashboardUi {
         val activeGymSession: GymModeRules.GymModeSession?,
         val todayGymActivityId: String,
         val targetGymActivity: DisciplineScoringRules.ScheduledActivityItem?,
-        val streakMilestones: List<RewardsDashboardState.StreakMilestoneItem>,
         val pointActivity: List<RewardsDashboardState.PointActivityItem>,
         val permissions: RewardsDashboardState.PermissionsEnforcementState,
         val rewardPath: RewardsDashboardState.RewardPathState,
@@ -85,6 +83,7 @@ object RewardsDashboardUi {
         val onRefreshYouTubePolicy: ((YouTubeRewardManager.AuthoritativeYouTubePolicy?, YouTubeRewardManager.PolicySyncState) -> Unit) -> Unit = {},
         val onClaimYouTubeReward: (Boolean, YouTubeRewardManager.AuthoritativeYouTubePolicy?, YouTubeRewardManager.PolicySyncState) -> Unit = { _, _, _ -> },
         val onOpenYouTubeApp: () -> Unit = {},
+        val onShowReceipt: ((RewardsDashboardState.GymHeartReceiptItem) -> Unit)? = null,
         val nowMsProvider: () -> Long = { System.currentTimeMillis() },
         val autoLiveRefresh: Boolean = true
     )
@@ -105,8 +104,11 @@ object RewardsDashboardUi {
         val snapshot = captureSnapshot(context, db, st, score, isAdminMode, isDevMode)
         val liveCallbacks = callbacks.copy(
             onPurchaseProduct = { product, done ->
-                CoinsMarketplaceManager.purchaseProductAsync(context, product.productId) { ok, msg, _ ->
-                    done(JSONObject().put("success", ok).put("message", msg))
+                CoinsMarketplaceManager.purchaseProductAsync(context, product.productId) { ok, msg, res ->
+                    val payload = res?.let { JSONObject(it.toString()) } ?: JSONObject()
+                    payload.put("success", ok)
+                    payload.put("message", msg)
+                    done(payload)
                 }
             },
             onRefundPurchase = { pkg, done ->
@@ -164,7 +166,6 @@ object RewardsDashboardUi {
         val tz = db.scheduleTimezone()
         val today = db.nowDate()
         val verifiedScore = st.optInt("verified_points", score).coerceIn(0, 100)
-        val currentStreak = st.optInt("streak_days", 0).coerceAtLeast(0)
 
         // Coins & Marketplace (cached snapshot; live refresh kicks in asynchronously)
         val cachedOverview = CoinsMarketplaceManager.getCachedOverview(context)
@@ -200,8 +201,11 @@ object RewardsDashboardUi {
         )
 
         // Gym Mode
+        val heartInv = db.getGymHeartInventory()
         val lives = db.getGymModeLives()
-        val hearts = db.getGymHearts()
+        val hearts = heartInv.totalAvailableHearts
+        val cachedReceipts = CoinsMarketplaceManager.getReceiptHistory(context)
+        val heartReceipts = RewardsDashboardState.extractGymHeartReceipts(cachedOverview, cachedReceipts)
         val activeGymSession = db.getGymModeActiveSession(nowMs)
         val isMusicActive = GymModeRules.isMusicAccessActive(nowMs, activeGymSession)
         val (gymPlanned, gymPlanReason) = db.isLocalGymPlannedForDate(today)
@@ -218,7 +222,7 @@ object RewardsDashboardUi {
             timeZone = TimeZone.getTimeZone(tz)
         }.format(Date(nextResetMs))
         val gymHeartLedger = try {
-            RewardsDashboardState.formatHeartHistory(db.getGymHeartLedger(), maxItems = 5)
+            RewardsDashboardState.formatHeartHistory(db.getGymHeartLedger(), maxItems = 10)
         } catch (_: Exception) {
             emptyList()
         }
@@ -238,11 +242,13 @@ object RewardsDashboardUi {
             syncStatus = gymSyncStatus,
             nextResetLabel = nextResetLabel,
             selectedActivityTitle = selectedGymTitle,
-            heartHistory = gymHeartLedger
+            heartHistory = gymHeartLedger,
+            weeklyFreeHearts = heartInv.remainingWeeklyHearts,
+            availablePurchasedHearts = heartInv.availablePurchasedHearts,
+            receipts = heartReceipts
         )
 
-        // Streak Milestones & Point Activity (fetch up to 20 so repetitive entries can group cleanly)
-        val streaks = RewardsDashboardState.buildStreakMilestones(currentStreak)
+        // Today's Point Activity (fetch up to 20 so repetitive entries can group cleanly)
         val events = db.getScoreEvents(today, isDevMode)
         val pointActivity = RewardsDashboardState.extractPointActivity(events, maxItems = 20)
 
@@ -282,7 +288,7 @@ object RewardsDashboardUi {
                     reason = dec.reason
                 )
             }
-        val rewardPath = RewardsDashboardState.buildRewardPathState(verifiedScore, currentStreak, privileges)
+        val rewardPath = RewardsDashboardState.buildRewardPathState(verifiedScore, privileges)
 
         val statusLabel = when {
             isAdminMode -> "Admin Active"
@@ -294,7 +300,6 @@ object RewardsDashboardUi {
             statusLabel = statusLabel,
             displayDate = RewardsDashboardState.formatDisplayDate(today, tz),
             verifiedScore = verifiedScore,
-            currentStreakDays = currentStreak,
             coinsHero = coinsHero,
             products = products,
             purchases = purchases,
@@ -305,7 +310,6 @@ object RewardsDashboardUi {
             activeGymSession = activeGymSession,
             todayGymActivityId = todayGymActId,
             targetGymActivity = targetGym,
-            streakMilestones = streaks,
             pointActivity = pointActivity,
             permissions = permissions,
             rewardPath = rewardPath,
@@ -332,6 +336,7 @@ object RewardsDashboardUi {
 
         var currentSnapshot = initialSnapshot
         var marketplaceFetching = false
+        val purchaseInFlightIds = mutableSetOf<String>()
         var ytExpanded = false
         var gymExpanded = false
         var gymHeartHistoryExpanded = false
@@ -379,6 +384,121 @@ object RewardsDashboardUi {
         var renderActivity: () -> Unit = {}
         var renderPermissions: () -> Unit = {}
 
+        fun applyOverviewUpdate(ov: JSONObject) {
+            val ok = ov.optBoolean("success", false)
+            val wallet = CoinsMarketplaceManager.CoinWallet.fromJson(ov.optJSONObject("wallet"))
+            val st = RewardsDashboardState.resolveMarketplaceSyncState(false, ov, ok)
+            val hist = RewardsDashboardState.extractCoinHistory(ov)
+            val nextHero = RewardsDashboardState.buildCoinsHeroState(wallet, st, hist.size)
+            val nextProds = RewardsDashboardState.extractMarketplaceProducts(
+                ov,
+                wallet,
+                isOffline = st == RewardsDashboardState.MarketplaceSyncState.OFFLINE
+            )
+            val nextPurchases = RewardsDashboardState.extractPurchasedPackages(ov)
+            val cachedReceipts = runCatching { CoinsMarketplaceManager.getReceiptHistory(context) }.getOrDefault(emptyList())
+            val nextReceipts = RewardsDashboardState.extractGymHeartReceipts(ov, cachedReceipts)
+            val ghObj = ov.optJSONObject("gym_hearts")
+            val nextGymMode = if (ghObj != null) {
+                val inv = CoinsMarketplaceManager.GymHeartInventory.fromJson(ghObj)
+                val nextSummaryText = if (inv.availablePurchasedHearts > 0) {
+                    "${inv.remainingWeeklyHearts}/${currentSnapshot.gymMode.weeklyMaxHearts} weekly free + ${inv.availablePurchasedHearts} purchased (${inv.totalAvailableHearts} total)"
+                } else {
+                    "${inv.totalAvailableHearts} of ${currentSnapshot.gymMode.weeklyMaxHearts} hearts remaining"
+                }
+                currentSnapshot.gymMode.copy(
+                    heartsRemaining = inv.totalAvailableHearts,
+                    livesRemaining = inv.totalAvailableHearts,
+                    weeklyFreeHearts = inv.remainingWeeklyHearts,
+                    availablePurchasedHearts = inv.availablePurchasedHearts,
+                    totalAvailableHearts = inv.totalAvailableHearts,
+                    heartsSummaryText = nextSummaryText,
+                    receipts = nextReceipts
+                )
+            } else if (nextReceipts.isNotEmpty()) {
+                currentSnapshot.gymMode.copy(receipts = nextReceipts)
+            } else {
+                currentSnapshot.gymMode
+            }
+            currentSnapshot = currentSnapshot.copy(
+                coinsHero = nextHero,
+                products = nextProds,
+                purchases = nextPurchases,
+                coinHistory = hist,
+                gymMode = nextGymMode
+            )
+        }
+
+        fun applyPurchaseAck(prod: RewardsDashboardState.MarketplaceProductItem, res: JSONObject) {
+            val resWallet = res.optJSONObject("wallet")?.let { CoinsMarketplaceManager.CoinWallet.fromJson(it) }
+            val currentHero = currentSnapshot.coinsHero
+            val updatedHero = if (resWallet != null) {
+                RewardsDashboardState.buildCoinsHeroState(
+                    resWallet,
+                    RewardsDashboardState.MarketplaceSyncState.SYNCED,
+                    currentHero.historyCount + 1
+                )
+            } else {
+                currentHero
+            }
+            val ghObj = res.optJSONObject("gym_hearts")
+                ?: res.optJSONObject("receipt")?.optJSONObject("balance_after")
+            val updatedReceipts = buildList {
+                val rObj = res.optJSONObject("receipt")
+                if (rObj != null) {
+                    addAll(RewardsDashboardState.extractGymHeartReceipts(null, listOf(rObj)))
+                }
+                addAll(currentSnapshot.gymMode.receipts)
+            }.distinctBy { it.purchaseId.ifBlank { "${it.txId}:${it.purchasedAtLabel}" } }
+
+            val updatedGym = if (ghObj != null) {
+                val inv = CoinsMarketplaceManager.GymHeartInventory.fromJson(ghObj)
+                val summary = if (inv.availablePurchasedHearts > 0) {
+                    "${inv.remainingWeeklyHearts}/${currentSnapshot.gymMode.weeklyMaxHearts} weekly free + ${inv.availablePurchasedHearts} purchased (${inv.totalAvailableHearts} total)"
+                } else {
+                    "${inv.totalAvailableHearts} of ${currentSnapshot.gymMode.weeklyMaxHearts} hearts remaining"
+                }
+                currentSnapshot.gymMode.copy(
+                    heartsRemaining = inv.totalAvailableHearts,
+                    livesRemaining = inv.totalAvailableHearts,
+                    weeklyFreeHearts = inv.remainingWeeklyHearts,
+                    availablePurchasedHearts = inv.availablePurchasedHearts,
+                    totalAvailableHearts = inv.totalAvailableHearts,
+                    heartsSummaryText = summary,
+                    receipts = updatedReceipts
+                )
+            } else if (prod.kind == RewardsDashboardState.ProductKind.GYM_HEART) {
+                val newPurchased = currentSnapshot.gymMode.availablePurchasedHearts + prod.quantityGranted
+                val newTotal = currentSnapshot.gymMode.weeklyFreeHearts + newPurchased
+                currentSnapshot.gymMode.copy(
+                    heartsRemaining = newTotal,
+                    livesRemaining = newTotal,
+                    availablePurchasedHearts = newPurchased,
+                    totalAvailableHearts = newTotal,
+                    heartsSummaryText = "${currentSnapshot.gymMode.weeklyFreeHearts}/${currentSnapshot.gymMode.weeklyMaxHearts} weekly free + $newPurchased purchased ($newTotal total)",
+                    receipts = updatedReceipts
+                )
+            } else {
+                currentSnapshot.gymMode
+            }
+            val updatedProds = currentSnapshot.products.map { item ->
+                val newCoins = updatedHero.availableCoins
+                if (updatedHero.hasCoinDebt) {
+                    item.copy(canPurchase = false, unavailableReason = "Clear ${updatedHero.coinDebt} Coin debt first")
+                } else if (newCoins < item.priceCoins) {
+                    val miss = item.priceCoins - newCoins
+                    item.copy(canPurchase = false, unavailableReason = "Need $miss more ${if (miss == 1) "Coin" else "Coins"}")
+                } else {
+                    item.copy(canPurchase = true, unavailableReason = null)
+                }
+            }
+            currentSnapshot = currentSnapshot.copy(
+                coinsHero = updatedHero,
+                products = updatedProds,
+                gymMode = updatedGym
+            )
+        }
+
         renderCoinsHeroAndMarketplace = {
             coinsHeroHost.removeAllViews()
             coinsHeroHost.addView(
@@ -395,8 +515,10 @@ object RewardsDashboardUi {
                     compact = compact,
                     stackVertically = stackVertically,
                     hero = currentSnapshot.coinsHero,
+                    gymMode = currentSnapshot.gymMode,
                     products = currentSnapshot.products,
                     purchases = currentSnapshot.purchases,
+                    purchaseInFlightIds = purchaseInFlightIds,
                     onRefresh = {
                         if (!marketplaceFetching) {
                             marketplaceFetching = true
@@ -408,33 +530,38 @@ object RewardsDashboardUi {
                             callbacks.onRefreshMarketplace { ov ->
                                 uiHandler.post {
                                     marketplaceFetching = false
-                                    val ok = ov.optBoolean("success", false)
-                                    val wallet = CoinsMarketplaceManager.CoinWallet.fromJson(ov.optJSONObject("wallet"))
-                                    val st = RewardsDashboardState.resolveMarketplaceSyncState(false, ov, ok)
-                                    val hist = RewardsDashboardState.extractCoinHistory(ov)
-                                    val nextHero = RewardsDashboardState.buildCoinsHeroState(wallet, st, hist.size)
-                                    val nextProds = RewardsDashboardState.extractMarketplaceProducts(
-                                        ov,
-                                        wallet,
-                                        isOffline = st == RewardsDashboardState.MarketplaceSyncState.OFFLINE
-                                    )
-                                    val nextPurchases = RewardsDashboardState.extractPurchasedPackages(ov)
-                                    currentSnapshot = currentSnapshot.copy(
-                                        coinsHero = nextHero,
-                                        products = nextProds,
-                                        purchases = nextPurchases,
-                                        coinHistory = hist
-                                    )
+                                    applyOverviewUpdate(ov)
                                     renderCoinsHeroAndMarketplace()
+                                    renderGym()
                                 }
                             }
                         }
                     },
                     onPurchase = { prod, afterSuccess ->
-                        confirmAndPurchase(context, prod, callbacks) {
-                            afterSuccess()
-                            callbacks.onRequestRefresh()
+                        if (purchaseInFlightIds.contains(prod.productId) || CoinsMarketplaceManager.isPurchaseInFlight(prod.productId)) {
+                            return@buildMarketplaceSection
                         }
+                        confirmAndPurchase(
+                            context = context,
+                            product = prod,
+                            callbacks = callbacks,
+                            onPurchaseStarted = {
+                                purchaseInFlightIds.add(prod.productId)
+                                renderCoinsHeroAndMarketplace()
+                            },
+                            onPurchaseFinished = { ok, res ->
+                                purchaseInFlightIds.remove(prod.productId)
+                                if (ok) {
+                                    applyPurchaseAck(prod, res)
+                                    afterSuccess()
+                                    renderCoinsHeroAndMarketplace()
+                                    renderGym()
+                                    callbacks.onRequestRefresh()
+                                } else {
+                                    renderCoinsHeroAndMarketplace()
+                                }
+                            }
+                        )
                     },
                     onRefund = { pkg, afterSuccess ->
                         confirmAndRefund(context, pkg, callbacks) {
@@ -569,22 +696,12 @@ object RewardsDashboardUi {
             )
         }
 
-        // ── Assemble exact ordered sections A through I with clear breathing space ──
+        // ── Assemble exact ordered sections with clear breathing space ──
         root.addView(buildCompactHeader(context, pal, compact, currentSnapshot, callbacks))
         root.addView(coinsHeroHost)
         root.addView(marketplaceHost)
         root.addView(eligibilityHost)
         root.addView(gymHost)
-        root.addView(
-            buildStreakMilestonesSection(
-                context = context,
-                pal = pal,
-                compact = compact,
-                stackVertically = stackVertically,
-                currentStreakDays = currentSnapshot.currentStreakDays,
-                milestones = currentSnapshot.streakMilestones
-            )
-        )
         root.addView(activityHost)
         root.addView(permissionsHost)
         root.addView(
@@ -643,21 +760,9 @@ object RewardsDashboardUi {
                 uiHandler.post {
                     if (!root.isAttachedToWindow) return@post
                     marketplaceFetching = false
-                    val ok = ov.optBoolean("success", false)
-                    val wallet = CoinsMarketplaceManager.CoinWallet.fromJson(ov.optJSONObject("wallet"))
-                    val st = RewardsDashboardState.resolveMarketplaceSyncState(false, ov, ok)
-                    val hist = RewardsDashboardState.extractCoinHistory(ov)
-                    currentSnapshot = currentSnapshot.copy(
-                        coinsHero = RewardsDashboardState.buildCoinsHeroState(wallet, st, hist.size),
-                        products = RewardsDashboardState.extractMarketplaceProducts(
-                            ov,
-                            wallet,
-                            isOffline = st == RewardsDashboardState.MarketplaceSyncState.OFFLINE
-                        ),
-                        purchases = RewardsDashboardState.extractPurchasedPackages(ov),
-                        coinHistory = hist
-                    )
+                    applyOverviewUpdate(ov)
                     renderCoinsHeroAndMarketplace()
+                    renderGym()
                 }
             }
             callbacks.onRefreshYouTubePolicy { policy, st ->
@@ -1028,8 +1133,10 @@ object RewardsDashboardUi {
         compact: Boolean,
         stackVertically: Boolean,
         hero: RewardsDashboardState.CoinsHeroState,
+        gymMode: RewardsDashboardState.GymModeSummaryState,
         products: List<RewardsDashboardState.MarketplaceProductItem>,
         purchases: List<RewardsDashboardState.PurchasedPackageItem>,
+        purchaseInFlightIds: Set<String>,
         onRefresh: () -> Unit,
         onPurchase: (RewardsDashboardState.MarketplaceProductItem, () -> Unit) -> Unit,
         onRefund: (RewardsDashboardState.PurchasedPackageItem, () -> Unit) -> Unit
@@ -1182,10 +1289,12 @@ object RewardsDashboardUi {
                 )
             }
         } else {
-            val previewProducts = products.take(3)
+            val previewProducts = products.take(6)
             previewProducts.forEachIndexed { idx, prod ->
+                val isInFlight = purchaseInFlightIds.contains(prod.productId) ||
+                    CoinsMarketplaceManager.isPurchaseInFlight(prod.productId)
                 card.addView(
-                    buildProductRowCard(context, pal, stackVertically, prod) {
+                    buildProductRowCard(context, pal, stackVertically, prod, hero, gymMode, isInFlight) {
                         onPurchase(prod) {}
                     }.apply {
                         layoutParams = LinearLayout.LayoutParams(
@@ -1290,13 +1399,19 @@ object RewardsDashboardUi {
         pal: EverydayTropicalTheme.TropicalPalette,
         stackVertically: Boolean,
         product: RewardsDashboardState.MarketplaceProductItem,
+        hero: RewardsDashboardState.CoinsHeroState,
+        gymMode: RewardsDashboardState.GymModeSummaryState,
+        isPurchaseInFlight: Boolean,
         onPurchase: () -> Unit
     ): View {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             val pad = RewardsDashboardComponents.dp(context, 16f)
             setPadding(pad, pad, pad, pad)
-            background = RewardsDashboardComponents.createSubSurfaceDrawable(context)
+            background = RewardsDashboardComponents.createSubSurfaceDrawable(
+                context,
+                accentBorderHex = if (product.kind == RewardsDashboardState.ProductKind.GYM_HEART) pal.green else null
+            )
         }
 
         val topRow = LinearLayout(context).apply {
@@ -1324,10 +1439,15 @@ object RewardsDashboardUi {
             )
         )
         val priceUnit = if (product.priceCoins == 1) "Coin" else "Coins"
+        val subtitleLine = if (product.kind == RewardsDashboardState.ProductKind.GYM_HEART) {
+            "${product.quantityGranted} Heart  ·  ${product.priceCoins} $priceUnit"
+        } else {
+            "${product.durationLabel}  ·  ${product.priceCoins} $priceUnit"
+        }
         infoCol.addView(
             RewardsDashboardComponents.createText(
                 context = context,
-                text = "${product.durationLabel}  ·  ${product.priceCoins} $priceUnit",
+                text = subtitleLine,
                 sizeSp = T.SECONDARY_SP,
                 colorHex = pal.textSecondary,
                 typeface = EverydayTropicalTheme.sansRegular(context)
@@ -1335,16 +1455,37 @@ object RewardsDashboardUi {
                 setPadding(0, RewardsDashboardComponents.dp(context, 2f), 0, 0)
             }
         )
+        if (product.kind == RewardsDashboardState.ProductKind.GYM_HEART) {
+            infoCol.addView(
+                RewardsDashboardComponents.createText(
+                    context = context,
+                    text = "Balance: ${hero.availableCoins} Coins  ·  Free: ${gymMode.weeklyFreeHearts}/${gymMode.weeklyMaxHearts}  ·  Purchased: ${gymMode.availablePurchasedHearts}",
+                    sizeSp = T.METADATA_SP,
+                    colorHex = pal.green,
+                    typeface = EverydayTropicalTheme.sansBold(context),
+                    preserveColor = true
+                ).apply {
+                    setPadding(0, RewardsDashboardComponents.dp(context, 4f), 0, 0)
+                }
+            )
+        }
         topRow.addView(infoCol)
 
+        val buyEnabled = product.canPurchase && !isPurchaseInFlight
+        val compactBuyLabel = when {
+            isPurchaseInFlight -> "Purchasing…"
+            product.canPurchase -> "Purchase"
+            else -> "Locked"
+        }
         if (!stackVertically) {
             topRow.addView(
                 RewardsDashboardComponents.createTonalButton(
                     context = context,
-                    label = if (product.canPurchase) "Purchase" else "Locked",
-                    primary = product.canPurchase,
-                    enabled = product.canPurchase
+                    label = compactBuyLabel,
+                    primary = buyEnabled,
+                    enabled = buyEnabled
                 ) {
+                    if (isPurchaseInFlight) return@createTonalButton
                     if (!product.canPurchase) {
                         Toast.makeText(context, product.unavailableReason ?: "Cannot purchase right now", Toast.LENGTH_SHORT).show()
                     } else {
@@ -1377,14 +1518,20 @@ object RewardsDashboardUi {
         }
 
         if (stackVertically) {
+            val fullBuyLabel = when {
+                isPurchaseInFlight -> "Purchasing…"
+                product.canPurchase -> "Purchase (${product.priceCoins} $priceUnit)"
+                else -> "Unavailable"
+            }
             card.addView(
                 RewardsDashboardComponents.createTonalButton(
                     context = context,
-                    label = if (product.canPurchase) "Purchase (${product.priceCoins} $priceUnit)" else "Unavailable",
-                    primary = product.canPurchase,
-                    enabled = product.canPurchase,
+                    label = fullBuyLabel,
+                    primary = buyEnabled,
+                    enabled = buyEnabled,
                     fullWidth = true
                 ) {
+                    if (isPurchaseInFlight) return@createTonalButton
                     if (!product.canPurchase) {
                         Toast.makeText(context, product.unavailableReason ?: "Cannot purchase right now", Toast.LENGTH_SHORT).show()
                     } else {
@@ -1891,7 +2038,7 @@ object RewardsDashboardUi {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = RewardsDashboardComponents.dp(context, 8f) }
         }
-        heartsRow.addView(RewardsDashboardComponents.GymHeartsView(context, state.heartsRemaining, state.maxHearts).apply {
+        heartsRow.addView(RewardsDashboardComponents.GymHeartsView(context, state.weeklyFreeHearts, state.weeklyMaxHearts).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1900,7 +2047,7 @@ object RewardsDashboardUi {
         heartsRow.addView(
             RewardsDashboardComponents.createText(
                 context = context,
-                text = "${state.heartsRemaining} / ${state.maxHearts} hearts",
+                text = "Total Available: ${state.totalAvailableHearts}",
                 sizeSp = T.CARD_TITLE_SP,
                 colorHex = pal.textPrimary,
                 typeface = EverydayTropicalTheme.monoBold(context),
@@ -1911,6 +2058,19 @@ object RewardsDashboardUi {
         heartsBox.addView(
             RewardsDashboardComponents.createText(
                 context = context,
+                text = "Weekly Free: ${state.weeklyFreeHearts}/${state.weeklyMaxHearts}  ·  Purchased: ${state.availablePurchasedHearts}  ·  Total Available: ${state.totalAvailableHearts}",
+                sizeSp = T.SECONDARY_SP,
+                colorHex = pal.green,
+                typeface = EverydayTropicalTheme.sansBold(context),
+                preserveColor = true
+            ).apply {
+                tag = "rewards_gym_heart_inventory_breakdown"
+                setPadding(0, 0, 0, RewardsDashboardComponents.dp(context, 4f))
+            }
+        )
+        heartsBox.addView(
+            RewardsDashboardComponents.createText(
+                context = context,
                 text = state.heartsSummaryText,
                 sizeSp = T.SECONDARY_SP,
                 colorHex = pal.textSecondary,
@@ -1918,15 +2078,16 @@ object RewardsDashboardUi {
             )
         )
 
-        // Heart History (when available from real DB ledger)
-        if (state.heartHistory.isNotEmpty()) {
+        // Heart History & Purchase Receipts (when available from real DB ledger or marketplace receipts)
+        val totalHeartRecords = state.heartHistory.size + state.receipts.size
+        if (totalHeartRecords > 0) {
             heartsBox.addView(
                 RewardsDashboardComponents.createTonalButton(
                     context = context,
                     label = if (heartHistoryExpanded) {
-                        "Hide Heart History (${state.heartHistory.size}) ▲"
+                        "Hide Heart History ($totalHeartRecords) ▲"
                     } else {
-                        "View Heart History (${state.heartHistory.size}) ▼"
+                        "View Heart History ($totalHeartRecords) ▼"
                     },
                     primary = false,
                     fullWidth = true
@@ -1941,11 +2102,70 @@ object RewardsDashboardUi {
                 }
             )
             if (heartHistoryExpanded) {
+                state.receipts.forEachIndexed { rIdx, receipt ->
+                    heartsBox.addView(RewardsDashboardComponents.createHairlineDivider(context, 8f, 8f))
+                    val recRow = LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(0, RewardsDashboardComponents.dp(context, if (rIdx == 0) 4f else 0f), 0, 0)
+                    }
+                    recRow.addView(
+                        RewardsDashboardComponents.createText(
+                            context = context,
+                            text = "${receipt.productName}  ·  -${receipt.coinsSpent} Coins  ·  +${receipt.heartsReceived} Heart",
+                            sizeSp = T.BODY_SP,
+                            colorHex = pal.accentGoldText,
+                            typeface = EverydayTropicalTheme.sansBold(context),
+                            preserveColor = true
+                        )
+                    )
+                    val metaParts = listOfNotNull(
+                        receipt.purchasedAtLabel.takeIf { it.isNotBlank() },
+                        receipt.txId.takeIf { it.isNotBlank() }?.let { "Tx: $it" },
+                        receipt.purchaseId.takeIf { it.isNotBlank() }?.let { "ID: $it" }
+                    )
+                    if (metaParts.isNotEmpty()) {
+                        recRow.addView(
+                            RewardsDashboardComponents.createText(
+                                context = context,
+                                text = metaParts.joinToString("  ·  "),
+                                sizeSp = T.METADATA_SP,
+                                colorHex = pal.textSecondary,
+                                typeface = EverydayTropicalTheme.sansRegular(context)
+                            ).apply { setPadding(0, RewardsDashboardComponents.dp(context, 2f), 0, 0) }
+                        )
+                    }
+                    recRow.addView(
+                        RewardsDashboardComponents.createTonalButton(
+                            context = context,
+                            label = "View Receipt",
+                            primary = false,
+                            accentHex = pal.accentGoldText,
+                            fullWidth = false
+                        ) {
+                            val cb = callbacks.onShowReceipt
+                            if (cb != null) {
+                                cb(receipt)
+                            } else {
+                                RewardsDashboardComponents.showGymHeartReceiptModal(context, receipt)
+                            }
+                        }.apply {
+                            tag = "rewards_view_receipt_${receipt.purchaseId}"
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            ).apply { topMargin = RewardsDashboardComponents.dp(context, 6f) }
+                        }
+                    )
+                    heartsBox.addView(recRow)
+                }
+
                 state.heartHistory.forEachIndexed { idx, entry ->
-                    if (idx > 0) heartsBox.addView(RewardsDashboardComponents.createHairlineDivider(context, 8f, 8f))
+                    if (idx > 0 || state.receipts.isNotEmpty()) {
+                        heartsBox.addView(RewardsDashboardComponents.createHairlineDivider(context, 8f, 8f))
+                    }
                     val histRow = LinearLayout(context).apply {
                         orientation = LinearLayout.VERTICAL
-                        setPadding(0, RewardsDashboardComponents.dp(context, if (idx == 0) 10f else 0f), 0, 0)
+                        setPadding(0, RewardsDashboardComponents.dp(context, if (idx == 0 && state.receipts.isEmpty()) 10f else 0f), 0, 0)
                     }
                     histRow.addView(
                         RewardsDashboardComponents.createText(
@@ -1957,6 +2177,22 @@ object RewardsDashboardUi {
                             preserveColor = true
                         )
                     )
+                    val extraSource = listOfNotNull(
+                        entry.heartSource.takeIf { it.isNotBlank() }?.let { "Source: $it" },
+                        entry.txId.takeIf { it.isNotBlank() }?.let { "Tx: $it" },
+                        entry.currentInventoryLabel.takeIf { it.isNotBlank() }
+                    ).joinToString("  ·  ")
+                    if (extraSource.isNotBlank()) {
+                        histRow.addView(
+                            RewardsDashboardComponents.createText(
+                                context = context,
+                                text = extraSource,
+                                sizeSp = T.METADATA_SP,
+                                colorHex = pal.textSecondary,
+                                typeface = EverydayTropicalTheme.sansRegular(context)
+                            ).apply { setPadding(0, RewardsDashboardComponents.dp(context, 2f), 0, 0) }
+                        )
+                    }
                     if (entry.reason.isNotBlank()) {
                         histRow.addView(
                             RewardsDashboardComponents.createText(
@@ -2107,146 +2343,6 @@ object RewardsDashboardUi {
                     ).apply { topMargin = RewardsDashboardComponents.dp(context, 10f) }
                 }
             )
-        }
-
-        return card
-    }
-
-    // ── Section F: Streak Milestones (High-Contrast Card Surface) ────────
-
-    private fun buildStreakMilestonesSection(
-        context: Context,
-        pal: EverydayTropicalTheme.TropicalPalette,
-        compact: Boolean,
-        stackVertically: Boolean,
-        currentStreakDays: Int,
-        milestones: List<RewardsDashboardState.StreakMilestoneItem>
-    ): View {
-        val card = createSectionCard(
-            context = context,
-            compact = compact,
-            highlighted = false,
-            tagName = "rewards_section_streaks"
-        )
-
-        card.addView(TextView(context).apply {
-            text = "Streak Milestones"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, T.SECTION_HEADING_SP)
-            typeface = EverydayTropicalTheme.serifBold(context)
-            tag = "editorial_serif"
-            setTextColor(Color.parseColor(pal.textPrimary))
-        })
-        card.addView(
-            RewardsDashboardComponents.createText(
-                context = context,
-                text = "Current disciplined streak: $currentStreakDays ${if (currentStreakDays == 1) "day" else "days"}",
-                sizeSp = T.SECONDARY_SP,
-                colorHex = pal.textSecondary,
-                typeface = EverydayTropicalTheme.sansRegular(context)
-            ).apply {
-                setPadding(0, RewardsDashboardComponents.dp(context, 4f), 0, RewardsDashboardComponents.dp(context, 14f))
-            }
-        )
-
-        val ringSize = RewardsDashboardComponents.dp(context, 60f)
-        if (stackVertically) {
-            // Vertical milestone rows prevent text clipping at 320dp or large font scales
-            milestones.forEachIndexed { idx, m ->
-                if (idx > 0) card.addView(RewardsDashboardComponents.createHairlineDivider(context, 10f, 10f))
-                val row = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                row.addView(RewardsDashboardComponents.MilestoneRingView(context, "${m.daysRequired}d", m.progressRatio, m.achieved).apply {
-                    layoutParams = LinearLayout.LayoutParams(ringSize, ringSize).apply {
-                        rightMargin = RewardsDashboardComponents.dp(context, 14f)
-                    }
-                })
-                val col = LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                col.addView(
-                    RewardsDashboardComponents.createText(
-                        context = context,
-                        text = "${m.tierTitle} (${m.daysRequired}-Day Tier)",
-                        sizeSp = T.BODY_SP,
-                        colorHex = pal.textPrimary,
-                        typeface = EverydayTropicalTheme.sansBold(context)
-                    )
-                )
-                col.addView(
-                    RewardsDashboardComponents.createText(
-                        context = context,
-                        text = "${m.progressText} days  ·  ${m.statusText}",
-                        sizeSp = T.SECONDARY_SP,
-                        colorHex = if (m.achieved) pal.accentGoldText else pal.textSecondary,
-                        typeface = EverydayTropicalTheme.sansRegular(context),
-                        preserveColor = m.achieved
-                    ).apply {
-                        setPadding(0, RewardsDashboardComponents.dp(context, 2f), 0, 0)
-                    }
-                )
-                row.addView(col)
-                card.addView(row)
-            }
-        } else {
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.TOP
-            }
-            milestones.forEach { m ->
-                val item = LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    setPadding(RewardsDashboardComponents.dp(context, 4f), 0, RewardsDashboardComponents.dp(context, 4f), 0)
-                }
-                item.addView(RewardsDashboardComponents.MilestoneRingView(context, "${m.daysRequired}d", m.progressRatio, m.achieved).apply {
-                    layoutParams = LinearLayout.LayoutParams(ringSize, ringSize).apply {
-                        bottomMargin = RewardsDashboardComponents.dp(context, 8f)
-                    }
-                })
-                item.addView(
-                    RewardsDashboardComponents.createText(
-                        context = context,
-                        text = m.tierTitle,
-                        sizeSp = T.BODY_SP,
-                        colorHex = pal.textPrimary,
-                        typeface = EverydayTropicalTheme.sansBold(context),
-                        extraLineSpacingDp = 1f
-                    ).apply { gravity = Gravity.CENTER }
-                )
-                item.addView(
-                    RewardsDashboardComponents.createText(
-                        context = context,
-                        text = m.progressText,
-                        sizeSp = T.SECONDARY_SP,
-                        colorHex = pal.textSecondary,
-                        typeface = EverydayTropicalTheme.monoBold(context),
-                        extraLineSpacingDp = 0f
-                    ).apply {
-                        gravity = Gravity.CENTER
-                        setPadding(0, RewardsDashboardComponents.dp(context, 2f), 0, 0)
-                    }
-                )
-                item.addView(
-                    RewardsDashboardComponents.createText(
-                        context = context,
-                        text = m.statusText,
-                        sizeSp = T.METADATA_SP,
-                        colorHex = if (m.achieved) pal.accentGoldText else pal.textSecondary,
-                        typeface = EverydayTropicalTheme.sansBold(context),
-                        preserveColor = m.achieved,
-                        extraLineSpacingDp = 0f
-                    ).apply {
-                        gravity = Gravity.CENTER
-                        setPadding(0, RewardsDashboardComponents.dp(context, 2f), 0, 0)
-                    }
-                )
-                row.addView(item)
-            }
-            card.addView(row)
         }
 
         return card
@@ -2973,27 +3069,40 @@ object RewardsDashboardUi {
         context: Context,
         product: RewardsDashboardState.MarketplaceProductItem,
         callbacks: Callbacks,
-        onSuccess: () -> Unit
+        onPurchaseStarted: () -> Unit,
+        onPurchaseFinished: (Boolean, JSONObject) -> Unit
     ) {
-        AlertDialog.Builder(context)
+        val unit = if (product.priceCoins == 1) "Coin" else "Coins"
+        val accessDetail = if (product.kind == RewardsDashboardState.ProductKind.GYM_HEART) {
+            "1 Purchased Gym Mode Heart (persists across Monday resets)"
+        } else {
+            "${product.durationLabel} access"
+        }
+        var submitted = false
+        val dlg = AlertDialog.Builder(context)
             .setTitle("Purchase ${product.name}?")
-            .setMessage("Spend ${product.priceCoins} ${if (product.priceCoins == 1) "Coin" else "Coins"} for ${product.durationLabel} access?")
-            .setPositiveButton("Purchase") { _, _ ->
+            .setMessage("Spend ${product.priceCoins} $unit for $accessDetail?")
+            .setPositiveButton("Purchase") { d, _ ->
+                if (submitted) return@setPositiveButton
+                submitted = true
+                (d as? AlertDialog)?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = false
+                onPurchaseStarted()
                 callbacks.onPurchaseProduct(product) { res ->
                     Handler(Looper.getMainLooper()).post {
                         val ok = res.optBoolean("success", false)
-                        val msg = res.optString("message", res.optString("error", if (ok) "Purchased ${product.name}" else "Purchase failed"))
+                        val msg = res.optString(
+                            "message",
+                            res.optString("error", if (ok) "Purchased ${product.name}" else "Purchase failed")
+                        )
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                        if (ok) onSuccess()
+                        onPurchaseFinished(ok, res)
                     }
                 }
             }
             .setNegativeButton("Cancel", null)
             .create()
-            .also {
-                it.show()
-                EverydayTropicalTheme.styleThemeDialog(context, it)
-            }
+        dlg.show()
+        EverydayTropicalTheme.styleThemeDialog(context, dlg)
     }
 
     private fun confirmAndRefund(

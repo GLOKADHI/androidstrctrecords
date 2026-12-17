@@ -27,7 +27,8 @@ ACTIVATION_START_HOUR = GYM['activation_start_hour']
 CUTOFF_HOUR = GYM['cutoff_hour']
 CUTOFF_MINUTE = GYM['cutoff_minute']
 MAX_MUSIC_DURATION_SECONDS = GYM['music_duration_seconds']
-MAX_LIVES = GYM['max_lives']
+MAX_WEEKLY_HEARTS = int(GYM.get('max_weekly_lives', GYM.get('weekly_lives', GYM['max_lives'])))
+MAX_LIVES = MAX_WEEKLY_HEARTS
 
 
 def is_within_activation_window(dt: Optional[datetime] = None) -> bool:
@@ -55,15 +56,27 @@ def calculate_access_expiry(activation_dt: Optional[datetime] = None) -> datetim
     return cutoff
 
 
-def format_lives_badge(lives: int) -> str:
-    clamped = max(0, min(MAX_LIVES, int(lives)))
+def format_lives_badge(
+    lives: int,
+    *,
+    weekly_remaining: Optional[int] = None,
+    purchased_available: int = 0,
+) -> str:
+    total = max(0, int(lives))
+    purchased = max(0, int(purchased_available))
+    if purchased > 0 and weekly_remaining is not None:
+        w_rem = max(0, min(MAX_WEEKLY_HEARTS, int(weekly_remaining)))
+        return f"♥ × {total} — {w_rem}/{MAX_WEEKLY_HEARTS} weekly + {purchased} purchased ({total} lives)"
+    if total > MAX_WEEKLY_HEARTS:
+        extra = total - MAX_WEEKLY_HEARTS
+        return f"♥ × {total} — {MAX_WEEKLY_HEARTS}/{MAX_WEEKLY_HEARTS} weekly + {extra} purchased ({total} lives)"
     hearts = {
         3: "♥ ♥ ♥",
         2: "♥ ♥ ♡",
         1: "♥ ♡ ♡",
         0: "♡ ♡ ♡",
-    }.get(clamped, "♡ ♡ ♡")
-    return f"{hearts} — {clamped}/{MAX_LIVES} lives"
+    }.get(total, "♡ ♡ ♡")
+    return f"{hearts} — {total}/{MAX_WEEKLY_HEARTS} lives"
 
 
 def get_iso_week_key(dt: Optional[datetime] = None) -> str:
@@ -90,6 +103,206 @@ class GymModeEngine:
         self.db = db
 
     @staticmethod
+    def ensure_heart_schema(conn) -> None:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gym_mode_state (
+                account_id TEXT PRIMARY KEY,
+                lives_balance INTEGER NOT NULL DEFAULT 3,
+                last_reset_week TEXT NOT NULL DEFAULT '',
+                last_reset_time_ms INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                weekly_included_hearts INTEGER NOT NULL DEFAULT 3,
+                used_weekly_hearts INTEGER NOT NULL DEFAULT 0,
+                lifetime_purchased_hearts INTEGER NOT NULL DEFAULT 0,
+                lifetime_purchased_hearts_consumed INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(gym_mode_state)").fetchall()}
+        added_used_weekly = False
+        for col_name, col_def in (
+            ("weekly_included_hearts", "INTEGER NOT NULL DEFAULT 3"),
+            ("used_weekly_hearts", "INTEGER NOT NULL DEFAULT 0"),
+            ("lifetime_purchased_hearts", "INTEGER NOT NULL DEFAULT 0"),
+            ("lifetime_purchased_hearts_consumed", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if col_name not in cols:
+                conn.execute(f"ALTER TABLE gym_mode_state ADD COLUMN {col_name} {col_def}")
+                if col_name == "used_weekly_hearts":
+                    added_used_weekly = True
+        if added_used_weekly:
+            conn.execute(
+                """
+                UPDATE gym_mode_state
+                SET weekly_included_hearts = ?,
+                    used_weekly_hearts = MAX(0, MIN(?, ? - COALESCE(lives_balance, ?)))
+                """,
+                (MAX_WEEKLY_HEARTS, MAX_WEEKLY_HEARTS, MAX_WEEKLY_HEARTS, MAX_WEEKLY_HEARTS),
+            )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gym_heart_ledger (
+                ledger_id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                event_type TEXT NOT NULL CHECK (event_type IN ('PURCHASE_CREDIT', 'HEART_CONSUMED', 'WEEKLY_RESET')),
+                heart_source TEXT NOT NULL CHECK (heart_source IN ('WEEKLY_INCLUDED', 'PURCHASED', 'SYSTEM')),
+                hearts_delta INTEGER NOT NULL,
+                purchase_id TEXT NOT NULL DEFAULT '',
+                tx_id TEXT NOT NULL DEFAULT '',
+                reference_id TEXT NOT NULL DEFAULT '',
+                weekly_included_after INTEGER NOT NULL DEFAULT 3,
+                used_weekly_after INTEGER NOT NULL DEFAULT 0,
+                available_purchased_after INTEGER NOT NULL DEFAULT 0,
+                total_available_after INTEGER NOT NULL DEFAULT 0,
+                reason TEXT NOT NULL DEFAULT '',
+                device_id TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_gym_heart_ledger_acc ON gym_heart_ledger(account_id, created_at DESC)"
+        )
+
+    @staticmethod
+    def read_heart_inventory(conn, account_id: str = "user_lok") -> Dict[str, Any]:
+        GymModeEngine.ensure_heart_schema(conn)
+        row = conn.execute(
+            "SELECT * FROM gym_mode_state WHERE account_id = ?",
+            (account_id,),
+        ).fetchone()
+        if not row:
+            return {
+                "account_id": account_id,
+                "weekly_included_hearts": MAX_WEEKLY_HEARTS,
+                "used_weekly_hearts": 0,
+                "remaining_weekly_hearts": MAX_WEEKLY_HEARTS,
+                "lifetime_purchased_hearts": 0,
+                "lifetime_purchased_hearts_consumed": 0,
+                "available_purchased_hearts": 0,
+                "purchased_hearts": 0,
+                "total_available_hearts": MAX_WEEKLY_HEARTS,
+                "last_reset_week_key": "",
+            }
+        weekly_included = max(0, min(MAX_WEEKLY_HEARTS, int(row["weekly_included_hearts"] if "weekly_included_hearts" in row.keys() else MAX_WEEKLY_HEARTS)))
+        used_weekly = max(0, min(weekly_included, int(row["used_weekly_hearts"] if "used_weekly_hearts" in row.keys() else 0)))
+        remaining_weekly = max(0, weekly_included - used_weekly)
+        lifetime_purchased = max(0, int(row["lifetime_purchased_hearts"] if "lifetime_purchased_hearts" in row.keys() else 0))
+        lifetime_consumed = max(0, min(lifetime_purchased, int(row["lifetime_purchased_hearts_consumed"] if "lifetime_purchased_hearts_consumed" in row.keys() else 0)))
+        available_purchased = max(0, lifetime_purchased - lifetime_consumed)
+        total_available = remaining_weekly + available_purchased
+        return {
+            "account_id": account_id,
+            "weekly_included_hearts": weekly_included,
+            "used_weekly_hearts": used_weekly,
+            "remaining_weekly_hearts": remaining_weekly,
+            "lifetime_purchased_hearts": lifetime_purchased,
+            "lifetime_purchased_hearts_consumed": lifetime_consumed,
+            "available_purchased_hearts": available_purchased,
+            "purchased_hearts": available_purchased,
+            "total_available_hearts": total_available,
+            "last_reset_week_key": str(row["last_reset_week"] or ""),
+        }
+
+    @staticmethod
+    def consume_one_heart(
+        conn,
+        account_id: str = "user_lok",
+        *,
+        reference_id: str = "",
+        reason: str = "",
+        device_id: str = "",
+        now_iso: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        import uuid
+        GymModeEngine.ensure_heart_schema(conn)
+        ts = now_iso or now_ist().isoformat()
+        row = conn.execute(
+            "SELECT * FROM gym_mode_state WHERE account_id = ?",
+            (account_id,),
+        ).fetchone()
+        if not row:
+            conn.execute(
+                """
+                INSERT INTO gym_mode_state(
+                    account_id, lives_balance, last_reset_week, last_reset_time_ms, updated_at,
+                    weekly_included_hearts, used_weekly_hearts, lifetime_purchased_hearts, lifetime_purchased_hearts_consumed
+                ) VALUES (?, ?, '', 0, ?, ?, 0, 0, 0)
+                """,
+                (account_id, MAX_WEEKLY_HEARTS, ts, MAX_WEEKLY_HEARTS),
+            )
+
+        inv = GymModeEngine.read_heart_inventory(conn, account_id)
+        prev_total = inv["total_available_hearts"]
+        weekly_included = inv["weekly_included_hearts"]
+        used_weekly = inv["used_weekly_hearts"]
+        lifetime_purchased = inv["lifetime_purchased_hearts"]
+        lifetime_consumed = inv["lifetime_purchased_hearts_consumed"]
+
+        if inv["remaining_weekly_hearts"] > 0:
+            used_weekly += 1
+            heart_source = "WEEKLY_INCLUDED"
+        elif inv["available_purchased_hearts"] > 0:
+            lifetime_consumed += 1
+            heart_source = "PURCHASED"
+        else:
+            return {
+                "consumed": False,
+                "heart_source": "NONE",
+                "previous_hearts": prev_total,
+                "new_hearts": prev_total,
+                "inventory": inv,
+            }
+
+        rem_weekly = max(0, weekly_included - used_weekly)
+        avail_purchased = max(0, lifetime_purchased - lifetime_consumed)
+        new_total = rem_weekly + avail_purchased
+
+        conn.execute(
+            """
+            UPDATE gym_mode_state
+            SET used_weekly_hearts = ?,
+                lifetime_purchased_hearts_consumed = ?,
+                lives_balance = ?,
+                updated_at = ?
+            WHERE account_id = ?
+            """,
+            (used_weekly, lifetime_consumed, new_total, ts, account_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO gym_heart_ledger (
+                ledger_id, account_id, event_type, heart_source, hearts_delta,
+                purchase_id, tx_id, reference_id,
+                weekly_included_after, used_weekly_after, available_purchased_after, total_available_after,
+                reason, device_id, created_at
+            ) VALUES (?, ?, 'HEART_CONSUMED', ?, -1, '', '', ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                f"ghl_{uuid.uuid4().hex[:14]}",
+                account_id,
+                heart_source,
+                reference_id,
+                weekly_included,
+                used_weekly,
+                avail_purchased,
+                new_total,
+                reason or "Gym accountability heart deducted",
+                device_id,
+                ts,
+            ),
+        )
+        updated_inv = GymModeEngine.read_heart_inventory(conn, account_id)
+        return {
+            "consumed": True,
+            "heart_source": heart_source,
+            "previous_hearts": prev_total,
+            "new_hearts": new_total,
+            "inventory": updated_inv,
+        }
+
+    @staticmethod
     def _local_time(conn,account,current):
         from zoneinfo import ZoneInfo
         base=current.astimezone(IST) if current.tzinfo else current.replace(tzinfo=IST)
@@ -105,19 +318,58 @@ class GymModeEngine:
         return base.astimezone(ZoneInfo('Asia/Kolkata'))
 
     def _reset_week(self, conn, account, current):
+        import uuid
+        self.ensure_heart_schema(conn)
         week=get_iso_week_key(current)
         row=conn.execute('SELECT * FROM gym_mode_state WHERE account_id=?',(account,)).fetchone()
         ms=int(current.timestamp()*1000)
         if not row:
-            conn.execute('INSERT INTO gym_mode_state(account_id,lives_balance,last_reset_week,last_reset_time_ms,updated_at) VALUES(?,?,?,?,?)',
-                         (account,MAX_LIVES,week,ms,current.isoformat()))
+            conn.execute(
+                '''INSERT INTO gym_mode_state(
+                       account_id,lives_balance,last_reset_week,last_reset_time_ms,updated_at,
+                       weekly_included_hearts,used_weekly_hearts,lifetime_purchased_hearts,lifetime_purchased_hearts_consumed
+                   ) VALUES(?,?,?,?,?,?,0,0,0)''',
+                (account,MAX_WEEKLY_HEARTS,week,ms,current.isoformat(),MAX_WEEKLY_HEARTS),
+            )
         elif not row['last_reset_week']:
             # A legacy balance is preserved when first attaching a week marker.
             conn.execute('UPDATE gym_mode_state SET last_reset_week=?,last_reset_time_ms=?,updated_at=? WHERE account_id=?',
                          (week,ms,current.isoformat(),account))
         elif week > row['last_reset_week'] and ms > row['last_reset_time_ms']:
-            conn.execute('UPDATE gym_mode_state SET lives_balance=?,last_reset_week=?,last_reset_time_ms=?,updated_at=? WHERE account_id=?',
-                         (MAX_LIVES,week,ms,current.isoformat(),account))
+            # Monday 00:00 reset restores weekly_included_hearts (3) & resets used_weekly_hearts (0);
+            # purchased hearts persist across Monday resets untouched.
+            inv = self.read_heart_inventory(conn, account)
+            avail_purchased = inv["available_purchased_hearts"]
+            new_total = MAX_WEEKLY_HEARTS + avail_purchased
+            conn.execute(
+                '''UPDATE gym_mode_state
+                   SET weekly_included_hearts=?,
+                       used_weekly_hearts=0,
+                       lives_balance=?,
+                       last_reset_week=?,
+                       last_reset_time_ms=?,
+                       updated_at=?
+                   WHERE account_id=?''',
+                (MAX_WEEKLY_HEARTS,new_total,week,ms,current.isoformat(),account),
+            )
+            conn.execute(
+                '''INSERT INTO gym_heart_ledger (
+                       ledger_id, account_id, event_type, heart_source, hearts_delta,
+                       purchase_id, tx_id, reference_id,
+                       weekly_included_after, used_weekly_after, available_purchased_after, total_available_after,
+                       reason, device_id, created_at
+                   ) VALUES (?, ?, 'WEEKLY_RESET', 'SYSTEM', 0, '', '', ?, ?, 0, ?, ?, ?, '', ?)''',
+                (
+                    f"ghl_rst_{uuid.uuid4().hex[:12]}",
+                    account,
+                    week,
+                    MAX_WEEKLY_HEARTS,
+                    avail_purchased,
+                    new_total,
+                    f"Monday 00:00 weekly reset ({week}); {avail_purchased} purchased heart(s) preserved",
+                    current.isoformat(),
+                ),
+            )
 
     def _reconcile_proof(self, conn, account, current):
         ms=int(current.timestamp()*1000)
@@ -167,7 +419,13 @@ class GymModeEngine:
             cursor=conn.execute('INSERT OR IGNORE INTO gym_mode_violations(account_id,gym_activity_id,session_id,reason,confirmed_at,week_key) VALUES(?,?,?,?,?,?)',
                 (account,activity['activity_id'],session['session_id'],'CONFIRMED_FAKE' if fraud else 'CONFIRMED_MISSING_PROOF',current.isoformat(),week))
             if cursor.rowcount and week==get_iso_week_key(current):
-                conn.execute('UPDATE gym_mode_state SET lives_balance=MAX(0,lives_balance-1),updated_at=? WHERE account_id=?',(current.isoformat(),account))
+                self.consume_one_heart(
+                    conn,
+                    account,
+                    reference_id=session['session_id'],
+                    reason='CONFIRMED_FAKE' if fraud else 'CONFIRMED_MISSING_PROOF',
+                    now_iso=current.isoformat(),
+                )
             conn.execute("UPDATE gym_mode_sessions SET status='FAILED',updated_at=? WHERE session_id=?",(current.isoformat(),session['session_id']))
 
     def _state(self, conn, account, current):
@@ -187,7 +445,8 @@ class GymModeEngine:
                 active=None
         latest=conn.execute('''SELECT m.* FROM gym_mode_sessions m JOIN scheduled_activities a ON a.activity_id=m.gym_activity_id
             WHERE m.account_id=? AND a.account_id=? AND a.date=? ORDER BY m.activation_time_ms DESC LIMIT 1''',(account,account,date)).fetchone()
-        lives=conn.execute('SELECT lives_balance FROM gym_mode_state WHERE account_id=?',(account,)).fetchone()[0]
+        inv = self.read_heart_inventory(conn, account)
+        lives = inv["total_available_hearts"]
         state=decision['status']
         if active:state='GYM_MODE_ACTIVE'
         elif latest and decision['gym_planned'] is True:state='GYM_MODE_EXPIRED'
@@ -204,7 +463,17 @@ class GymModeEngine:
         return dict(success=True,account_id=account,date=date,timezone=getattr(current.tzinfo,'key','Asia/Kolkata'),decision=decision,
             gym_commitment=comm_info,
             lifecycle=state,proof_status=proof,is_active=bool(active),active_session=dict(active) if active else None,
-            last_session=dict(latest) if latest else None,lives_balance=max(0,min(MAX_LIVES,lives)),
+            last_session=dict(latest) if latest else None,lives_balance=lives,
+            weekly_included_hearts=inv["weekly_included_hearts"],
+            used_weekly_hearts=inv["used_weekly_hearts"],
+            remaining_weekly_hearts=inv["remaining_weekly_hearts"],
+            lifetime_purchased_hearts=inv["lifetime_purchased_hearts"],
+            lifetime_purchased_hearts_consumed=inv["lifetime_purchased_hearts_consumed"],
+            available_purchased_hearts=inv["available_purchased_hearts"],
+            purchased_hearts=inv["purchased_hearts"],
+            total_available_hearts=inv["total_available_hearts"],
+            last_reset_week_key=inv["last_reset_week_key"],
+            gym_hearts=inv,
             remaining_seconds=max(0,int((active['access_expiry_ms']-ms)/1000)) if active else 0,
             next_reset=calculate_next_weekly_reset(current).isoformat(),server_time=current.isoformat(),
             activation_window_open=is_within_activation_window(current),eligible_sessions=[dict(row) for row in available if iso_to_dt(row['window_end'])>current],

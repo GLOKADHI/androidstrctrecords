@@ -367,18 +367,19 @@ object GymRoutineUi {
                 metricRow(dashboard, "Planned gym days", JSONObject().put("k", 0), "k", "Verified sessions", "k")
                 metricRow(dashboard, "Pending sessions", JSONObject().put("k", 0), "k", "Missed sessions", "k")
                 metricRow(dashboard, "Verified points", JSONObject().put("k", "0 pts"), "k", "Deductions", "k")
-                metricRow(dashboard, "Net gym points", JSONObject().put("k", "0 pts"), "k", "Provisional points", "k")
-                metricRow(dashboard, "Verified streak", JSONObject().put("k", "0 days"), "k", "Completion rate", "k")
+                metricRow(dashboard, "Net gym points", JSONObject().put("k", "0 pts"), "k", "Completion rate", "k").also {
+                    // Completion rate defaults to 0.0% until statistics arrive.
+                }
                 caption(dashboard, "No gym sessions recorded yet since routine launch (25 October 2026). Planned dates do not count as completed workouts.", MUTED)
             } else {
                 metricRow(dashboard, "Planned gym days", stats, "planned_gym_days", "Verified sessions", "verified_sessions")
                 metricRow(dashboard, "Pending sessions", stats, "pending_sessions", "Missed sessions", "missed_sessions")
                 metricRow(dashboard, "Verified points", stats, "verified_points", "Deductions", "deductions")
-                metricRow(dashboard, "Net gym points", stats, "net_points", "Provisional points", "provisional_points")
-                val streakStr = if (!stats.isNull("streak") && stats.has("streak")) stats.opt("streak").toString() + " days" else "0 days"
                 val rateStr = if (!stats.isNull("completion_rate") && stats.has("completion_rate")) "${"%.1f".format(stats.optDouble("completion_rate"))}%" else "0.0%"
-                val summaryObj = JSONObject().put("streak_val", streakStr).put("rate_val", rateStr)
-                metricRow(dashboard, "Verified streak", summaryObj, "streak_val", "Completion rate", "rate_val")
+                val summaryObj = JSONObject()
+                    .put("net_val", stats.opt("net_points")?.takeIf { !stats.isNull("net_points") } ?: "0 pts")
+                    .put("rate_val", rateStr)
+                metricRow(dashboard, "Net gym points", summaryObj, "net_val", "Completion rate", "rate_val")
 
                 // Points trend if recorded
                 val daily = stats.optJSONArray("daily") ?: JSONArray()
@@ -665,7 +666,6 @@ object GymRoutineUi {
                         if (stats.has("recorded_unverified_points")) field(body, "RECORDED CREDIT · NOT VERIFIED", stats.opt("recorded_unverified_points").toString(), WARNING)
                         if (stats.optInt("recorded_adjustment_credits") > 0) field(body, "RECORDED CORRECTION CREDITS", stats.optInt("recorded_adjustment_credits").toString(), CYAN)
                         if (!stats.isNull("completion_rate") && stats.has("completion_rate")) field(body, "COMPLETION RATE", "${"%.1f".format(stats.optDouble("completion_rate"))}% · elapsed planned dates only")
-                        if (!stats.isNull("streak") && stats.has("streak")) field(body, "VERIFIED GYM STREAK", stats.opt("streak").toString())
                         if (stats.optBoolean("empty_state")) caption(body, "No gym sessions recorded in this period since the routine started. Planned dates are not completed workouts.")
                         if (stats.optInt("unattributed_count") > 0) caption(body, "${stats.optInt("unattributed_count")} transaction(s) could not be reliably attributed to gym activity and are excluded.", WARNING)
                         heading(body, "Recorded gym points trend")

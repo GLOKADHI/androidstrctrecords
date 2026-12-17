@@ -75,6 +75,14 @@ def dispatch(handler, method: str, path: str, qs: Dict[str, Any], body: Optional
                 lim = int((qs.get("limit") or ["100"])[0])
                 _send_json(handler, 200, {"success": True, "transactions": engine.get_coin_transactions(account_id, limit=lim)})
                 return True
+            if path in ("/api/marketplace/gym-hearts", "/api/marketplace/gym_hearts"):
+                lim = int((qs.get("limit") or ["50"])[0])
+                _send_json(handler, 200, {
+                    "success": True,
+                    "gym_hearts": engine.get_gym_heart_inventory(account_id),
+                    "gym_heart_ledger": engine.get_gym_heart_ledger(account_id, limit=lim),
+                })
+                return True
             if path == "/api/marketplace/settings":
                 _send_json(handler, 200, {
                     "success": True,

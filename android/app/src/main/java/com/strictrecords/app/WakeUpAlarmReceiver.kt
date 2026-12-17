@@ -23,7 +23,19 @@ class WakeUpAlarmReceiver : BroadcastReceiver() {
         val action = intent.action ?: return
         val db = StrictRecordsLocalDb.getInstance(context)
         val today = db.nowDate()
+        val hasRollingCollegeSession = runCatching { db.hasActiveCollegeAttendanceSession(today) }.getOrDefault(false)
         val hourlyId = intent.getStringExtra("ACTIVITY_ID").orEmpty()
+        if (hasRollingCollegeSession) {
+            if (action == ACTION_HOURLY_CHECKPOINT) return
+            if (action in listOf(ACTION_ACTIVITY_PRE_OPENING, ACTION_ACTIVITY_OPENED, ACTION_ACTIVITY_WARN1M, ACTION_ACTIVITY_CLOSED)) {
+                val actForSuppress = if (hourlyId.isNotBlank()) {
+                    db.getDailyActivities(today).firstOrNull { it.activityId == hourlyId }
+                } else null
+                if (actForSuppress?.type == "HOURLY" || hourlyId.contains("HOURLY", ignoreCase = true)) {
+                    return
+                }
+            }
+        }
         if (hourlyId.isNotBlank() && action in listOf(ACTION_ACTIVITY_PRE_OPENING, ACTION_ACTIVITY_OPENED, ACTION_ACTIVITY_WARN1M, ACTION_ACTIVITY_CLOSED, ACTION_HOURLY_CHECKPOINT)) {
             val activity = db.getDailyActivities(today).firstOrNull { it.activityId == hourlyId } ?: return
             val start = db.parseIsoToMs(activity.windowStart)
@@ -300,6 +312,12 @@ class WakeUpAlarmReceiver : BroadcastReceiver() {
             Thread(r, "WakeUpAlarmWorker").apply { isDaemon = true }
         }
 
+        internal fun flushPendingAlarmWorkForTesting() {
+            runCatching {
+                alarmWorker.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+
         fun scheduleHourlyWindows(context: Context, forceRebuild: Boolean = false) {
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 alarmWorker.execute {
@@ -311,15 +329,18 @@ class WakeUpAlarmReceiver : BroadcastReceiver() {
                 val db = StrictRecordsLocalDb.getInstance(context)
                 val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
                 val now = db.authoritativeNowMs()
+                val today = db.nowDate()
+                val hasRollingCollegeSession = runCatching { db.hasActiveCollegeAttendanceSession(today) }.getOrDefault(false)
                 val eligible = try {
-                    db.getDailyActivities(db.nowDate()).filter {
+                    db.getDailyActivities(today).filter {
                         it.type in listOf("HOURLY", "WAKE_UP", "BATH", "GYM", "TRAVEL") &&
+                        !(hasRollingCollegeSession && it.type == "HOURLY") &&
                         (it.type != "HOURLY" || it.submissionEligible) &&
                         it.status in listOf("UPCOMING", "NOTIFIED", "REMINDER_VISIBLE", "OPEN", "CLOSED")
                     }
                 } catch (_: Throwable) { emptyList() }
                 val preferences = context.getSharedPreferences("hourly_cached_alarms", Context.MODE_PRIVATE)
-                val fingerprint = "${db.nowDate()}:${db.hasFreshServerClock()}:${(now - System.currentTimeMillis()) / 60000}:" + eligible.joinToString { "${it.activityId}:${it.windowStart}:${it.windowEnd}:${it.status}" }
+                val fingerprint = "${today}:${hasRollingCollegeSession}:${db.hasFreshServerClock()}:${(now - System.currentTimeMillis()) / 60000}:" + eligible.joinToString { "${it.activityId}:${it.windowStart}:${it.windowEnd}:${it.status}" }
                 if (!AlarmScheduleRules.shouldRebuild(preferences.getString("fingerprint", null), fingerprint, forceRebuild)) return
                 val savedKeys = preferences.getStringSet("keys", emptySet()).orEmpty()
                 for (key in savedKeys) {

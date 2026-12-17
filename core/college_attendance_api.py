@@ -132,6 +132,65 @@ def dispatch(handler, method: str, path: str, query: Dict[str, list[str]], body:
             handler._send_json({"success": True, **deadline_info})
             return True
 
+        elif method == "POST" and path == "/api/prebooking/college/session/start":
+            res = store.start_session(
+                account_id=account,
+                place_id=str(body.get("place_id") or body.get("verified_place_id") or "").strip(),
+                place_name=str(body.get("place_name") or "").strip(),
+                started_at_ms=int(body["started_at_ms"]) if body.get("started_at_ms") is not None else None,
+                attendance_date=str(body.get("attendance_date") or "").strip() or None,
+                timezone_id=str(body.get("timezone_id") or body.get("timezone") or "Asia/Kolkata").strip(),
+                session_id=str(body.get("session_id") or "").strip() or None,
+                gps_state=str(body.get("gps_state") or "AUTHORIZED").strip(),
+                now_ms=int(body["now_ms"]) if body.get("now_ms") is not None else None,
+            )
+            handler._send_json(res)
+            return True
+
+        elif method == "POST" and path == "/api/prebooking/college/session/gps-state":
+            res = store.update_gps_state(
+                account_id=account,
+                session_id=str(body.get("session_id") or "").strip(),
+                gps_state=str(body.get("gps_state") or ""),
+                now_ms=int(body["now_ms"]) if body.get("now_ms") is not None else None,
+            )
+            handler._send_json(res)
+            return True
+
+        elif method == "POST" and path == "/api/prebooking/college/checkpoint/complete":
+            res = store.complete_checkpoint(
+                account_id=account,
+                session_id=str(body.get("session_id") or "").strip(),
+                checkpoint_id=str(body.get("checkpoint_id") or "").strip(),
+                evidence_id=str(body.get("evidence_id") or "").strip(),
+                submission_status=str(body.get("submission_status") or body.get("status") or "SUBMITTED").strip(),
+                points_awarded=int(body.get("points_awarded") or 0),
+                approval_verified=bool(body.get("approval_verified", False)),
+                now_ms=int(body["now_ms"]) if body.get("now_ms") is not None else None,
+            )
+            handler._send_json(res)
+            return True
+
+        elif method == "POST" and path == "/api/prebooking/college/session/end":
+            res = store.end_session(
+                account_id=account,
+                session_id=str(body.get("session_id") or "").strip(),
+                end_status=str(body.get("end_status") or body.get("status") or "COMPLETED").strip(),
+                now_ms=int(body["now_ms"]) if body.get("now_ms") is not None else None,
+            )
+            handler._send_json(res)
+            return True
+
+        elif method == "GET" and path == "/api/prebooking/college/session/status":
+            res = store.get_session_status(
+                account_id=account,
+                session_id=query.get("session_id", [""])[0].strip(),
+                attendance_date=query.get("attendance_date", [query.get("date", [""])[0]])[0].strip() or None,
+                now_ms=int(query["now_ms"][0]) if query.get("now_ms") and query["now_ms"][0] else None,
+            )
+            handler._send_json(res)
+            return True
+
         else:
             handler._send_json({"success": False, "error": f"Unknown college attendance endpoint: {path}"}, status=404)
             return True

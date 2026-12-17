@@ -30,6 +30,10 @@
     "cutoff_minute": 30,
     "music_duration_seconds": 12600,
     "max_lives": 3,
+    "weekly_lives": 3,
+    "max_weekly_lives": 3,
+    "purchased_hearts_uncapped": true,
+    "heart_marketplace_price_coins": 3,
     "default_workout_minutes": 90,
     "proof_window_minutes": 30,
     "supported_workout_minutes": [

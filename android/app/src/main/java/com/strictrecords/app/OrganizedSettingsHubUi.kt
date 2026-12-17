@@ -20,7 +20,8 @@ object OrganizedSettingsHubUi {
         val notificationsGranted: Boolean,
         val monitoringActive: Boolean,
         val healthSyncedToday: Boolean,
-        val faceEnrollmentState: FaceTemplateStore.EnrollmentState = FaceTemplateStore.EnrollmentState.NOT_ENROLLED
+        val faceEnrollmentState: FaceTemplateStore.EnrollmentState = FaceTemplateStore.EnrollmentState.NOT_ENROLLED,
+        val mediaAccessEnabled: Boolean = false
     )
 
     data class SettingsHubCallbacks(
@@ -30,6 +31,7 @@ object OrganizedSettingsHubUi {
         val onWakeUpFaceRegistration: () -> Unit = {},
         val onNotificationsAlarms: () -> Unit,
         val onMonitoringEnforcement: () -> Unit,
+        val onMediaAccessSettings: () -> Unit = {},
         val onHealthIntegrations: () -> Unit,
         val onAdvancedDiagnostics: () -> Unit
     )
@@ -137,6 +139,14 @@ object OrganizedSettingsHubUi {
                         statusLabel = if (state.monitoringActive) "Active" else "Paused",
                         statusTone = if (state.monitoringActive) StrictRecordsDesignSystem.StatusTone.SUCCESS else StrictRecordsDesignSystem.StatusTone.NEUTRAL,
                         onClick = callbacks.onMonitoringEnforcement
+                    ),
+                    StrictRecordsDesignSystem.srSettingsRow(
+                        context = context,
+                        title = "Media Access (Notification Listener)",
+                        description = "Playback detection for College Music Pass and Travel Mode",
+                        statusLabel = if (state.mediaAccessEnabled) "Granted" else "Required",
+                        statusTone = if (state.mediaAccessEnabled) StrictRecordsDesignSystem.StatusTone.SUCCESS else StrictRecordsDesignSystem.StatusTone.WARNING,
+                        onClick = callbacks.onMediaAccessSettings
                     )
                 )
             )

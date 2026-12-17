@@ -321,9 +321,6 @@ object SupabaseSyncEngine {
             if (prof.has("confirmed_score")) {
                 db.setConfigValue("server_verified_points", prof.optInt("confirmed_score", 0).toString(), syncToCloud = false)
             }
-            if (prof.has("streak_days")) {
-                db.setConfigValue("server_streak_days", prof.optInt("streak_days", 0).toString(), syncToCloud = false)
-            }
             anyApplied = true
         }
 

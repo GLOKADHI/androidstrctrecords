@@ -278,8 +278,6 @@ class StrictBot:
                 f"Your next check is in {mins_to_next_hour} minutes."
             )
             message = adaptive_trend_message
-        elif current_streak >= 3 and score >= controlled_threshold:
-            adaptive_trend_message = f"You're on your best streak ({current_streak} days)."
 
         # Next Opportunity calculation (Section 61)
         needed_for_reward = max(0, reward_threshold - score)
@@ -355,7 +353,6 @@ class StrictBot:
             real_ai_coaching = vlm.generate_real_ai_coaching(
                 daily_record=daily_record,
                 score=score,
-                current_streak=current_streak,
             )
         except Exception:
             pass
