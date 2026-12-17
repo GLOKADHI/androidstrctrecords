@@ -515,6 +515,8 @@ object EvidencePipelineRepository {
             withSubmissionLockBlocking(rec.submissionId) {
                 initSevenStages(db, rec.submissionId)
                 val latest = PersistentUploadQueueManager.getSubmissionRecord(app, rec.submissionId) ?: rec
+                transitionStage(app, latest.submissionId, PipelineStage.PREPARING_EVIDENCE, StageStatus.COMPLETED, updateActivePipelineStage = false)
+                transitionStage(app, latest.submissionId, PipelineStage.UPLOADING_WRITING_EVIDENCE, StageStatus.PENDING, updateActivePipelineStage = true)
                 if (!PersistentUploadQueueManager.isUploadConfirmed(latest)) {
                     val remoteCheck = if (hasNetwork) {
                         FirebaseFirestoreSyncEngine.checkRemoteEvidenceExistsOnServer(

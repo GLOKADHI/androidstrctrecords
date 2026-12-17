@@ -33,7 +33,7 @@ class UploadDiagnosticsPanelView(
 
     companion object {
         private val REGEX_BEARER = Regex("(?i)Bearer\\s+[A-Za-z0-9._~+/=\\-]+")
-        private val REGEX_GOOGLE_API_KEY = Regex("AIza[A-Za-z0-9_\\-]{20,}")
+        private val REGEX_GOOGLE_API_KEY = Regex("AIza[A-Za-z0-9_\\-]{12,}")
         private val REGEX_QUERY_SECRET = Regex(
             "(?i)(access_token|id_token|refresh_token|device_token|deviceToken|api_key|apiKey|private_key|privateKey|secret|admin_pin|adminPin|pin|token|auth|key)=[^&\\s\"'\\]\\}]+"
         )
@@ -57,7 +57,9 @@ class UploadDiagnosticsPanelView(
             out = REGEX_PEM_KEY.replace(out, "[REDACTED_PRIVATE_KEY]")
             out = REGEX_BEARER.replace(out, "Bearer [REDACTED]")
             out = REGEX_GOOGLE_API_KEY.replace(out, "[REDACTED_API_KEY]")
-            out = REGEX_QUERY_SECRET.replace(out) { mr -> "${mr.groupValues[1]}=[REDACTED]" }
+            out = REGEX_QUERY_SECRET.replace(out) { mr ->
+                if (mr.value.contains("[REDACTED_API_KEY")) mr.value else "${mr.groupValues[1]}=[REDACTED]"
+            }
             out = REGEX_SENSITIVE_HEADER.replace(out) { mr -> "${mr.groupValues[1]}: [REDACTED]" }
             out = REGEX_JSON_ESCAPED_SECRET.replace(out) { mr -> "\\\"${mr.groupValues[1]}\\\":\\\"[REDACTED]\\\"" }
             out = REGEX_JSON_SECRET.replace(out) { mr -> "\"${mr.groupValues[1]}\":\"[REDACTED]\"" }
