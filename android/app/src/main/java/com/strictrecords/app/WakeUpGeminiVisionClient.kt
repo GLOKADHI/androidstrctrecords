@@ -270,7 +270,6 @@ object WakeUpGeminiVisionClient {
                             put("ai_validation_status", PersistentUploadQueueManager.States.AI_VALIDATION_PENDING)
                             put("upload_provider", UploadProvider.LOCAL_PROXY.name)
                             put("upload_offset", fileBytes.size.toLong())
-                            put("byte_size", fileBytes.size.toLong())
                             put("stored_byte_size", fileBytes.size.toLong())
                             put("firestore_op_state", FirestoreWriteOpState.COMMIT_ACKNOWLEDGED.name)
                             put("firestore_doc_ref", parsedAck.storagePath)

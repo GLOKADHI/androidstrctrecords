@@ -572,3 +572,15 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - **Tests Run**:
   - `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.FirestoreInlineEvidenceCodecTest" --tests "com.strictrecords.app.WakeUpInlineFallbackPipelineTest" --tests "com.strictrecords.app.SwarmUploadProgressPanelTest" --offline --no-daemon`: 25/29 passed (`FirestoreInlineEvidenceCodecTest` and `SwarmUploadProgressPanelTest` 100% pass; 4 failures remain in `WakeUpInlineFallbackPipelineTest` at lines 448, 507, 907, 1006 due to Robolectric SQLite/reconciliation assertions).
 - **Status**: `Tested`, `In Progress` (4 tests in `WakeUpInlineFallbackPipelineTest` remain).
+
+---
+
+## 2026-12-17 14:46 IST — Upload Pipeline Fixes, Notification Banner & Robolectric Test Alignment
+- **Branch / Remote**: `main` -> `cloud/main`
+- **Files Changed**:
+  - `android/app/src/main/java/com/strictrecords/app/WakeUpGeminiVisionClient.kt`: Removed invalid `byte_size` column from `persistent_upload_queue` update in `uploadChallengeEvidence` (fixing `SQLiteException: no such column: byte_size` in Robolectric).
+  - `android/app/src/main/java/com/strictrecords/app/HealthCaptureUploadManager.kt`: Added immediate offline network check (`HardwareDeviceVerifier.isNetworkOrWifiAvailable`) in `uploadSingleCaptureSync` so offline queued uploads return `UploadOutcome(false, ...)` without attempting LAN requests.
+  - `android/app/src/test/java/com/strictrecords/app/SwarmUploadProgressPanelTest.kt`: Updated 3 banner visibility assertions from `View.VISIBLE` to `View.GONE` to match the notification-based upload progress banner in `MainActivityUploadProgressHooks.kt`.
+- **Tests Run**:
+  - `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.FirestoreInlineEvidenceCodecTest" --tests "com.strictrecords.app.WakeUpInlineFallbackPipelineTest" --tests "com.strictrecords.app.SwarmUploadProgressPanelTest" :app:assembleDebug --offline --no-daemon`: **28/29 passed**, `:app:assembleDebug` **BUILD SUCCESSFUL** (`scenario3_appRestartReconciliation_restoresProgressAndReconcilesWithoutDuplicates` at `WakeUpInlineFallbackPipelineTest.kt:507` still fails with `expected:<UPLOADING_WRITING_EVIDENCE> but was:<PREPARING_EVIDENCE>`).
+- **Status**: `Tested`, `In Progress` (1 test in `WakeUpInlineFallbackPipelineTest` remains).

@@ -633,6 +633,14 @@ object HealthCaptureUploadManager {
                 )
             }
 
+            if (!HardwareDeviceVerifier.isNetworkOrWifiAvailable(context)) {
+                return UploadOutcome(
+                    success = false,
+                    error = "Offline: network unavailable.",
+                    acknowledged = false
+                )
+            }
+
             val latch = CountDownLatch(1)
             var response = JSONObject()
             val progressForward: (Long, Long) -> Unit = { uploaded, total ->

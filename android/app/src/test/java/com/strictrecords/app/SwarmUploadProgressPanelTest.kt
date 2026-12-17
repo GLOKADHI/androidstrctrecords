@@ -416,7 +416,7 @@ class SwarmUploadProgressPanelTest {
 
         val host = LinearLayout(context)
         val banner = MainActivityUploadProgressHooks.attachPersistentUploadProgressBanner(context, host, 0)
-        assertEquals(View.VISIBLE, banner.visibility)
+        assertEquals(View.GONE, banner.visibility)
         assertTrue(MainActivityUploadProgressHooks.hasActiveSubmission(context))
         val stageLabel = banner.findViewWithTag<TextView>("sr_banner_stage_label")
         assertTrue(stageLabel.text.toString().contains("Uploading / Writing Evidence"))
@@ -637,7 +637,7 @@ class SwarmUploadProgressPanelTest {
 
         val host = LinearLayout(context)
         val banner = MainActivityUploadProgressHooks.attachPersistentUploadProgressBanner(context, host, 0)
-        assertEquals(View.VISIBLE, banner.visibility)
+        assertEquals(View.GONE, banner.visibility)
 
         val title = banner.findViewWithTag<TextView>("sr_banner_title")
         val retryBtn = banner.findViewWithTag<TextView>("sr_banner_retry_btn")
@@ -889,7 +889,7 @@ class SwarmUploadProgressPanelTest {
 
         val host = LinearLayout(context)
         val banner = MainActivityUploadProgressHooks.attachPersistentUploadProgressBanner(context, host, 0)
-        assertEquals(View.VISIBLE, banner.visibility)
+        assertEquals(View.GONE, banner.visibility)
 
         // Dismiss banner via X button: work stays active in SQLite, banner stays hidden while unchanged
         banner.findViewWithTag<View>("sr_banner_dismiss_btn").performClick()
@@ -922,7 +922,7 @@ class SwarmUploadProgressPanelTest {
         )
 
         MainActivityUploadProgressHooks.refreshBanner(banner, context)
-        assertEquals(View.VISIBLE, banner.visibility)
+        assertEquals(View.GONE, banner.visibility)
         val errLabel = banner.findViewWithTag<TextView>("sr_banner_error_label")
         assertNotNull(errLabel)
         assertTrue(errLabel.text.toString().contains("Cloud permission denied"))

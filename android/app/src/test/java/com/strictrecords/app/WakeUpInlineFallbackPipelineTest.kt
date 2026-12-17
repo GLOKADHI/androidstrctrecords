@@ -916,6 +916,7 @@ class WakeUpInlineFallbackPipelineTest {
                 put("scheduled_time", windowStart)
                 put("window_start", windowStart)
                 put("window_end", windowEnd)
+                put("notification_time", windowStart)
                 put("status", "UPCOMING")
                 put("validation_status", "PENDING")
                 put("details_json", "{}")
