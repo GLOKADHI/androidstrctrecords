@@ -137,7 +137,7 @@ object EvidencePipelineRepository {
                 arrayOf(submissionId)
             )
         }
-        refreshFromDb(app)
+        refreshFromDbAsync(app)
     }
 
     fun updateTransportProgress(
@@ -184,7 +184,7 @@ object EvidencePipelineRepository {
             }
             db.writableDatabase.update(PersistentUploadQueueManager.TABLE_NAME, cv, "submission_id = ?", arrayOf(submissionId))
         }
-        refreshFromDb(app)
+        refreshFromDbAsync(app)
     }
 
     fun recordServerAcknowledgement(
@@ -338,7 +338,7 @@ object EvidencePipelineRepository {
                 )
             }
         }
-        refreshFromDb(app)
+        refreshFromDbAsync(app)
     }
 
     fun completePipelineAfterAi(
@@ -503,6 +503,9 @@ object EvidencePipelineRepository {
                 }
             }
         }
+
+        // 1b. Prune non-Diet/non-Gym pending proofs older than 12 hours
+        runCatching { pruneExpiredPendingProofs(app) }
 
         // 2. Reconcile all non-terminal records in SQLite under per-submission mutex
         val pending = PersistentUploadQueueManager.getPendingRecords(app)
@@ -711,6 +714,69 @@ object EvidencePipelineRepository {
         }
         val isNet = HardwareDeviceVerifier.isNetworkOrWifiAvailable(context)
         return queueRows.map { buildPipelineRecord(context, it, isNet) }
+    }
+
+    private val refreshExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val refreshPending = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun refreshFromDbAsync(context: Context) {
+        val app = context.applicationContext
+        if (refreshPending.compareAndSet(false, true)) {
+            refreshExecutor.execute {
+                try {
+                    refreshFromDb(app)
+                } finally {
+                    refreshPending.set(false)
+                }
+            }
+        }
+    }
+
+    /**
+     * Deletes pending/non-terminal proofs older than 12 hours except Diet/Health and Gym proofs.
+     */
+    fun pruneExpiredPendingProofs(context: Context, maxAgeMs: Long = 12L * 60L * 60L * 1000L): Int {
+        val app = context.applicationContext
+        val db = StrictRecordsLocalDb.getInstance(app)
+        val cutoffMs = System.currentTimeMillis() - maxAgeMs
+        var deleted = 0
+        synchronized(dbWriteLock) {
+            val wdb = db.writableDatabase
+            val toDelete = mutableListOf<String>()
+            db.readableDatabase.rawQuery(
+                """
+                SELECT submission_id, task_type, category, state, last_progress_at_ms
+                FROM ${PersistentUploadQueueManager.TABLE_NAME}
+                WHERE state NOT IN ('COMPLETED', 'SYNCED', 'APPROVED')
+                  AND last_progress_at_ms > 0 AND last_progress_at_ms < ?
+                """.trimIndent(),
+                arrayOf(cutoffMs.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val subId = c.getString(0).orEmpty()
+                    val taskType = c.getString(1).orEmpty().uppercase(java.util.Locale.US)
+                    val category = c.getString(2).orEmpty().uppercase(java.util.Locale.US)
+                    val isProtected = taskType.contains("HEALTH") || taskType.contains("DIET") ||
+                        taskType.contains("HYDRATION") || taskType.contains("MEAL") ||
+                        taskType.contains("GYM") || category.contains("HEALTH") ||
+                        category.contains("DIET") || category.contains("HYDRATION") ||
+                        category.contains("MEAL") || category.contains("MI_FITNESS") ||
+                        category.contains("SWEATCOIN") || category.contains("GYM")
+                    if (!isProtected && subId.isNotBlank()) {
+                        toDelete.add(subId)
+                    }
+                }
+            }
+            for (subId in toDelete) {
+                wdb.delete(PersistentUploadQueueManager.TABLE_NAME, "submission_id = ?", arrayOf(subId))
+                wdb.delete(EvidenceProcessingManager.TABLE_STAGES, "submission_id = ?", arrayOf(subId))
+                wdb.delete(EvidenceProcessingManager.TABLE_NAME, "submission_id = ?", arrayOf(subId))
+                runCatching { androidx.work.WorkManager.getInstance(app).cancelUniqueWork("sr_ev_$subId") }
+                deleted++
+            }
+        }
+        if (deleted > 0) refreshFromDbAsync(app)
+        return deleted
     }
 
     fun refreshFromDb(context: Context): List<EvidencePipelineRecord> {

@@ -173,8 +173,9 @@ object MainActivityUploadProgressHooks {
 
     @JvmStatic
     fun hasActiveSubmission(context: Context): Boolean {
-        val repoRecords = EvidencePipelineRepository.getAllRecords(context)
+        val repoRecords = EvidencePipelineRepository.recordsFlow.value
         if (repoRecords.any { it.hasActiveWork || isFailureOrRetry(it) }) return true
+        if (repoRecords.isNotEmpty()) return false
         val active = PersistentUploadQueueManager.getActiveBatchSnapshots(context)
         return active.any { it.hasActiveWork } || EvidenceProcessingManager.hasActiveSubmissions(context)
     }
