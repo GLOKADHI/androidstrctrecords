@@ -147,38 +147,45 @@ class EvidenceProcessingTrackerDialog(
         }
         root.addView(progressPanel)
 
-        // Contextual Ask Gemini action (read-only explanatory help)
-        val btnAskGemini = TextView(context).apply {
-            text = "✦ Ask Gemini about this proof"
-            tag = "tracker_ask_gemini_btn"
-            contentDescription = "Ask Gemini about this proof submission"
+        // Clear Evidence action (removes stuck/pending evidence from local queue)
+        val btnClearEvidence = TextView(context).apply {
+            text = "Clear Evidence"
+            tag = "tracker_clear_evidence_btn"
+            contentDescription = "Clear evidence files in submission"
             textSize = EverydayTropicalTheme.Typography.BODY_SP
             typeface = EverydayTropicalTheme.sansBold(context)
             gravity = Gravity.CENTER
             minimumHeight = dp(48)
             setTextColor(Color.WHITE)
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(
-                    Color.parseColor(if (p.isLight) "#4663E6" else "#5D7DFB"),
-                    Color.parseColor(if (p.isLight) "#7853DE" else "#9672F5")
-                )
-            ).apply {
-                cornerRadius = dp(12).toFloat()
-            }
+            background = TropicalDesignComponents.cardDrawable(
+                context,
+                fillHex = p.error,
+                strokeHex = p.error,
+                cornerDp = 12f,
+                strokeWidthDp = 0f
+            )
             setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(10)
             }
             setOnClickListener {
-                GeminiHelpChatSheet.open(
-                    context = context,
-                    screen = GeminiHelpChatModels.ScreenContext.EVIDENCE_HISTORY,
-                    selectedSubmissionId = submissionId
-                )
+                val appCtx = context.applicationContext
+                val subId = submissionId
+                Thread {
+                    runCatching {
+                        val db = StrictRecordsLocalDb.getInstance(appCtx)
+                        db.writableDatabase.delete(PersistentUploadQueueManager.TABLE_NAME, "submission_id = ?", arrayOf(subId))
+                        db.writableDatabase.delete(EvidenceProcessingManager.TABLE_STAGES, "submission_id = ?", arrayOf(subId))
+                        db.writableDatabase.delete(EvidenceProcessingManager.TABLE_NAME, "submission_id = ?", arrayOf(subId))
+                        androidx.work.WorkManager.getInstance(appCtx).cancelUniqueWork("sr_ev_$subId")
+                        EvidencePipelineRepository.refreshFromDb(appCtx)
+                    }
+                }.start()
+                android.widget.Toast.makeText(context, "Evidence cleared from submission.", android.widget.Toast.LENGTH_SHORT).show()
+                dialog?.dismiss()
             }
         }
-        root.addView(btnAskGemini)
+        root.addView(btnClearEvidence)
 
         // Bottom Action — never cancels or discards an active background submission
         btnClose.apply {
