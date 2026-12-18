@@ -51,15 +51,29 @@ object MainActivityUploadProgressHooks {
     private const val UPLOAD_NOTIF_CHANNEL_ID = "sr_upload_progress"
     private const val UPLOAD_NOTIF_ID = 9401
 
+    @Volatile
+    private var lastNotifKey: String = ""
+    @Volatile
+    private var lastNotifAtMs: Long = 0L
+    @Volatile
+    private var notifChannelCreated: Boolean = false
+
     private fun postOrUpdateUploadNotification(
         context: Context,
         title: String,
         body: String,
-        isFailure: Boolean
+        isFailure: Boolean,
+        progressPct: Int? = null
     ) {
+        val key = "$title|$body|$isFailure|$progressPct"
+        val now = System.currentTimeMillis()
+        if (key == lastNotifKey && (now - lastNotifAtMs) < 1500L) return
+        if (!isFailure && (now - lastNotifAtMs) < 400L && progressPct != 100) return
+        lastNotifKey = key
+        lastNotifAtMs = now
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !notifChannelCreated) {
                 val ch = NotificationChannel(
                     UPLOAD_NOTIF_CHANNEL_ID,
                     "Evidence Upload Progress",
@@ -69,6 +83,7 @@ object MainActivityUploadProgressHooks {
                     setShowBadge(isFailure)
                 }
                 nm.createNotificationChannel(ch)
+                notifChannelCreated = true
             }
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -86,13 +101,20 @@ object MainActivityUploadProgressHooks {
                 android.app.Notification.Builder(context)
             }
             val notif = builder
-                .setSmallIcon(android.R.drawable.stat_sys_upload_done)
-                .setContentTitle(title)
+                .setSmallIcon(if (isFailure) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_upload)
+                .setContentTitle(if (!isFailure && progressPct != null) "$title · ${progressPct.coerceIn(0, 100)}%" else title)
                 .setContentText(body)
                 .setStyle(android.app.Notification.BigTextStyle().bigText(body))
                 .setContentIntent(pi)
                 .setOnlyAlertOnce(true)
                 .setOngoing(!isFailure)
+                .apply {
+                    if (!isFailure && progressPct != null) {
+                        setProgress(100, progressPct.coerceIn(0, 100), false)
+                    } else {
+                        setProgress(0, 0, false)
+                    }
+                }
                 .build()
             nm.notify(UPLOAD_NOTIF_ID, notif)
         }
@@ -256,14 +278,19 @@ object MainActivityUploadProgressHooks {
             }
         }
 
+        val refreshRunnable = Runnable { refreshBanner(banner, context) }
+        val scheduleCoalescedRefresh = {
+            mainHandler.removeCallbacks(refreshRunnable)
+            mainHandler.post(refreshRunnable)
+        }
         val queueListener: (PersistentUploadQueueManager.QueuedUploadRecord) -> Unit = {
-            mainHandler.post { refreshBanner(banner, context) }
+            scheduleCoalescedRefresh()
         }
         val evListener: (EvidenceProcessingManager.EvidenceRecord) -> Unit = {
-            mainHandler.post { refreshBanner(banner, context) }
+            scheduleCoalescedRefresh()
         }
         val progressListener: (EvidenceProcessingManager.ProgressEvent) -> Unit = {
-            mainHandler.post { refreshBanner(banner, context) }
+            scheduleCoalescedRefresh()
         }
 
         var attachJob: Job? = null
@@ -283,7 +310,9 @@ object MainActivityUploadProgressHooks {
                         renderFromRecords(banner, context, records)
                     }
                 }
-                EvidencePipelineRepository.refreshFromDb(context)
+                scope.launch(Dispatchers.IO) {
+                    EvidencePipelineRepository.refreshFromDb(context)
+                }
                 refreshBanner(banner, context)
             }
 
@@ -369,7 +398,12 @@ object MainActivityUploadProgressHooks {
         }
         val notifStage = primaryRecord?.currentStage?.let { "Stage ${it.ordinal + 1}/7 · ${it.displayName}" } ?: "Syncing"
         val notifErr = primaryRecord?.lastError?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
-        postOrUpdateUploadNotification(context, notifTitle, "$notifStage$notifErr", hasFailure)
+        val progressPct = if (!hasFailure && primaryRecord != null && primaryRecord.currentStage != PipelineStage.entries.last()) {
+            val total = primaryRecord.transport.totalBytes.coerceAtLeast(1L)
+            val sent = primaryRecord.transport.bytesTransferred.coerceIn(0L, total)
+            ((sent * 100L) / total).toInt().coerceIn(0, 100)
+        } else null
+        postOrUpdateUploadNotification(context, notifTitle, "$notifStage$notifErr", hasFailure, progressPct)
 
         val (strokeHex, fillHex) = when {
             hasFailure -> p.error to p.errorSoft
