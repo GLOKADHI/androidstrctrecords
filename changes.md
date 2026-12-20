@@ -732,3 +732,22 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - **Tests actually run:**
   - Command: `.\gradlew.bat :app:assembleDebug --offline --no-daemon`
   - Result: `BUILD SUCCESSFUL in 8m 28s`.
+
+
+### Session 2026-12-20 20:06 — Home Laptop — Asia/Kolkata — Auto-Nav Skills & Page-Readiness Engine
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `a6d890a`
+- **Root causes fixed:**
+  1. `HealthEvidenceNavigationStateMachine.captureEvidence()` previously captured after a fixed `clickSettleMs` delay without verifying page landmarks, loading indicators, popup interruptions, or layout stability.
+  2. `HealthScreenCapture.isLikelyBlankFrame()` only checked for pure `#000000` pixels and still called `persistHealthBitmap()` even when a frame was blank/black.
+- **Changes implemented:**
+  - Created `HealthNavigationSkills.kt` with `PageReadinessState` (19 states including `WAITING_FOR_TARGET_APP`, `WAITING_FOR_PAGE_LOAD`, `WAITING_FOR_DATA`, `VERIFYING_PAGE_IDENTITY`, `CHECKING_SCREEN_STABILITY`, `READY_TO_CAPTURE`, `PAGE_INTERRUPTED`, `LOADING_TIMEOUT`, `NO_DATA_AVAILABLE`), app-specific skills (`MI_FITNESS_SKILL` / `MIFITNESS_SKILL_V2`, `SWEATCOIN_SKILL` / `SWEATCOIN_SKILL_V2`), and `evaluatePageReadiness(...)`.
+  - Updated `HealthEvidenceNavigationStateMachine.captureEvidence()` to gate every automated capture on `HealthNavigationSkills.evaluatePageReadiness(...)`, rejecting popup/promo/login interruptions immediately (`PAGE_INTERRUPTED`), polling until ready up to `screenLoadTimeoutMs`, and emitting live state names via `onStepChangedListener`.
+  - Updated `HealthScreenCapture.isLikelyBlankFrame()` to compute luminance mean & variance across a 10x10 sample grid and reject near-black or uniform solid-color splash/loading screens for automated captures (`sourceTrigger != "MANUAL"`).
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/HealthNavigationSkills.kt` (new)
+  - `android/app/src/main/java/com/strictrecords/app/HealthScreenCapture.kt`
+  - `android/app/src/main/java/com/strictrecords/app/HealthEvidenceNavigationStateMachine.kt`
+  - `changes.md`

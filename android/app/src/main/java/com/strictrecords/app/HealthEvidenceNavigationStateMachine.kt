@@ -983,6 +983,8 @@ object HealthEvidenceNavigationStateMachine {
         db: StrictRecordsLocalDb,
         category: String,
         label: String,
+        waitStartedMs: Long = timing.clockMs(),
+        previousTexts: List<String>? = null,
         onDone: (Boolean) -> Unit
     ) {
         if (!captureDriver.isCaptureReady()) {
@@ -990,6 +992,42 @@ object HealthEvidenceNavigationStateMachine {
             return
         }
 
+        val app = currentApp ?: HealthNavigationPolicy.RegisteredHealthApp.MI_FITNESS
+        val fgPkg = uiDriver.getForegroundPackage(context)
+        val visibleTexts = uiDriver.getVisibleTexts()
+        val readiness = HealthNavigationSkills.evaluatePageReadiness(
+            app = app,
+            pageId = category,
+            foregroundPackage = fgPkg,
+            visibleTexts = visibleTexts,
+            previousTexts = previousTexts
+        )
+        if (!readiness.ready) {
+            if (readiness.state == HealthNavigationSkills.PageReadinessState.PAGE_INTERRUPTED) {
+                Log.w(TAG, "Capture blocked (${readiness.state}): ${readiness.reason}")
+                onStepChangedListener?.invoke(app.name, "${readiness.state.name}: ${readiness.reason}")
+                onDone(false)
+                return
+            }
+            val elapsed = timing.clockMs() - waitStartedMs
+            if (elapsed < timing.screenLoadTimeoutMs) {
+                onStepChangedListener?.invoke(app.name, "${readiness.state.name}: ${readiness.reason}")
+                mainHandler.postDelayed({
+                    if (!isRunning) {
+                        onDone(false)
+                        return@postDelayed
+                    }
+                    captureEvidence(context, db, category, label, waitStartedMs, visibleTexts, onDone)
+                }, timing.launchPollMs)
+                return
+            }
+            Log.w(TAG, "Readiness timeout after ${elapsed}ms for $category (${readiness.state}): ${readiness.reason}")
+            onStepChangedListener?.invoke(app.name, "LOADING_TIMEOUT: ${readiness.reason}")
+            onDone(false)
+            return
+        }
+
+        onStepChangedListener?.invoke(app.name, "CAPTURING: $label")
         captureDriver.hideOverlay()
 
         mainHandler.postDelayed({
@@ -1005,7 +1043,6 @@ object HealthEvidenceNavigationStateMachine {
                         onDone(true)
                         return@captureFrame
                     }
-                    val app = currentApp ?: HealthNavigationPolicy.RegisteredHealthApp.MI_FITNESS
                     val targetApp = if (app == HealthNavigationPolicy.RegisteredHealthApp.SWEATCOIN) "SWEATCOIN" else "MI_FITNESS"
                     val normCat = HealthCaptureUploadManager.normalizeBackendCategory(targetApp, category)
                     val item = CapturedEvidenceItem(

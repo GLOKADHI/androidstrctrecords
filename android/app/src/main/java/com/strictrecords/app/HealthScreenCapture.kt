@@ -357,15 +357,29 @@ class HealthScreenCaptureService : Service() {
         if (bitmap.width <= 100 || bitmap.height <= 100) return false
         val stepW = (bitmap.width / 10).coerceAtLeast(1)
         val stepH = (bitmap.height / 10).coerceAtLeast(1)
+        var nonBlackCount = 0
+        var sumLuma = 0.0
+        var sumLumaSq = 0.0
+        val total = 100.0
         for (x in 0 until 10) {
             for (y in 0 until 10) {
                 val pixel = bitmap.getPixel(x * stepW, y * stepH)
-                if (pixel != android.graphics.Color.BLACK && (pixel and 0x00FFFFFF) != 0) {
-                    return false
+                val r = android.graphics.Color.red(pixel)
+                val g = android.graphics.Color.green(pixel)
+                val b = android.graphics.Color.blue(pixel)
+                val luma = 0.299 * r + 0.587 * g + 0.114 * b
+                sumLuma += luma
+                sumLumaSq += luma * luma
+                if (luma > 8.0) {
+                    nonBlackCount++
                 }
             }
         }
-        return true
+        if (nonBlackCount == 0) return true
+        val mean = sumLuma / total
+        val variance = (sumLumaSq / total) - (mean * mean)
+        // Reject near-black or uniform solid-color splash/loading frames
+        return (mean < 10.0) || (variance < 6.0)
     }
 
     private fun cacheLatestImageFromReader(r: ImageReader) {
@@ -462,9 +476,15 @@ class HealthScreenCaptureService : Service() {
 
                 try {
                     if (isLikelyBlankFrame(readyBitmap)) {
-                        Log.w(TAG, "Captured frame appears black/empty: possible FLAG_SECURE protection")
+                        Log.w(TAG, "Captured frame rejected: black/blank/uniform loading screen (trigger=$sourceTrigger)")
+                        if (!sourceTrigger.equals("MANUAL", ignoreCase = true)) {
+                            readyBitmap.recycle()
+                            isCapturingFrame = false
+                            onSaved?.invoke(null, null, "BLANK_OR_BLACK_FRAME: Rejected black or uniform loading screen")
+                            return@post
+                        }
                         Handler(mainLooper).post {
-                            Toast.makeText(this, "SOURCE APP RESTRICTS SCREEN CAPTURE", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, "Warning: frame appears blank or restricted", Toast.LENGTH_SHORT).show()
                         }
                     }
 
