@@ -1916,12 +1916,27 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
         })
         setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
-                refreshUi()
+                renderCurrentUi(forceRebuild = true)
                 true
             } else false
         }
     }
     searchCard.addView(searchEdit)
+    if (txSearchText.isNotBlank()) {
+        searchCard.addView(TextView(this).apply {
+            text = "✕"
+            textSize = 14f
+            setTextColor(Color.parseColor(p.textDim))
+            gravity = Gravity.CENTER
+            minWidth = dp(40)
+            minHeight = dp(48)
+            contentDescription = "Clear search"
+            setOnClickListener {
+                txSearchText = ""
+                renderCurrentUi(forceRebuild = true)
+            }
+        })
+    }
     val goBtn = TextView(this).apply {
         text = "Filter"
         textSize = 13.5f
@@ -1930,7 +1945,7 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
         gravity = Gravity.CENTER
         minHeight = dp(48)
         setPadding(dp(12), dp(8), dp(12), dp(8))
-        setOnClickListener { refreshUi() }
+        setOnClickListener { renderCurrentUi(forceRebuild = true) }
     }
     searchCard.addView(goBtn)
     contentContainer.addView(searchCard)
@@ -1973,7 +1988,7 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
             }
             setOnClickListener {
                 txFilterCategory = chip
-                refreshUi()
+                renderCurrentUi(forceRebuild = true)
             }
         }
         chipsRow.addView(chipView)

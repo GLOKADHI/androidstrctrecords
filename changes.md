@@ -791,3 +791,18 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - **Files changed:**
   - `android/app/src/main/java/com/strictrecords/app/MainActivity.kt`
   - `changes.md`
+
+
+### Session 2026-12-20 21:25 — Home Laptop — Asia/Kolkata — Points & History Filter/Search Fix
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `58450fa`
+- **Root cause fixed:**
+  - `txFilterCategory` and `txSearchText` were not part of `MainActivity.lastRenderedContentSignature`, so tapping category chips (**All**, **Gains (+)**, **Losses (−)**, **Proposed**, **Wake-up**, etc.), pressing **Filter**, or submitting search called `refreshUi()`, which returned early without rebuilding the ledger list.
+- **Changes implemented:**
+  - Updated `MainActivityAdminExtensions.kt` to call `renderCurrentUi(forceRebuild = true)` on category chip tap, **Filter** button tap, and keyboard Search/Done action.
+  - Added a **Clear search (`✕`)** button when `txSearchText` is non-empty.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/MainActivityAdminExtensions.kt`
+  - `changes.md`
