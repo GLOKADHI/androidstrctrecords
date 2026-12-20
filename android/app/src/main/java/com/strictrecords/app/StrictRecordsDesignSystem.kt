@@ -73,9 +73,71 @@ object StrictRecordsDesignSystem {
     enum class ButtonVariant {
         PRIMARY,
         SECONDARY,
+        TEXT,
         DESTRUCTIVE,
         DISABLED,
         LOADING
+    }
+
+    /**
+     * Shared low-emphasis text button with >=48dp touch target, readable mint contrast,
+     * and subtle press feedback.
+     */
+    fun srTextButton(
+        context: Context,
+        label: String,
+        colorHex: String = Tokens.SOFT_MINT,
+        onClick: () -> Unit
+    ): TextView {
+        val density = context.resources.displayMetrics.density
+        val minHeightPx = (Tokens.MIN_TOUCH_TARGET_DP * density).toInt()
+        val padH = (12f * density).toInt()
+        val padV = (8f * density).toInt()
+        return TextView(context).apply {
+            text = label
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextColor(Color.parseColor(colorHex))
+            gravity = Gravity.CENTER
+            minHeight = minHeightPx
+            setPadding(padH, padV, padH, padV)
+            isClickable = true
+            isFocusable = true
+            contentDescription = label
+            Motion.applySubtlePressFeedback(this, context)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    /**
+     * Shared Back button with consistent arrow icon, >=48dp touch target,
+     * forest-surface border, and accessibility description.
+     */
+    fun srBackButton(
+        context: Context,
+        contentDesc: String = "Navigate back",
+        onClick: () -> Unit
+    ): TextView {
+        val density = context.resources.displayMetrics.density
+        val sizePx = (Tokens.MIN_TOUCH_TARGET_DP * density).toInt()
+        val bg = GradientDrawable().apply {
+            setColor(Color.parseColor(Tokens.SURFACE))
+            cornerRadius = 14f * density
+            setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor(Tokens.BORDER_SOFT))
+        }
+        return TextView(context).apply {
+            text = "←"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextColor(Color.parseColor(Tokens.TEXT_PRIMARY))
+            gravity = Gravity.CENTER
+            background = bg
+            minWidth = sizePx
+            minHeight = sizePx
+            contentDescription = contentDesc
+            isClickable = true
+            isFocusable = true
+            Motion.applySubtlePressFeedback(this, context)
+            setOnClickListener { onClick() }
+        }
     }
 
     enum class StatusTone {

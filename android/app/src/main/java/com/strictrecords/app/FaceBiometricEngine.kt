@@ -118,15 +118,22 @@ object FaceDescriptorRules {
         maxDistance: Float = VERIFY_MAX_EUCLIDEAN_DISTANCE
     ): Triple<Boolean, Float, Float> {
         if (enrolled.size != EMBEDDING_DIM || probeFrames.isEmpty()) return Triple(false, 0f, Float.MAX_VALUE)
-        val probeMean = centroid(probeFrames)
-        val sims = probeFrames.map { cosineSimilarity(enrolled, it) }.sorted()
+        val sortedPairs = probeFrames
+            .map { it to cosineSimilarity(enrolled, it) }
+            .sortedBy { it.second }
+        // For batches of 3+ frames, exclude the single lowest outlier frame (blink / motion blur / angle jitter)
+        // so one poor frame cannot veto a genuine registered user while unknown faces still fail the majority check.
+        val validPairs = if (sortedPairs.size >= 3) sortedPairs.drop(1) else sortedPairs
+        val validFrames = validPairs.map { it.first }
+        val sims = validPairs.map { it.second }
+        val probeMean = centroid(validFrames)
         val minSim = sims.first()
         val medianSim = sims[sims.size / 2]
         val centroidSim = cosineSimilarity(enrolled, probeMean)
         val effectiveSim = 0.6f * centroidSim + 0.4f * medianSim
         val dist = euclideanDistance(enrolled, probeMean)
         val perFrameMatchCount = sims.count { it >= (threshold - 0.02f) }
-        val majorityConsistent = probeFrames.size == 1 || (minSim >= (threshold - 0.06f) && perFrameMatchCount * 4 >= probeFrames.size * 3)
+        val majorityConsistent = validFrames.size == 1 || (minSim >= (threshold - 0.06f) && perFrameMatchCount * 4 >= validFrames.size * 3)
         val matched = effectiveSim >= threshold &&
             dist <= maxDistance &&
             medianSim >= (threshold - 0.03f) &&

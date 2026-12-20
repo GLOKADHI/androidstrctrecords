@@ -751,3 +751,17 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - `android/app/src/main/java/com/strictrecords/app/HealthScreenCapture.kt`
   - `android/app/src/main/java/com/strictrecords/app/HealthEvidenceNavigationStateMachine.kt`
   - `changes.md`
+
+
+### Session 2026-12-20 20:35 — Home Laptop — Asia/Kolkata — Face Outlier Veto Fix & Shared Button/Back Helpers
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `a0f7e10`
+- **Changes implemented:**
+  - **`FaceBiometricEngine.kt` (`FaceDescriptorRules.matchesTemplate`)**: For multi-frame verification batches of 3+ frames, dropped the single lowest-similarity outlier frame (e.g., blink, motion blur, or brief head-angle jitter) before computing the centroid, median, and majority consistency checks. Kept `VERIFY_COSINE_THRESHOLD` (`0.84f`) and `VERIFY_MAX_EUCLIDEAN_DISTANCE` (`0.565f`) unchanged so unknown faces remain strictly rejected while reducing false rejections for the registered user.
+  - **`StrictRecordsDesignSystem.kt`**: Added `ButtonVariant.TEXT`, `srTextButton(...)` (48dp touch target, mint contrast, press feedback), and `srBackButton(...)` (48dp touch target, consistent `←` icon, forest-surface border, accessibility description).
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/FaceBiometricEngine.kt`
+  - `android/app/src/main/java/com/strictrecords/app/StrictRecordsDesignSystem.kt`
+  - `changes.md`
