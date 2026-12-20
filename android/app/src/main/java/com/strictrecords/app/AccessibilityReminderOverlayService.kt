@@ -88,7 +88,7 @@ class AccessibilityReminderOverlayService : Service() {
             val examActive = runCatching { ExamProtectionManager.isSuspended(ctx) }.getOrDefault(false)
             val now = SystemClock.elapsedRealtime()
             if (interactive && !examActive && overlayView == null && now >= nextReminderElapsedMs) {
-                showOverlay(snap.disabledToday, snap.lifetimeDisabled)
+                showOverlay(snap.disabledToday, snap.lifetimeDisabled, snap.lastDisabledLabel)
             }
             handler.postDelayed(this, 5_000L)
         }
@@ -149,33 +149,105 @@ class AccessibilityReminderOverlayService : Service() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun showOverlay(daily: Int, lifetime: Int) {
+    private fun showOverlay(daily: Int, lifetime: Int, lastDisabledLabel: String) {
         if (overlayView != null) return
         val wm = windowManager ?: return
+        val backdrop = android.widget.FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#F007180E"))
+            setPadding(dp(20), dp(24), dp(20), dp(24))
+            setOnClickListener {
+                // Tapping outside the card temporarily closes this occurrence; next shows in 30s.
+                removeOverlay()
+                nextReminderElapsedMs = SystemClock.elapsedRealtime() + REMINDER_INTERVAL_MS
+            }
+        }
+        val cardBg = android.graphics.drawable.GradientDrawable().apply {
+            setColor(Color.parseColor("#0F291C"))
+            cornerRadius = dp(20).toFloat()
+            setStroke(dp(1), Color.parseColor("#D9B56D"))
+        }
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0F291C"))
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = cardBg
+            setPadding(dp(20), dp(20), dp(20), dp(22))
+            isClickable = true
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        }
+        val pillBg = android.graphics.drawable.GradientDrawable().apply {
+            setColor(Color.parseColor("#3A1D19"))
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), Color.parseColor("#C87970"))
         }
         card.addView(TextView(this).apply {
-            text = "Accessibility Required"
-            textSize = 16f
-            setTextColor(Color.parseColor("#E4EDE4"))
-            setPadding(0, 0, 0, dp(4))
+            text = "Threshold Reached · $daily/$THRESHOLD_COUNT"
+            textSize = 12f
+            setTextColor(Color.parseColor("#E6A39B"))
+            background = pillBg
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
         })
         card.addView(TextView(this).apply {
-            text = "Threshold exceeded (>10 disables today).\nToday: $daily · Lifetime: $lifetime"
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#91A99A"))
-            setPadding(0, 0, 0, dp(10))
+            text = "Accessibility Required"
+            textSize = 23f
+            typeface = android.graphics.Typeface.SERIF
+            setTextColor(Color.parseColor("#E4EDE4"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
         })
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(TextView(this).apply {
-            text = "Open Settings"
+        card.addView(TextView(this).apply {
+            text = "Enable StrictRecords Accessibility to restore the required application functionality."
+            textSize = 14f
+            setTextColor(Color.parseColor("#C6D6C8"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        })
+        card.addView(TextView(this).apply {
+            val lastLabel = lastDisabledLabel.ifBlank { "Just now" }
+            text = "Disabled today: $daily/$THRESHOLD_COUNT\nLifetime disabled count: $lifetime\nLast disabled: $lastLabel"
+            textSize = 13.5f
+            setTextColor(Color.parseColor("#B5C9BA"))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        })
+        card.addView(TextView(this).apply {
+            text = "App controls and Dismiss remain disabled until Accessibility is actually enabled. No negative points or penalties are applied."
             textSize = 13f
+            setTextColor(Color.parseColor("#91A99A"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(20) }
+        })
+        val goldBtnBg = android.graphics.drawable.GradientDrawable().apply {
+            setColor(Color.parseColor("#D9B56D"))
+            cornerRadius = dp(26).toFloat()
+        }
+        card.addView(TextView(this).apply {
+            text = "Open Accessibility Settings"
+            textSize = 15f
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#07180E"))
-            setBackgroundColor(Color.parseColor("#82C77D"))
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = goldBtnBg
+            minimumHeight = dp(52)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
             setOnClickListener {
                 removeOverlay()
                 nextReminderElapsedMs = SystemClock.elapsedRealtime() + REMINDER_INTERVAL_MS
@@ -186,38 +258,39 @@ class AccessibilityReminderOverlayService : Service() {
                 }
             }
         })
-        row.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(10), 1)
+        val disabledBtnBg = android.graphics.drawable.GradientDrawable().apply {
+            setColor(Color.parseColor("#173A26"))
+            cornerRadius = dp(26).toFloat()
+            setStroke(dp(1), Color.parseColor("#2B523B"))
+        }
+        card.addView(TextView(this).apply {
+            text = "Dismiss (Enable Accessibility First)"
+            textSize = 14.5f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#6F8877"))
+            background = disabledBtnBg
+            minimumHeight = dp(50)
+            isEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         })
-        row.addView(TextView(this).apply {
-            text = "Close"
-            textSize = 13f
-            setTextColor(Color.parseColor("#E4EDE4"))
-            setBackgroundColor(Color.parseColor("#214B2F"))
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            setOnClickListener {
-                removeOverlay()
-                nextReminderElapsedMs = SystemClock.elapsedRealtime() + REMINDER_INTERVAL_MS
-            }
-        })
-        card.addView(row)
+        backdrop.addView(card)
 
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else
                 @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(48)
-        }
+        )
         runCatching {
-            wm.addView(card, params)
-            overlayView = card
+            wm.addView(backdrop, params)
+            overlayView = backdrop
         }
     }
 

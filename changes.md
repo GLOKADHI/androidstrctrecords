@@ -695,3 +695,23 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - `android/app/src/main/AndroidManifest.xml`: Registered `AccessibilityReminderOverlayService` with `foregroundServiceType="specialUse"`.
 - **Build**:
   - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.
+
+
+### Session 2026-12-20 19:15 — Home Laptop — Asia/Kolkata — Accessibility Required Full-Screen Overlay
+
+- **Status:** `Implemented` / `Tested` (build) / `Needs Device Test`
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `27a4dbd`
+- **Changes implemented:**
+  - Updated `AccessibilityReminderOverlayService.showOverlay(daily, lifetime, lastDisabledLabel)` to reproduce the exact reference `Accessibility Required` screen outside StrictRecords via `WindowManager` (`TYPE_APPLICATION_OVERLAY`, `SYSTEM_ALERT_WINDOW`):
+    - Dark forest-green full-screen backdrop (`#F007180E`) with centered `#0F291C` card (`20dp` radius, `1dp #D9B56D` border).
+    - Red threshold pill (`Threshold Reached · $daily/10`), serif `Accessibility Required` heading, live `Disabled today` / `Lifetime disabled count` / `Last disabled`, explanatory warning, gold `Open Accessibility Settings` button, disabled `Dismiss (Enable Accessibility First)` button.
+    - Tapping outside the card temporarily dismisses the current occurrence and schedules the next reminder after a 30-second monotonic countdown (`SystemClock.elapsedRealtime() + 30_000L`) while Accessibility remains disabled and daily disables > 10.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/AccessibilityReminderOverlayService.kt`
+  - `changes.md`
+- **Tests actually run:**
+  - Command: `.\gradlew.bat :app:assembleDebug --offline --no-daemon`
+  - Result: `BUILD SUCCESSFUL in 3m 28s` (`C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk`).
+- **Tests not run / device tests still needed:**
+  - On-device Galaxy A55 5G acceptance test: press Home / open another app with Accessibility disabled (>10 disables), confirm exact overlay appears over third-party app, tap outside to dismiss, verify 30s repeat, then enable Accessibility and confirm reminders stop.
