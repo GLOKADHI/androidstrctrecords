@@ -778,3 +778,16 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - `android/app/src/main/java/com/strictrecords/app/DailySummaryDashboardUi.kt`
   - `android/app/src/main/java/com/strictrecords/app/ScheduleTasksUi.kt`
   - `changes.md`
+
+
+### Session 2026-12-20 21:20 — Home Laptop — Asia/Kolkata — 5-Tab Bottom Navigation Consolidation
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `9351216`
+- **Changes implemented:**
+  - Removed the duplicate standalone `Settings` (`NAV_SETTINGS` / `PROFILE`) tab from the bottom navigation bar in `MainActivity.kt`, leaving the 5 independent destinations: **Overview**, **Tasks**, **Health**, **Rewards**, and **Points**.
+  - Account, Settings, Connected Devices, Help & Support, and Sign Out remain accessible through the top-right profile avatar (`showProfileAvatarAccountMenu()` → `HeaderNotificationsAndProfileUi.showAccountMenuDialog`).
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/MainActivity.kt`
+  - `changes.md`

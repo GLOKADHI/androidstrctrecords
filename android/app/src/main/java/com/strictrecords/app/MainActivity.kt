@@ -2760,8 +2760,7 @@ class MainActivity : Activity() {
             NavItem("NAV_TASKS", "Tasks", "CHALLENGES"),
             NavItem("NAV_HEALTH", "Health", "HEALTH"),
             NavItem("NAV_REWARDS", "Rewards", "REWARDS"),
-            NavItem("NAV_POINTS", "Points", "TRANSACTIONS"),
-            NavItem("NAV_SETTINGS", "Settings", "PROFILE")
+            NavItem("NAV_POINTS", "Points", "TRANSACTIONS")
         )
 
         items.forEach { item ->
