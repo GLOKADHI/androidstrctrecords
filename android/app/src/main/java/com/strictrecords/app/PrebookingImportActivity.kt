@@ -289,18 +289,42 @@ class PrebookingImportActivity : Activity() {
             setPadding(dp(14), dp(8), dp(14), dp(12))
         }
 
-        val sectionTitle = when (kind) {
-            "MOVIE" -> "Movie Prebooking"
-            "TRAVEL" -> "Travel Booking"
-            else -> "College & Exam"
+        val (sectionTitle, sectionSubtitle, heroTag) = when (kind) {
+            "MOVIE" -> Triple(
+                "Movie Prebooking",
+                "Cinema plan, showtime, ticket evidence & booking timeline",
+                "CINEMATIC BOOKING"
+            )
+            "TRAVEL" -> Triple(
+                "Travel Booking",
+                "Journey route, transport, document extraction & emergency travel",
+                "JOURNEY MANAGEMENT"
+            )
+            else -> Triple(
+                "College & Exam",
+                "Academic attendance, exam schedule, hall ticket & proof review",
+                "ACADEMIC EXPERIENCE"
+            )
         }
         val header = StrictRecordsDesignSystem.srPageHeader(
             context = this,
             title = sectionTitle,
-            subtitle = "Shared document processing & history",
+            subtitle = sectionSubtitle,
             onBack = { finish() }
         )
         shell.addView(header)
+        shell.addView(TextView(this).apply {
+            text = heroTag
+            textSize = 10f
+            letterSpacing = 0.08f
+            typeface = EverydayTropicalTheme.sansBold(this@PrebookingImportActivity)
+            setTextColor(Color.parseColor(when (kind) {
+                "MOVIE" -> "#D9B56D"
+                "TRAVEL" -> "#82B4A0"
+                else -> "#82C77D"
+            }))
+            setPadding(dp(4), dp(2), dp(4), dp(6))
+        })
 
         scroll = ScrollView(this).apply {
             isFillViewport = false

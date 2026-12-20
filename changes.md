@@ -676,3 +676,12 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - `android/app/src/main/java/com/strictrecords/app/GeminiHelpChatClient.kt`: Clarified offline retry message to state the saved request uses the same request ID without duplicating.
 - **Build**:
   - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.
+
+---
+
+## 2026-12-20 16:45 IST — Differentiated Booking Experiences (College & Exam / Movie / Travel)
+- **Branch / Remote**: `main` -> `cloud/main`
+- **Files Changed**:
+  - `android/app/src/main/java/com/strictrecords/app/PrebookingImportActivity.kt`: Added distinct titles, contextual subtitles, and accent tags for `College & Exam` (`ACADEMIC EXPERIENCE`, `#82C77D`), `Movie Prebooking` (`CINEMATIC BOOKING`, `#D9B56D`), and `Travel Booking` (`JOURNEY MANAGEMENT`, `#82B4A0`).
+- **Build**:
+  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.
