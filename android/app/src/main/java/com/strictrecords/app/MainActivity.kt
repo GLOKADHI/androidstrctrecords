@@ -2233,6 +2233,33 @@ class MainActivity : Activity() {
             isFillViewport = true
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            var pullStartY = -1f
+            var lastPullRefreshMs = 0L
+            setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        pullStartY = if (v.scrollY == 0) event.rawY else -1f
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        if (v.scrollY > 0) pullStartY = -1f
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (pullStartY >= 0f && v.scrollY == 0) {
+                            val delta = event.rawY - pullStartY
+                            val now = System.currentTimeMillis()
+                            if (delta > dp(90) && now - lastPullRefreshMs > 2000L) {
+                                lastPullRefreshMs = now
+                                EvidencePipelineRepository.refreshFromDbAsync(this@MainActivity)
+                                refreshUi()
+                                android.widget.Toast.makeText(this@MainActivity, "Refreshed", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        pullStartY = -1f
+                    }
+                    android.view.MotionEvent.ACTION_CANCEL -> pullStartY = -1f
+                }
+                false
+            }
         }
 
         contentContainer = LinearLayout(this).apply {
