@@ -257,13 +257,13 @@ class EvidenceProcessingTrackerDialog(
         }
         root.addView(btnClearEvidence)
 
-        if (pendingProofs.size > 1) {
+        run {
             val btnClearAll = TextView(context).apply {
-                text = "Clear All Pending (${pendingProofs.size})"
+                text = "Clear All Pending Proofs"
                 textSize = EverydayTropicalTheme.Typography.BODY_SP
                 typeface = EverydayTropicalTheme.sansBold(context)
                 gravity = Gravity.CENTER
-                minimumHeight = dp(40)
+                minimumHeight = dp(44)
                 setTextColor(Color.parseColor(p.error))
                 background = TropicalDesignComponents.cardDrawable(
                     context,
@@ -278,13 +278,24 @@ class EvidenceProcessingTrackerDialog(
                 }
                 setOnClickListener {
                     val appCtx = context.applicationContext
-                    val ids = pendingProofs.map { it.submissionId }
-                    loadingText.text = "Clearing ${ids.size} pending proofs..."
+                    loadingText.text = "Clearing all pending proofs..."
                     loadingRow.visibility = View.VISIBLE
                     Thread {
+                        var count = 0
                         runCatching {
                             val db = StrictRecordsLocalDb.getInstance(appCtx)
                             val wm = androidx.work.WorkManager.getInstance(appCtx)
+                            val ids = mutableListOf<String>()
+                            db.readableDatabase.rawQuery(
+                                "SELECT submission_id FROM ${PersistentUploadQueueManager.TABLE_NAME} WHERE state NOT IN ('COMPLETED','SYNCED','APPROVED','POINTS_CREDITED')",
+                                null
+                            ).use { c ->
+                                while (c.moveToNext()) {
+                                    val id = c.getString(0).orEmpty()
+                                    if (id.isNotBlank()) ids.add(id)
+                                }
+                            }
+                            count = ids.size
                             ids.forEach { id ->
                                 db.writableDatabase.delete(PersistentUploadQueueManager.TABLE_NAME, "submission_id = ?", arrayOf(id))
                                 db.writableDatabase.delete(EvidenceProcessingManager.TABLE_STAGES, "submission_id = ?", arrayOf(id))
@@ -294,7 +305,7 @@ class EvidenceProcessingTrackerDialog(
                             EvidencePipelineRepository.refreshFromDb(appCtx)
                         }
                         root.post {
-                            android.widget.Toast.makeText(context, "Cleared ${ids.size} pending proofs.", android.widget.Toast.LENGTH_SHORT).show()
+                            android.widget.Toast.makeText(context, "Cleared $count pending proofs.", android.widget.Toast.LENGTH_SHORT).show()
                             dialog?.dismiss()
                         }
                     }.start()
