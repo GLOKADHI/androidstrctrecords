@@ -641,3 +641,13 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - **Remaining**:
   - Verify the 3 Wake-Up captures upload cleanly after tapping **Retry** against the newly deployed `firestore.rules`.
   - Continue profiling and reducing post-launch `Graphics` memory (`71.5 MB`) and main-thread jank on a longer navigation trace.
+
+---
+
+## 2026-12-20 13:47 IST — Switch Firestore Evidence Fallback to Metadata-Only JSON/Text Sync
+- **Branch / Remote**: `main` -> `cloud/main`
+- **Files Changed**:
+  - `android/app/src/main/java/com/strictrecords/app/FirebaseFirestoreSyncEngine.kt`: Added compact `FirebaseEvidence` diagnostic log in `writeEvidenceDocumentDirect` catch block.
+  - `android/app/src/main/java/com/strictrecords/app/PersistentUploadQueueManager.kt`: Updated `tryFirestoreInlineFallback` to strip `inline_payload_b64`, `inline_preview_b64`, `derivative_sha256`, and `sync_fidelity`, setting `storage_path = ""`, `storage_mode = "metadata_only"`, `payload_format = "json_metadata_only"`, and `upload_provider = "LOCAL_ONLY_METADATA"` so original photos remain locally on disk and only lightweight JSON/text metadata/scores/content are synced to Firestore.
+- **Build**:
+  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.

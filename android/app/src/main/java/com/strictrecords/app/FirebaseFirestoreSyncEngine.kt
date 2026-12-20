@@ -1172,6 +1172,12 @@ object FirebaseFirestoreSyncEngine {
             )
         } catch (e: Exception) {
             val (kind, msg) = classifyFirestoreException(e)
+            val b64Len = (cleanDoc["inline_payload_b64"] as? String)?.length ?: 0
+            val prevLen = (cleanDoc["inline_preview_b64"] as? String)?.length ?: 0
+            android.util.Log.w(
+                "FirebaseEvidence",
+                "Write failed path=$docPath keys=${cleanDoc.size} owner=${cleanDoc["owner_uid"]} ws=${cleanDoc["workspace_id"]} mode=${cleanDoc["storage_mode"]} fidelity=${cleanDoc["sync_fidelity"]} sp=${cleanDoc["storage_path"]} b64=$b64Len prev=$prevLen kind=$kind err=${e.message}"
+            )
             DirectEvidenceWriteResult(
                 success = false,
                 workspaceId = workspaceId,

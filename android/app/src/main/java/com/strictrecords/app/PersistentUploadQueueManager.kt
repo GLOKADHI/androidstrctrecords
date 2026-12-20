@@ -1637,6 +1637,17 @@ object PersistentUploadQueueManager {
             nowMs = nowMs
         )
 
+        // Metadata-only mode: keep original photo locally, do not upload image bytes/base64 to Firestore.
+        // Only JSON/text content, scores, status, and SHA-256 metadata are synced to Firestore.
+        canonicalDoc.remove("inline_payload_b64")
+        canonicalDoc.remove("inline_preview_b64")
+        canonicalDoc.remove("derivative_sha256")
+        canonicalDoc.remove("sync_fidelity")
+        canonicalDoc["storage_path"] = ""
+        canonicalDoc["storage_mode"] = "metadata_only"
+        canonicalDoc["payload_format"] = "json_metadata_only"
+        canonicalDoc["upload_provider"] = "LOCAL_ONLY_METADATA"
+
         val budgetProbe = LinkedHashMap(canonicalDoc).apply {
             put("server_updated_at", "2026-12-16T00:00:00Z")
         }
