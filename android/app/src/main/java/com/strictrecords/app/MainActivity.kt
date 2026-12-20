@@ -1269,6 +1269,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         screenResumed = false
+        AccessibilityReminderOverlayService.startIfEligible(this)
         activeTabRenderGeneration.incrementAndGet()
         uiHandler.removeCallbacks(coalescedRefreshRunnable)
         refreshPosted = false

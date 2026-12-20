@@ -190,7 +190,7 @@ class AccessibilityReminderOverlayService : Service() {
             layoutParams = LinearLayout.LayoutParams(dp(10), 1)
         })
         row.addView(TextView(this).apply {
-            text = "Dismiss"
+            text = "Close"
             textSize = 13f
             setTextColor(Color.parseColor("#E4EDE4"))
             setBackgroundColor(Color.parseColor("#214B2F"))
