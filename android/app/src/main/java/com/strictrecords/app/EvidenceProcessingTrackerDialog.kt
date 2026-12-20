@@ -286,16 +286,29 @@ class EvidenceProcessingTrackerDialog(
                             val db = StrictRecordsLocalDb.getInstance(appCtx)
                             val wm = androidx.work.WorkManager.getInstance(appCtx)
                             runCatching { wm.cancelAllWorkByTag("evidence_upload") }
+                            val filePaths = mutableListOf<String>()
+                            db.readableDatabase.rawQuery(
+                                "SELECT evidence_file_reference FROM ${PersistentUploadQueueManager.TABLE_NAME} WHERE state NOT IN ('COMPLETED','SYNCED','APPROVED','POINTS_CREDITED')",
+                                null
+                            ).use { c ->
+                                while (c.moveToNext()) {
+                                    val p = c.getString(0).orEmpty()
+                                    if (p.isNotBlank()) filePaths.add(p)
+                                }
+                            }
+                            filePaths.forEach { path ->
+                                runCatching {
+                                    val f = java.io.File(path)
+                                    if (f.exists()) f.delete()
+                                    val jsonSidecar = java.io.File(f.parentFile, "${f.nameWithoutExtension}.json")
+                                    if (jsonSidecar.exists()) jsonSidecar.delete()
+                                }
+                            }
                             val wdb = db.writableDatabase
                             wdb.beginTransaction()
                             try {
                                 count = wdb.delete(
                                     PersistentUploadQueueManager.TABLE_NAME,
-                                    "state NOT IN ('COMPLETED','SYNCED','APPROVED','POINTS_CREDITED')",
-                                    null
-                                )
-                                wdb.delete(
-                                    EvidenceProcessingManager.TABLE_NAME,
                                     "state NOT IN ('COMPLETED','SYNCED','APPROVED','POINTS_CREDITED')",
                                     null
                                 )
