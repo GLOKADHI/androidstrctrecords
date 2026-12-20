@@ -3,11 +3,14 @@
 package com.strictrecords.app
 
 import android.content.Context
+import android.graphics.Bitmap
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Durable end-to-end coordinator for Wake-Up Verification evidence & points reconciliation:
@@ -28,6 +31,16 @@ object WakeUpSubmissionCoordinator {
 
     const val EVIDENCE_FOLDER_NAME = "wakeup_evidence"
     const val RECOVERY_ACTION_RETRY_POINTS = "Retry Points Credit"
+    private const val RECONCILE_DEDUP_WINDOW_MS = 5_000L
+    private val lastStartupReconcileMs = AtomicLong(0L)
+    private val retryUploadsLock = Any()
+
+    fun compressBitmapToJpegBytes(bitmap: Bitmap, quality: Int = 88): ByteArray {
+        return ByteArrayOutputStream().use { baos ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 98), baos)
+            baos.toByteArray()
+        }
+    }
 
     data class DurableWakeUpSubmission(
         val evidenceId: String,
@@ -182,6 +195,9 @@ object WakeUpSubmissionCoordinator {
         val sha256 = computeSha256Hex(imageBytes)
         val photoFile = File(dir, "$evidenceId.jpg")
         writeBytesAtomically(photoFile, imageBytes)
+        check(photoFile.exists() && photoFile.length() > 0L && sha256.isNotBlank()) {
+            "Failed to durably persist wake-up evidence file ${photoFile.name}"
+        }
 
         val nowMs = System.currentTimeMillis()
         val record = DurableWakeUpSubmission(
@@ -595,33 +611,184 @@ object WakeUpSubmissionCoordinator {
     }
 
     /**
-     * Reconciles and retries any pending `SAVED_LOCALLY` / `RETRY_PENDING` / `AWAITING_ACK`
-     * wake-up records preserved in `filesDir/wakeup_evidence/` via [EvidencePipelineRepository].
-     * Never bundles challenge + reference raw images into a single Firestore document.
+     * Reconciles Wake-Up points once ALL directional records of [sessionId] have been
+     * backend-acknowledged and AI-approved (e.g., after background [EvidenceUploadWorker]
+     * completion). Enforces [WakeUpRewardPolicy] (15/10/5/0 until 11:00 AM) and
+     * [ProofAwardLedger] idempotency without awarding unverified points prematurely.
      */
-    fun retryPendingEvidenceUploads(context: Context): List<DurableWakeUpSubmission> {
+    fun reconcileCompletedSessionPointsIfReady(
+        context: Context,
+        sessionId: String,
+        date: String
+    ): DurableWakeUpSubmission? {
         val app = context.applicationContext
-        EvidencePipelineRepository.reconcileOnStartup(app)
-        val pending = listPendingOrRecoverableRecords(app.filesDir).filter {
-            it.state == WakeUpVerificationState.SubmissionPipelineState.SAVED_LOCALLY ||
-                it.state == WakeUpVerificationState.SubmissionPipelineState.RETRY_PENDING ||
-                it.state == WakeUpVerificationState.SubmissionPipelineState.AWAITING_ACK
+        val sessionRecords = listAllRecords(app.filesDir).filter {
+            !it.isDemoMode &&
+                !it.direction.equals("REFERENCE", ignoreCase = true) &&
+                ((sessionId.isNotBlank() && it.sessionId == sessionId) || (sessionId.isBlank() && it.date == date))
+        }
+        if (sessionRecords.isEmpty()) return null
+
+        val queueBySub = sessionRecords.associate { rec ->
+            rec.submissionId to PersistentUploadQueueManager.getSubmissionRecord(app, rec.submissionId)
+        }
+
+        // If any directional capture was explicitly rejected, mark session rejected with zero points
+        val rejectedQueueRec = queueBySub.values.firstOrNull {
+            it?.state == PersistentUploadQueueManager.States.REJECTED
+        }
+        if (rejectedQueueRec != null) {
+            var latestRejected: DurableWakeUpSubmission? = null
+            for (rec in sessionRecords) {
+                latestRejected = applyValidationAndReconcilePoints(
+                    filesDir = app.filesDir,
+                    record = rec,
+                    validationStatus = "REJECTED",
+                    rejectionReason = rejectedQueueRec.lastUploadError.ifBlank { "Wake-up validation rejected" }
+                ) {
+                    ProofAwardLedger.WakeUpCreditReconciliationResult(
+                        success = false,
+                        status = "REJECTED",
+                        transactionVerified = false
+                    )
+                }
+            }
+            val db = StrictRecordsLocalDb.getInstance(app)
+            db.setWakeConfig("camera_proof_verdict", date, false, "NOT_VALIDATED")
+            db.setWakeConfig(
+                "camera_proof_reason",
+                date,
+                false,
+                rejectedQueueRec.lastUploadError.ifBlank { "Wake-up validation rejected" }
+            )
+            return latestRejected
+        }
+
+        val existingCredited = sessionRecords.firstOrNull {
+            it.state == WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED &&
+                it.transactionId.isNotBlank()
+        }
+        if (existingCredited != null) return existingCredited
+
+        val allApprovedInQueue = sessionRecords.all { rec ->
+            val q = queueBySub[rec.submissionId]
+            q != null &&
+                PersistentUploadQueueManager.isUploadConfirmed(q) &&
+                q.state in setOf(
+                    PersistentUploadQueueManager.States.APPROVED,
+                    PersistentUploadQueueManager.States.COMPLETED
+                )
+        }
+        if (!allApprovedInQueue) return null
+
+        val db = StrictRecordsLocalDb.getInstance(app)
+        val primary = sessionRecords.first()
+        val tz = runCatching { java.util.TimeZone.getTimeZone(db.scheduleTimezone(primary.date)) }
+            .getOrDefault(WakeUpRewardPolicy.DEFAULT_TIMEZONE)
+        val evalEpochMs = primary.createdAtMs.takeIf { it > 0L } ?: db.authoritativeNowMs()
+        val wakeRewardPts = WakeUpRewardPolicy.evaluateForVerifiedTimestamp(
+            verifiedCompletionEpochMs = evalEpochMs,
+            accountId = primary.accountId,
+            timeZone = tz
+        ).pointsAwarded
+
+        val settled = reconcileApprovedWakeUpWithContext(
+            context = app,
+            record = primary,
+            points = wakeRewardPts,
+            completedAtIso = db.nowIso()
+        )
+        if (settled.state == WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED &&
+            settled.transactionId.isNotBlank()
+        ) {
+            for (rec in sessionRecords) {
+                if (rec.evidenceId != settled.evidenceId) {
+                    saveRecord(
+                        app.filesDir,
+                        rec.copy(
+                            state = WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED,
+                            acknowledged = true,
+                            validationStatus = "APPROVED",
+                            pointsAwarded = settled.pointsAwarded,
+                            transactionId = settled.transactionId,
+                            lastError = "",
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+            runCatching { db.finalizeWakeUpVerification(primary.date, false) }
+            db.setWakeConfig("camera_proof_verdict", primary.date, false, "VALIDATED")
+            db.setWakeConfig(
+                "camera_proof_reason",
+                primary.date,
+                false,
+                "Background AI & upload verified · +${settled.pointsAwarded} pts (tx=${settled.transactionId})"
+            )
+        } else if (settled.state == WakeUpVerificationState.SubmissionPipelineState.POINTS_CREDIT_RECONCILIATION_ERROR) {
+            db.setWakeConfig("camera_proof_verdict", primary.date, false, "POINTS_CREDIT_RECONCILIATION_ERROR")
+            db.setWakeConfig(
+                "camera_proof_reason",
+                primary.date,
+                false,
+                settled.lastError.ifBlank { "Points ledger credit failed" }
+            )
+        }
+        return settled
+    }
+
+    /**
+     * Reconciles and retries any pending `SAVED_LOCALLY` / `RETRY_PENDING` / `AWAITING_ACK` / `ANALYZING_AI`
+     * wake-up records preserved in `filesDir/wakeup_evidence/` via [EvidencePipelineRepository].
+     * Deduplicates back-to-back startup reconciliation calls and settles points once post-ack AI completes.
+     */
+    fun retryPendingEvidenceUploads(context: Context): List<DurableWakeUpSubmission> = synchronized(retryUploadsLock) {
+        val app = context.applicationContext
+        val nowMs = System.currentTimeMillis()
+        val prevReconcile = lastStartupReconcileMs.get()
+        if (nowMs - prevReconcile >= RECONCILE_DEDUP_WINDOW_MS) {
+            lastStartupReconcileMs.set(nowMs)
+            EvidencePipelineRepository.reconcileOnStartup(app)
+        }
+        val pendingAll = listPendingOrRecoverableRecords(app.filesDir).filter {
+            !it.direction.equals("REFERENCE", ignoreCase = true)
+        }
+        val settledSessions = mutableSetOf<String>()
+        for (rec in pendingAll) {
+            val sKey = rec.sessionId.ifBlank { rec.date }
+            if (rec.state == WakeUpVerificationState.SubmissionPipelineState.ANALYZING_AI && settledSessions.add(sKey)) {
+                runCatching { reconcileCompletedSessionPointsIfReady(app, rec.sessionId, rec.date) }
+            }
+        }
+        val pending = pendingAll.filter {
+            !it.direction.equals("REFERENCE", ignoreCase = true) && (
+                it.state == WakeUpVerificationState.SubmissionPipelineState.SAVED_LOCALLY ||
+                    it.state == WakeUpVerificationState.SubmissionPipelineState.RETRY_PENDING ||
+                    it.state == WakeUpVerificationState.SubmissionPipelineState.AWAITING_ACK
+                )
         }
         val results = mutableListOf<DurableWakeUpSubmission>()
-        val nowMs = System.currentTimeMillis()
+        val hasNetwork = HardwareDeviceVerifier.isNetworkOrWifiAvailable(app)
         for (rec in pending) {
             val photoFile = File(rec.filePath)
-            if (!photoFile.isFile) continue
+            if (!photoFile.isFile || photoFile.length() <= 0L) continue
             val existingQ = PersistentUploadQueueManager.getSubmissionRecord(app, rec.submissionId)
             if (existingQ != null) {
                 if (PersistentUploadQueueManager.isUploadConfirmed(existingQ)) {
                     val reconciledMeta = rec.copy(
                         state = WakeUpVerificationState.SubmissionPipelineState.ANALYZING_AI,
                         acknowledged = true,
-                        lastError = ""
+                        lastError = "",
+                        updatedAtMs = System.currentTimeMillis()
                     )
                     saveRecord(app.filesDir, reconciledMeta)
-                    results.add(reconciledMeta)
+                    val settled = runCatching {
+                        reconcileCompletedSessionPointsIfReady(app, rec.sessionId, rec.date)
+                    }.getOrNull()
+                    results.add(settled ?: reconciledMeta)
+                    if (existingQ.state !in PersistentUploadQueueManager.States.ALL_TERMINAL_STATES) {
+                        EvidenceProcessingManager.enqueueWorkManagerJob(app, rec.submissionId, replaceExisting = false)
+                    }
                     continue
                 }
                 if (!PersistentUploadQueueManager.shouldAutoRetryInBackground(existingQ) ||
@@ -630,6 +797,29 @@ object WakeUpSubmissionCoordinator {
                     results.add(rec)
                     continue
                 }
+            } else {
+                PersistentUploadQueueManager.enqueueSubmission(
+                    context = app,
+                    submissionId = rec.submissionId,
+                    activityId = "act_wakeup_${rec.date}",
+                    taskType = "WAKE_UP_HEAD_POSE_CHALLENGE",
+                    date = rec.date,
+                    category = "WAKE_UP",
+                    description = "Wake-Up Head-Pose Challenge ${rec.direction}",
+                    fileBytes = ByteArray(0),
+                    fileName = photoFile.name,
+                    existingFilePath = photoFile.absolutePath,
+                    batchId = rec.sessionId.ifBlank { rec.submissionId },
+                    evidenceId = rec.evidenceId,
+                    direction = rec.direction,
+                    allowDerivativePreview = true,
+                    scheduleNow = true
+                )
+            }
+            if (!hasNetwork) {
+                EvidenceProcessingManager.enqueueWorkManagerJob(app, rec.submissionId, replaceExisting = false)
+                results.add(rec)
+                continue
             }
             val req = WakeUpGeminiVisionClient.ChallengeAnalysisRequest(
                 verificationSessionId = rec.sessionId,

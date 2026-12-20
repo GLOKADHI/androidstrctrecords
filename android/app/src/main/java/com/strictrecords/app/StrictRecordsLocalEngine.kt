@@ -1288,6 +1288,9 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         @Volatile
         private var sharedInstance: StrictRecordsLocalDb? = null
 
+        @Volatile
+        private var perfIndexesEnsured = false
+
         private val ISO_FORMATTER = object : ThreadLocal<SimpleDateFormat>() {
             override fun initialValue(): SimpleDateFormat {
                 return SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).apply {
@@ -1306,6 +1309,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
 
         internal fun resetForTesting() {
             synchronized(this) {
+                perfIndexesEnsured = false
                 runCatching { sharedInstance?.close() }
                 sharedInstance = null
             }
@@ -1584,6 +1588,42 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_score_events_date ON score_events (date)")
         } catch (_: Exception) {}
         createIntelligenceTables(db)
+        ensurePerformanceIndexes(db)
+    }
+
+    private fun applyPerformancePragmas(db: SQLiteDatabase) {
+        val pragmas = listOf(
+            "PRAGMA synchronous = NORMAL",
+            "PRAGMA temp_store = MEMORY",
+            "PRAGMA cache_size = -4000"
+        )
+        for (pragma in pragmas) {
+            try {
+                db.rawQuery(pragma, null).use { it.moveToFirst() }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun ensurePerformanceIndexes(db: SQLiteDatabase) {
+        val statements = listOf(
+            "CREATE INDEX IF NOT EXISTS idx_score_events_date_dev_hidden ON score_events (date, is_dev_mode, hidden_by_reset_gen, timestamp DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_score_events_dev_hidden_ts ON score_events (is_dev_mode, hidden_by_reset_gen, timestamp DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_score_events_type_date ON score_events (event_type, date)",
+            "CREATE INDEX IF NOT EXISTS idx_sched_act_date_type_status ON scheduled_activities (date, type, status)",
+            "CREATE INDEX IF NOT EXISTS idx_sched_act_date_time ON scheduled_activities (date, scheduled_time)",
+            "CREATE INDEX IF NOT EXISTS idx_structured_logs_date_dev_ts ON structured_logs (date, is_dev_mode, timestamp DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_notif_history_act_type ON notification_history (activity_id, event_type)",
+            "CREATE INDEX IF NOT EXISTS idx_proof_rev_date_status ON proof_reviews (date, status)",
+            "CREATE INDEX IF NOT EXISTS idx_proof_rev_task_date_status ON proof_reviews (task_code, date, status)",
+            "CREATE INDEX IF NOT EXISTS idx_proof_eval_date_status ON proof_evaluations (date, status)",
+            "CREATE INDEX IF NOT EXISTS idx_sync_queue_status ON sync_queue (status)",
+            "CREATE INDEX IF NOT EXISTS idx_sync_events_status_ts ON sync_events_queue (sync_status, timestamp)"
+        )
+        for (sql in statements) {
+            try {
+                db.execSQL(sql)
+            } catch (_: Exception) {}
+        }
     }
 
     private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean {
@@ -1784,6 +1824,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
 
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
+        applyPerformancePragmas(db)
         try {
             ensureEmergencyTravelTablesCreated(db)
         } catch (_: Exception) {}
@@ -1905,6 +1946,10 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_score_events_date ON score_events (date)")
             } catch (_: Exception) {}
             createIntelligenceTables(db)
+            if (!perfIndexesEnsured) {
+                ensurePerformanceIndexes(db)
+                perfIndexesEnsured = true
+            }
             SupabaseOutboxStore.ensureTables(db)
             ensureCollegeCheckpointTables(db)
         } catch (_: Exception) {}
@@ -3647,13 +3692,12 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         return true
     }
 
-    private val bathAlarmWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "BathAlarmWorker").apply { isDaemon = true }
-    }
-
     private fun requestBathAlarmRefresh() {
-        // Run rebuild on background executor - NEVER post DB queries or alarm scheduling to the main looper!
-        bathAlarmWorker.execute {
+        // Run rebuild on bounded coordinator - NEVER post DB queries or alarm scheduling to the main looper!
+        ResourceAwareTaskCoordinator.executeDbOrUi(
+            "bath_alarm_refresh",
+            ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             runCatching { WakeUpAlarmReceiver.scheduleHourlyWindows(appContext, forceRebuild = true) }
         }
     }
@@ -6541,7 +6585,10 @@ class StrictRecordsLocalDb(private val appContext: Context) :
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
             reconcileHourlyBathConflicts(date)
         } else {
-            bathAlarmWorker.execute { runCatching { reconcileHourlyBathConflicts(date) } }
+            ResourceAwareTaskCoordinator.executeDbOrUi(
+                "reconcile_bath_conflicts_$date",
+                ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+            ) { runCatching { reconcileHourlyBathConflicts(date) } }
         }
         val nowMs = authoritativeNowMs()
         val list = mutableListOf<DisciplineScoringRules.ScheduledActivityItem>()
@@ -7618,7 +7665,6 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     put("points", points)
                     put("ledger_generation", getLocalLedgerGeneration(false))
                     put("audit", audit)
-                    put("audit_json", audit.toString())
                     put("device_id", getDeviceId())
                     put("user_id", getDeviceRegistration()?.optString("account_id")?.ifBlank { "user_lok" } ?: "user_lok")
                 }
@@ -9585,8 +9631,11 @@ class StrictRecordsLocalDb(private val appContext: Context) :
 
         recordAdminAudit(approver, "DEDUCTION_APPROVED", "proposal_status", "AWAITING_CONFIRMATION", "APPROVED")
 
-        // 3. Sync to server in background thread if endpoint available
-        Thread({
+        // 3. Sync to server via bounded coordinator if endpoint available
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "deduction_approve_$proposalId",
+            ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             try {
                 val reg = getDeviceRegistration()
                 val endpoint = reg?.optString("server_endpoint", "http://127.0.0.1:8765")?.trimEnd('/')
@@ -9609,7 +9658,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     conn.disconnect()
                 }
             } catch (_: Exception) {}
-        }, "StrictRecords-DeductionApprove").start()
+        }
 
         return Pair(true, "Proposal approved: $deductionPts points deducted.")
     }
@@ -9636,8 +9685,11 @@ class StrictRecordsLocalDb(private val appContext: Context) :
 
         recordAdminAudit(approver, "DEDUCTION_REJECTED", "proposal_status", "AWAITING_CONFIRMATION", "REJECTED")
 
-        // Sync to server in background thread
-        Thread({
+        // Sync to server via bounded coordinator
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "deduction_reject_$proposalId",
+            ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             try {
                 val reg = getDeviceRegistration()
                 val endpoint = reg?.optString("server_endpoint", "http://127.0.0.1:8765")?.trimEnd('/')
@@ -9660,7 +9712,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                     conn.disconnect()
                 }
             } catch (_: Exception) {}
-        }, "StrictRecords-DeductionReject").start()
+        }
 
         return Pair(true, "Proposal rejected with zero point impact.")
     }
@@ -10793,7 +10845,10 @@ class StrictRecordsLocalDb(private val appContext: Context) :
 
         // 6. Attempt non-blocking background sync if PC is registered (never blocks or revokes local activation if offline)
         if (isDeviceRegistered()) {
-            Thread({ runCatching { GymPolicyClient.refresh(this) } }, "GymMode-AsyncSync").start()
+            ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                "gym_mode_async_sync",
+                ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+            ) { runCatching { GymPolicyClient.refresh(this) } }
         }
 
         return GymModeRules.ActivationResult(
@@ -12515,8 +12570,13 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             return emptyList()
         }
         if (hosts.isEmpty()) return emptyList()
+        if (ResourceAwareTaskCoordinator.currentThermalPressure() == ResourceAwareTaskCoordinator.ThermalPressureLevel.SEVERE_PLUS) {
+            return emptyList()
+        }
 
-        val executor = Executors.newFixedThreadPool(24)
+        val executor = Executors.newFixedThreadPool(4) { r ->
+            Thread(r, "SR-LanProbe").apply { isDaemon = true }
+        }
         val completion = ExecutorCompletionService<String?>(executor)
         val found = linkedSetOf<String>()
         try {

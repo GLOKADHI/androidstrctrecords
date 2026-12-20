@@ -4,8 +4,6 @@ package com.strictrecords.app
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.view.Gravity
@@ -800,10 +798,9 @@ class UnifiedHealthEvidenceHistoryDialog(
                 ).apply { rightMargin = dp(10) }
             }
             thumbPaths.forEach { path ->
-                val bmp = decodeThumb(File(path), 140)
-                if (bmp != null) {
+                val f = File(path)
+                if (f.isFile && f.length() > 0L) {
                     val iv = ImageView(activity).apply {
-                        setImageBitmap(bmp)
                         scaleType = ImageView.ScaleType.CENTER_CROP
                         contentDescription = "Evidence thumbnail for ${item.title}"
                         background = DietHealthDashboardState.cardDrawable(
@@ -818,6 +815,7 @@ class UnifiedHealthEvidenceHistoryDialog(
                         }
                         setOnClickListener { showPhotoPreviewDialog(item.title, path) }
                     }
+                    ImageDecodeOptimizer.loadFileIntoImageViewAsync(f, iv, 140, 140)
                     thumbWrap.addView(iv)
                 }
             }
@@ -935,8 +933,7 @@ class UnifiedHealthEvidenceHistoryDialog(
 
     private fun showPhotoPreviewDialog(title: String, path: String) {
         val file = File(path)
-        val bmp = decodeThumb(file, 900)
-        if (bmp == null) {
+        if (!file.isFile || file.length() <= 0L) {
             Toast.makeText(activity, "Original image file is not available locally.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -948,8 +945,7 @@ class UnifiedHealthEvidenceHistoryDialog(
         wrap.addView(styledText(title, 13.5f, DietHealthDashboardState.TEXT_PRIMARY, bold = true).apply {
             setPadding(0, 0, 0, dp(10))
         })
-        wrap.addView(ImageView(activity).apply {
-            setImageBitmap(bmp)
+        val previewIv = ImageView(activity).apply {
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = title
@@ -957,33 +953,15 @@ class UnifiedHealthEvidenceHistoryDialog(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(360)
             )
-        })
+        }
+        ImageDecodeOptimizer.loadFileIntoImageViewAsync(file, previewIv, 900, 900)
+        wrap.addView(previewIv)
         val previewDlg = AlertDialog.Builder(activity)
             .setView(wrap)
             .setPositiveButton("Close", null)
             .create()
         NavigationTransitions.applyDialogReveal(previewDlg, wrap)
         previewDlg.show()
-    }
-
-    private fun decodeThumb(file: File, targetSize: Int): Bitmap? {
-        if (!file.exists() || file.length() == 0L) return null
-        return try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            while (bounds.outWidth / (sample * 2) >= targetSize && bounds.outHeight / (sample * 2) >= targetSize) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }
-            BitmapFactory.decodeFile(file.absolutePath, opts)
-        } catch (_: Throwable) {
-            null
-        }
     }
 
     private fun styledText(text: String, sizeSp: Float, colorHex: String, bold: Boolean = false): TextView {

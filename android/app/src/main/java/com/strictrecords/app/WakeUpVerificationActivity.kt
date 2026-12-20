@@ -54,10 +54,9 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -138,9 +137,12 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var analysisExecutor: ExecutorService? = null
-    private var networkExecutor: ExecutorService? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private val processingFrame = AtomicBoolean(false)
+    private val capturingChallengeInFlight = AtomicBoolean(false)
+    private val refSaveInFlight = AtomicBoolean(false)
+    private val finalVerificationInFlight = AtomicBoolean(false)
+    private val postAckReconcileInFlight = AtomicBoolean(false)
 
     private var verificationDate = ""
     private var isDevMode = false
@@ -174,8 +176,8 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
     private var holdStartedElapsedMs = 0L
     private var holdFrameCount = 0
     private var lastCapturedNoticeUntilMs = 0L
-    private val capturedBundles = mutableListOf<ChallengeCaptureBundle>()
-    private val geminiResults = ConcurrentHashMap<String, WakeUpGeminiVisionClient.ChallengeAnalysisResult>()
+    private val capturedBundles = CopyOnWriteArrayList<ChallengeCaptureBundle>()
+    private val geminiResults = java.util.concurrent.ConcurrentHashMap<String, WakeUpGeminiVisionClient.ChallengeAnalysisResult>()
     private val liveIdentityTracker = LiveIdentitySequenceTracker(minConsecutiveMatches = 3, maxConsecutiveMismatchesBeforeReject = 2)
     private var liveIdentityGray: IntArray? = null
     @Volatile private var attemptRejectedFlag = false
@@ -222,7 +224,6 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
         analysisExecutor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "WakeUp-HeadPose-Analysis").apply { isDaemon = true }
         }
-        networkExecutor = Executors.newFixedThreadPool(2)
 
         buildCameraFirstUi()
 
@@ -345,7 +346,7 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
         runCatching { toneGenerator?.release() }
         toneGenerator = null
         analysisExecutor?.shutdownNow()
-        networkExecutor?.shutdownNow()
+        analysisExecutor = null
         super.onDestroy()
     }
 
@@ -945,8 +946,31 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
     }
 
     private fun startCameraX() {
+        StartupStageCoordinator.ensureFeatureInitialized("wakeup_camera_ml") {
+            WakeUpEyeScanAnalyzer.ensureInitialized()
+            FaceBiometricEngine.ensureInitialized()
+        }
+        if (WakeUpCameraSession.isCamera2Active()) {
+            WakeUpCameraSession.releaseActive()
+        }
+        if (WakeUpCameraSession.inUse() && WakeUpCameraSession.isCamera2Active()) {
+            uiHandler.post {
+                flowState.markCalibrationFailed("Camera is busy with another check. Close it and retry.")
+                actionBtn.visibility = View.VISIBLE
+                actionBtn.text = "Retry Camera"
+                actionBtn.setOnClickListener { recreate() }
+                updateUiFromState()
+            }
+            return
+        }
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
+            if (isFinishing || isDestroyed || lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) {
+                return@addListener
+            }
+            if (WakeUpCameraSession.isCamera2Active()) {
+                WakeUpCameraSession.releaseActive()
+            }
             try {
                 val provider = future.get()
                 cameraProvider = provider
@@ -981,6 +1005,7 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
                     else -> throw IllegalStateException("No available camera lens on device")
                 }
 
+                WakeUpCameraSession.setCameraXActive(true)
                 provider.bindToLifecycle(this, selector, preview, analysis)
                 IndependentHeartbeatManager.updateCameraState(true, "CAPTURING")
                 uiHandler.post {
@@ -988,6 +1013,7 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
                     updateUiFromState()
                 }
             } catch (e: Exception) {
+                WakeUpCameraSession.setCameraXActive(false)
                 Log.e(TAG, "CameraX startup failed: ${e.message}", e)
                 FaceTemplateStore.recordVerificationAudit(this, passed = false, reasonCode = "CAMERA_UNAVAILABLE")
                 uiHandler.post {
@@ -1002,9 +1028,17 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
     }
 
     private fun releaseCameraResources() {
-        runCatching { cameraProvider?.unbindAll() }
-        cameraProvider = null
-        IndependentHeartbeatManager.updateCameraState(false, "IDLE")
+        val doRelease = Runnable {
+            runCatching { cameraProvider?.unbindAll() }
+            cameraProvider = null
+            WakeUpCameraSession.setCameraXActive(false)
+            IndependentHeartbeatManager.updateCameraState(false, "IDLE")
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            doRelease.run()
+        } else {
+            uiHandler.post(doRelease)
+        }
     }
 
     private fun abortAttemptForSecurity(reason: String, reasonCode: String) {
@@ -1071,6 +1105,7 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
         val nowElapsed = SystemClock.elapsedRealtime()
         val p = flowState.phase
         if (attemptRejectedFlag ||
+            capturingChallengeInFlight.get() ||
             p == WakeUpVerificationState.FlowPhase.FINALIZING ||
             p == WakeUpVerificationState.FlowPhase.COMPLETED ||
             p == WakeUpVerificationState.FlowPhase.FAILED ||
@@ -1087,52 +1122,69 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
 
         var bitmap: Bitmap? = null
         try {
-            bitmap = imageProxyToMirroredBitmap(imageProxy)
-            val analysis = WakeUpEyeScanAnalyzer.analyze(bitmap, frameId, nowElapsed, baseline, smoother, poseConfig)
+            // Release CameraX ImageProxy immediately after YUV->Bitmap conversion so buffers never stall.
+            bitmap = try {
+                imageProxyToMirroredBitmap(imageProxy)
+            } finally {
+                runCatching { imageProxy.close() }
+            }
 
-            // Mandatory single-person enforcement across ALL live phases: reject immediately if >1 face visible
-            if (analysis.faceCount > 1) {
-                flowState.updateDetection(analysis, baseline)
+            val frameOutcome = ResourceAwareTaskCoordinator.runWithCpuHeavyPermit(
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE,
+                timeoutMs = 400L
+            ) {
+                val analysis = WakeUpEyeScanAnalyzer.analyze(bitmap, frameId, nowElapsed, baseline, smoother, poseConfig)
+
+                // Mandatory single-person enforcement across ALL live phases: reject immediately if >1 face visible
+                if (analysis.faceCount > 1) {
+                    flowState.updateDetection(analysis, baseline)
+                    return@runWithCpuHeavyPermit Triple(analysis, "ABORT_MULTI", "")
+                }
+
+                // Continuous registered-user face recognition (128-D template match; never treats detection alone as identity)
+                if (analysis.faceVisible && (frameId == 1L || frameId % 2L == 0L || !liveIdentityTracker.observeResultReady())) {
+                    val (idRes, nextGray) = FaceBiometricEngine.verifyLiveIdentityFrame(
+                        context = this,
+                        source = bitmap,
+                        frameId = frameId,
+                        timestampMs = System.currentTimeMillis(),
+                        previousGrayPatch = liveIdentityGray
+                    )
+                    liveIdentityGray = nextGray
+                    val upd = liveIdentityTracker.observe(idRes)
+                    flowState.onIdentityUpdate(upd)
+                    when (upd.action) {
+                        LiveIdentitySequenceTracker.Action.REJECT_MULTIPLE_FACES ->
+                            return@runWithCpuHeavyPermit Triple(analysis, "ABORT_MULTI", "")
+                        LiveIdentitySequenceTracker.Action.REJECT_UNREGISTERED ->
+                            return@runWithCpuHeavyPermit Triple(analysis, "ABORT_UNREG:${idRes.reasonCode}", upd.message)
+                        LiveIdentitySequenceTracker.Action.REJECT_IDENTITY_MISMATCH ->
+                            return@runWithCpuHeavyPermit Triple(analysis, "ABORT_MISMATCH", "")
+                        else -> Unit
+                    }
+                }
+                Triple(analysis, "OK", "")
+            } ?: return
+
+            val analysis = frameOutcome.first
+            val outcomeCode = frameOutcome.second
+            if (outcomeCode == "ABORT_MULTI") {
                 abortAttemptForSecurity(
                     "Multiple faces detected. Only the registered user must be in view.",
                     "MULTIPLE_FACES"
                 )
                 return
             }
-
-            // Continuous registered-user face recognition (128-D template match; never treats detection alone as identity)
-            if (analysis.faceVisible && (frameId == 1L || frameId % 2L == 0L || !liveIdentityTracker.observeResultReady())) {
-                val (idRes, nextGray) = FaceBiometricEngine.verifyLiveIdentityFrame(
-                    context = this,
-                    source = bitmap,
-                    frameId = frameId,
-                    timestampMs = System.currentTimeMillis(),
-                    previousGrayPatch = liveIdentityGray
+            if (outcomeCode.startsWith("ABORT_UNREG:")) {
+                abortAttemptForSecurity(frameOutcome.third, outcomeCode.removePrefix("ABORT_UNREG:"))
+                return
+            }
+            if (outcomeCode == "ABORT_MISMATCH") {
+                abortAttemptForSecurity(
+                    "Wrong face detected — only the registered user can pass wake-up verification.",
+                    "FACE_MISMATCH"
                 )
-                liveIdentityGray = nextGray
-                val upd = liveIdentityTracker.observe(idRes)
-                flowState.onIdentityUpdate(upd)
-                when (upd.action) {
-                    LiveIdentitySequenceTracker.Action.REJECT_MULTIPLE_FACES -> {
-                        abortAttemptForSecurity(
-                            "Multiple faces detected. Only the registered user must be in view.",
-                            "MULTIPLE_FACES"
-                        )
-                        return
-                    }
-                    LiveIdentitySequenceTracker.Action.REJECT_UNREGISTERED -> {
-                        abortAttemptForSecurity(upd.message, idRes.reasonCode)
-                        return
-                    }
-                    LiveIdentitySequenceTracker.Action.REJECT_IDENTITY_MISMATCH -> {
-                        abortAttemptForSecurity(
-                            "Wrong face detected — only the registered user can pass wake-up verification.",
-                            "FACE_MISMATCH"
-                        )
-                        return
-                    }
-                    else -> Unit
-                }
+                return
             }
 
             when (flowState.phase) {
@@ -1141,6 +1193,7 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
                 else -> flowState.updateDetection(analysis, baseline)
             }
             uiHandler.post {
+                if (isFinishing || isDestroyed) return@post
                 val activeDir = if (flowState.phase == WakeUpVerificationState.FlowPhase.HEAD_CHALLENGES) {
                     flowState.challengeDirections[flowState.currentChallengeIndex]
                 } else null
@@ -1156,7 +1209,7 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
             Log.w(TAG, "Frame processing warning: ${t.message}")
         } finally {
             bitmap?.recycle()
-            imageProxy.close()
+            runCatching { imageProxy.close() }
             processingFrame.set(false)
         }
     }
@@ -1171,33 +1224,57 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
         val identityAligned = liveIdentityTracker.isIdentityConfirmed && liveIdentityTracker.consecutiveMismatches == 0
         if (analysis.isScanFrameValid && liveIdentityTracker.consecutiveMatches >= 1 && liveIdentityTracker.consecutiveMismatches == 0) {
             baseline.observeForCalibration(analysis)
-            if (analysis.sharpnessScore > bestRefSharpness) {
-                val savedFile = saveFrameJpeg(bitmap, "wakeup_ref_${sessionId}.jpg")
-                if (savedFile != null) {
-                    val refBytes = savedFile.readBytes()
-                    if (bestRefEvidenceId.isBlank()) {
-                        bestRefEvidenceId = WakeUpSubmissionCoordinator.generateEvidenceId(verificationDate)
-                        bestRefSubmissionId = WakeUpSubmissionCoordinator.generateSubmissionId(verificationDate)
+            val shouldUpdateRef = bestRefFile == null || analysis.sharpnessScore > bestRefSharpness * 1.08
+            if (shouldUpdateRef && refSaveInFlight.compareAndSet(false, true)) {
+                if (bestRefEvidenceId.isBlank()) {
+                    bestRefEvidenceId = WakeUpSubmissionCoordinator.generateEvidenceId(verificationDate)
+                    bestRefSubmissionId = WakeUpSubmissionCoordinator.generateSubmissionId(verificationDate)
+                }
+                val refBitmapCopy = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                val candSharpness = analysis.sharpnessScore
+                val candFrameId = analysis.frameId
+                val candScale = if (analysis.faceWidthRatio > 0f) analysis.faceWidthRatio else analysis.interEyeRatio
+                val evId = bestRefEvidenceId
+                val subId = bestRefSubmissionId
+                val enqueued = ResourceAwareTaskCoordinator.enqueueUnique(
+                    taskKey = "wakeup_ref_save_${sessionId}_${candFrameId}",
+                    priority = ResourceAwareTaskCoordinator.TaskPriority.P0_CRITICAL,
+                    isCpuHeavy = true
+                ) {
+                    try {
+                        val refBytes = WakeUpSubmissionCoordinator.compressBitmapToJpegBytes(refBitmapCopy, quality = 88)
+                        val durableRef = WakeUpSubmissionCoordinator.preserveCapturedPhoto(
+                            filesDir = filesDir,
+                            date = verificationDate,
+                            accountId = currentAccountId(),
+                            sessionId = sessionId,
+                            direction = "REFERENCE",
+                            imageBytes = refBytes,
+                            isDemoMode = isDevMode,
+                            evidenceIdOverride = evId,
+                            submissionIdOverride = subId
+                        )
+                        val durableFile = File(durableRef.filePath)
+                        if (durableFile.exists() && durableFile.length() > 0L && durableRef.sha256.isNotBlank()) {
+                            bestRefSharpness = candSharpness
+                            bestRefFrameId = candFrameId
+                            bestRefFaceScaleRatio = candScale
+                            bestRefFile = durableFile
+                            bestRefChecksum = durableRef.sha256
+                            bestRefDurableRecord = durableRef
+                            flowState.onEvidenceSavedLocally(durableRef.evidenceId, durableRef.submissionId)
+                            flowState.onReferenceCaptured()
+                        }
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Async reference save failed: ${t.message}")
+                    } finally {
+                        runCatching { if (!refBitmapCopy.isRecycled) refBitmapCopy.recycle() }
+                        refSaveInFlight.set(false)
                     }
-                    val durableRef = WakeUpSubmissionCoordinator.preserveCapturedPhoto(
-                        filesDir = filesDir,
-                        date = verificationDate,
-                        accountId = currentAccountId(),
-                        sessionId = sessionId,
-                        direction = "REFERENCE",
-                        imageBytes = refBytes,
-                        isDemoMode = isDevMode,
-                        evidenceIdOverride = bestRefEvidenceId,
-                        submissionIdOverride = bestRefSubmissionId
-                    )
-                    bestRefSharpness = analysis.sharpnessScore
-                    bestRefFrameId = analysis.frameId
-                    bestRefFaceScaleRatio = if (analysis.faceWidthRatio > 0f) analysis.faceWidthRatio else analysis.interEyeRatio
-                    bestRefFile = File(durableRef.filePath)
-                    bestRefChecksum = durableRef.sha256
-                    bestRefDurableRecord = durableRef
-                    flowState.onEvidenceSavedLocally(durableRef.evidenceId, durableRef.submissionId)
-                    flowState.onReferenceCaptured()
+                }
+                if (!enqueued) {
+                    runCatching { if (!refBitmapCopy.isRecycled) refBitmapCopy.recycle() }
+                    refSaveInFlight.set(false)
                 }
             }
         }
@@ -1261,10 +1338,24 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
                 guidanceBannerText.text = "Hold position... ($holdPct%)"
             }
 
-            if (heldMs >= HOLD_STABLE_MS && holdFrameCount >= MIN_HOLD_FRAMES) {
+            if (heldMs >= HOLD_STABLE_MS && holdFrameCount >= MIN_HOLD_FRAMES &&
+                capturingChallengeInFlight.compareAndSet(false, true)
+            ) {
                 holdStartedElapsedMs = 0L
                 holdFrameCount = 0
-                captureChallengeFrame(bitmap.copy(Bitmap.Config.ARGB_8888, false), analysis, dir, detection)
+                val snapshotCopy = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                val challengeIndexSnapshot = flowState.currentChallengeIndex
+                val enqueued = ResourceAwareTaskCoordinator.enqueueUnique(
+                    taskKey = "wakeup_capture_${sessionId}_${dir.name}_${analysis.frameId}",
+                    priority = ResourceAwareTaskCoordinator.TaskPriority.P0_CRITICAL,
+                    isCpuHeavy = false
+                ) {
+                    captureChallengeFrameAsync(snapshotCopy, analysis, dir, detection, challengeIndexSnapshot)
+                }
+                if (!enqueued) {
+                    runCatching { if (!snapshotCopy.isRecycled) snapshotCopy.recycle() }
+                    capturingChallengeInFlight.set(false)
+                }
             }
             return
         } else {
@@ -1301,208 +1392,260 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
         }
     }
 
-    private fun captureChallengeFrame(
+    private fun captureChallengeFrameAsync(
         snapshotBitmap: Bitmap,
         analysis: WakeUpEyeScanAnalyzer.FrameAnalysis,
         dir: WakeUpEyeScanAnalyzer.Direction,
-        detection: WakeUpEyeScanAnalyzer.DirectionDetection
+        detection: WakeUpEyeScanAnalyzer.DirectionDetection,
+        challengeIndexSnapshot: Int
     ) {
-        // Verify registered user identity + single-person check on the actual candidate challenge snapshot BEFORE accepting it
-        val (snapIdRes, _) = FaceBiometricEngine.verifyLiveIdentityFrame(
-            context = this,
-            source = snapshotBitmap,
-            frameId = analysis.frameId,
-            timestampMs = System.currentTimeMillis()
-        )
-        if (snapIdRes.status == FaceBiometricEngine.LiveIdentityStatus.MULTIPLE_FACES || snapIdRes.faceCount > 1) {
-            snapshotBitmap.recycle()
-            abortAttemptForSecurity("Multiple faces detected. Only the registered user must be in view.", "MULTIPLE_FACES")
-            return
-        }
-        if (snapIdRes.status == FaceBiometricEngine.LiveIdentityStatus.NO_FACE ||
-            snapIdRes.status == FaceBiometricEngine.LiveIdentityStatus.OBSCURED_OR_MISSING_LANDMARKS
-        ) {
-            snapshotBitmap.recycle()
-            flowState.onChallengeTimedOut(dir)
-            uiHandler.post {
-                guidanceBannerText.text = "${snapIdRes.reasonCode}: ${snapIdRes.retryInstruction.ifBlank { snapIdRes.userMessage }}"
-                actionBtn.visibility = View.VISIBLE
-                actionBtn.text = "Retry ${dir.name}"
-                actionBtn.setOnClickListener {
-                    flowState.onChallengeRetried(dir)
-                    challengeStartedElapsedMs = SystemClock.elapsedRealtime()
-                    holdStartedElapsedMs = 0L
-                    holdFrameCount = 0
-                    smoother.reset()
-                    actionBtn.visibility = View.GONE
-                    updateUiFromState()
-                }
-                updateUiFromState()
-            }
-            return
-        }
-        if (snapIdRes.status == FaceBiometricEngine.LiveIdentityStatus.MISMATCH_OTHER_PERSON ||
-            snapIdRes.status == FaceBiometricEngine.LiveIdentityStatus.NOT_ENROLLED ||
-            snapIdRes.status == FaceBiometricEngine.LiveIdentityStatus.USER_MISMATCH
-        ) {
-            snapshotBitmap.recycle()
-            abortAttemptForSecurity(
-                "Registered face mismatch during ${dir.name} challenge — only the enrolled user can pass verification.",
-                snapIdRes.reasonCode
-            )
-            return
-        }
+        var keepCaptureLockedForFinal = false
+        try {
+            if (attemptRejectedFlag || isFinishing || isDestroyed) return
 
-        val letter = ('A' + flowState.currentChallengeIndex)
-        val challengeId = "ch_${letter}_${dir.name.lowercase()}"
-        val file = saveFrameJpeg(snapshotBitmap, "wakeup_${sessionId}_${dir.name.lowercase()}.jpg")
-        snapshotBitmap.recycle()
-
-        if (file == null) {
-            flowState.onChallengeTimedOut(dir)
-            uiHandler.post {
-                actionBtn.visibility = View.VISIBLE
-                actionBtn.text = "Retry ${dir.name}"
-                updateUiFromState()
-            }
-            return
-        }
-
-        val capturedBytes = file.readBytes()
-        val durableChallenge = WakeUpSubmissionCoordinator.preserveCapturedPhoto(
-            filesDir = filesDir,
-            date = verificationDate,
-            accountId = currentAccountId(),
-            sessionId = sessionId,
-            direction = dir.name,
-            imageBytes = capturedBytes,
-            isDemoMode = isDevMode
-        )
-        val durableFile = File(durableChallenge.filePath)
-        val checksum = durableChallenge.sha256
-        val duplicate = checksum == bestRefChecksum ||
-            analysis.frameId == bestRefFrameId ||
-            capturedBundles.any { it.record.checksumSha256 == checksum || it.record.frameId == analysis.frameId }
-        if (duplicate) {
-            file.delete()
-            durableFile.delete()
-            flowState.onChallengeTimedOut(dir)
-            uiHandler.post {
-                guidanceBannerText.text = "Unchanged frame rejected — ${WakeUpEyeScanAnalyzer.instructionFor(dir)}"
-                actionBtn.visibility = View.VISIBLE
-                actionBtn.text = "Retry ${dir.name}"
-                actionBtn.setOnClickListener {
-                    flowState.onChallengeRetried(dir)
-                    challengeStartedElapsedMs = SystemClock.elapsedRealtime()
-                    holdStartedElapsedMs = 0L
-                    holdFrameCount = 0
-                    smoother.reset()
-                    actionBtn.visibility = View.GONE
-                    updateUiFromState()
-                }
-                updateUiFromState()
-            }
-            return
-        }
-
-        val capturedAtMs = System.currentTimeMillis()
-        val record = WakeUpIdentityLivenessVerifier.CapturedChallengeRecord(
-            verificationSessionId = sessionId,
-            challengeId = challengeId,
-            direction = dir,
-            frameId = analysis.frameId,
-            capturedAtMs = capturedAtMs,
-            checksumSha256 = checksum,
-            yawDeg = detection.measuredYawDeg,
-            pitchDeg = detection.measuredPitchDeg,
-            rollDeg = detection.measuredRollDeg,
-            baseYawDeg = baseline.baseYawDeg,
-            basePitchDeg = baseline.basePitchDeg,
-            relativeYawDeg = detection.relativeYawDeg,
-            relativePitchDeg = detection.relativePitchDeg,
-            faceWidthRatio = analysis.faceWidthRatio,
-            interEyeRatio = analysis.interEyeRatio,
-            sharpnessScore = analysis.sharpnessScore
-        )
-        val poseTelemetryJson = JSONObject()
-            .put("verification_session_id", sessionId)
-            .put("challenge_id", challengeId)
-            .put("direction", dir.name)
-            .put("tracking_model", WakeUpEyeScanAnalyzer.TRACKER_IMPLEMENTATION)
-            .put("iris_landmarks_available", WakeUpEyeScanAnalyzer.IRIS_LANDMARKS_AVAILABLE)
-            .put("both_eyes_detected", analysis.bothEyesDetected)
-            .put("blinking_or_closed", analysis.blinkingOrClosed)
-            .put("gaze_x", analysis.smoothedGazeX)
-            .put("gaze_y", analysis.smoothedGazeY)
-            .put("base_gaze_x", baseline.baseGazeX)
-            .put("base_gaze_y", baseline.baseGazeY)
-            .put("relative_gaze_x", detection.relativeGazeX)
-            .put("relative_gaze_y", detection.relativeGazeY)
-            .put("yaw_deg", detection.measuredYawDeg)
-            .put("pitch_deg", detection.measuredPitchDeg)
-            .put("roll_deg", detection.measuredRollDeg)
-            .put("base_yaw_deg", baseline.baseYawDeg)
-            .put("base_pitch_deg", baseline.basePitchDeg)
-            .put("base_roll_deg", baseline.baseRollDeg)
-            .put("relative_yaw_deg", detection.relativeYawDeg)
-            .put("relative_pitch_deg", detection.relativePitchDeg)
-            .put("confidence", detection.confidence)
-            .put("sharpness", analysis.sharpnessScore)
-
-        capturedBundles.add(
-            ChallengeCaptureBundle(
-                record = record,
-                file = durableFile,
-                telemetryJson = poseTelemetryJson,
-                captureTimestampIso = db.nowIso(),
-                durableRecord = durableChallenge
-            )
-        )
-        if (!isDevMode) {
-            runCatching {
-                PersistentUploadQueueManager.enqueueSubmission(
-                    context = applicationContext,
-                    db = db,
-                    submissionId = durableChallenge.submissionId,
-                    activityId = "act_wakeup_$verificationDate",
-                    taskType = "WAKE_UP_HEAD_POSE_CHALLENGE",
-                    date = verificationDate,
-                    category = "WAKE_UP",
-                    description = "Wake-Up Head-Pose Challenge ${dir.name}",
-                    fileBytes = capturedBytes,
-                    fileName = durableFile.name,
-                    existingFilePath = durableFile.absolutePath,
-                    batchId = sessionId,
-                    evidenceId = durableChallenge.evidenceId,
-                    direction = dir.name,
-                    scheduleNow = false
+            // Serialize biometric identity verification + JPEG encoding via cpuHeavyGate
+            val verifyAndEncode = ResourceAwareTaskCoordinator.runWithCpuHeavyPermit(
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE,
+                timeoutMs = 15_000L
+            ) {
+                val (snapIdRes, _) = FaceBiometricEngine.verifyLiveIdentityFrame(
+                    context = this,
+                    source = snapshotBitmap,
+                    frameId = analysis.frameId,
+                    timestampMs = System.currentTimeMillis()
                 )
+                val bytes = if (snapIdRes.status == FaceBiometricEngine.LiveIdentityStatus.MATCHED_REGISTERED_USER) {
+                    WakeUpSubmissionCoordinator.compressBitmapToJpegBytes(snapshotBitmap, quality = 88)
+                } else {
+                    null
+                }
+                snapIdRes to bytes
             }
-        }
-        flowState.onEvidenceSavedLocally(durableChallenge.evidenceId, durableChallenge.submissionId)
-        lastCapturedNoticeUntilMs = SystemClock.elapsedRealtime() + 1_300L
-        Log.i(
-            TAG,
-            "Captured head-pose dir=${dir.name} yaw=${"%.1f".format(detection.measuredYawDeg)} (rel ${"%.1f".format(detection.relativeYawDeg)}) pitch=${"%.1f".format(detection.measuredPitchDeg)} (rel ${"%.1f".format(detection.relativePitchDeg)})"
-        )
-        flowState.onChallengeCaptured(dir)
-        val allDirectionsDone = flowState.phase == WakeUpVerificationState.FlowPhase.FINALIZING
-        playDetectionBeep(doubleAck = allDirectionsDone)
 
-        if (allDirectionsDone) {
-            runFinalStageVerification()
-        } else {
-            challengeStartedElapsedMs = SystemClock.elapsedRealtime()
-            holdStartedElapsedMs = 0L
-            holdFrameCount = 0
+            if (verifyAndEncode == null) {
+                flowState.onChallengeTimedOut(dir)
+                uiHandler.post {
+                    guidanceBannerText.text = "Biometric processor busy — tap Retry ${dir.name}"
+                    actionBtn.visibility = View.VISIBLE
+                    actionBtn.text = "Retry ${dir.name}"
+                    actionBtn.setOnClickListener {
+                        flowState.onChallengeRetried(dir)
+                        challengeStartedElapsedMs = SystemClock.elapsedRealtime()
+                        holdStartedElapsedMs = 0L
+                        holdFrameCount = 0
+                        smoother.reset()
+                        actionBtn.visibility = View.GONE
+                        updateUiFromState()
+                    }
+                    updateUiFromState()
+                }
+                return
+            }
+
+            val snapIdRes = verifyAndEncode.first
+            if (snapIdRes.status == FaceBiometricEngine.LiveIdentityStatus.MULTIPLE_FACES || snapIdRes.faceCount > 1) {
+                abortAttemptForSecurity("Multiple faces detected. Only the registered user must be in view.", "MULTIPLE_FACES")
+                return
+            }
+            if (snapIdRes.status == FaceBiometricEngine.LiveIdentityStatus.NO_FACE ||
+                snapIdRes.status == FaceBiometricEngine.LiveIdentityStatus.OBSCURED_OR_MISSING_LANDMARKS
+            ) {
+                flowState.onChallengeTimedOut(dir)
+                uiHandler.post {
+                    guidanceBannerText.text = "${snapIdRes.reasonCode}: ${snapIdRes.retryInstruction.ifBlank { snapIdRes.userMessage }}"
+                    actionBtn.visibility = View.VISIBLE
+                    actionBtn.text = "Retry ${dir.name}"
+                    actionBtn.setOnClickListener {
+                        flowState.onChallengeRetried(dir)
+                        challengeStartedElapsedMs = SystemClock.elapsedRealtime()
+                        holdStartedElapsedMs = 0L
+                        holdFrameCount = 0
+                        smoother.reset()
+                        actionBtn.visibility = View.GONE
+                        updateUiFromState()
+                    }
+                    updateUiFromState()
+                }
+                return
+            }
+            if (snapIdRes.status == FaceBiometricEngine.LiveIdentityStatus.MISMATCH_OTHER_PERSON ||
+                snapIdRes.status == FaceBiometricEngine.LiveIdentityStatus.NOT_ENROLLED ||
+                snapIdRes.status == FaceBiometricEngine.LiveIdentityStatus.USER_MISMATCH
+            ) {
+                abortAttemptForSecurity(
+                    "Registered face mismatch during ${dir.name} challenge — only the enrolled user can pass verification.",
+                    snapIdRes.reasonCode
+                )
+                return
+            }
+
+            val capturedBytes = verifyAndEncode.second
+            if (capturedBytes == null || capturedBytes.isEmpty()) {
+                flowState.onChallengeTimedOut(dir)
+                uiHandler.post {
+                    actionBtn.visibility = View.VISIBLE
+                    actionBtn.text = "Retry ${dir.name}"
+                    updateUiFromState()
+                }
+                return
+            }
+
+            val candidateChecksum = WakeUpSubmissionCoordinator.computeSha256Hex(capturedBytes)
+            val duplicate = candidateChecksum == bestRefChecksum ||
+                analysis.frameId == bestRefFrameId ||
+                capturedBundles.any { it.record.checksumSha256 == candidateChecksum || it.record.frameId == analysis.frameId }
+            if (duplicate) {
+                flowState.onChallengeTimedOut(dir)
+                uiHandler.post {
+                    guidanceBannerText.text = "Unchanged frame rejected — ${WakeUpEyeScanAnalyzer.instructionFor(dir)}"
+                    actionBtn.visibility = View.VISIBLE
+                    actionBtn.text = "Retry ${dir.name}"
+                    actionBtn.setOnClickListener {
+                        flowState.onChallengeRetried(dir)
+                        challengeStartedElapsedMs = SystemClock.elapsedRealtime()
+                        holdStartedElapsedMs = 0L
+                        holdFrameCount = 0
+                        smoother.reset()
+                        actionBtn.visibility = View.GONE
+                        updateUiFromState()
+                    }
+                    updateUiFromState()
+                }
+                return
+            }
+
+            val letter = ('A' + challengeIndexSnapshot)
+            val challengeId = "ch_${letter}_${dir.name.lowercase()}"
+            val durableChallenge = WakeUpSubmissionCoordinator.preserveCapturedPhoto(
+                filesDir = filesDir,
+                date = verificationDate,
+                accountId = currentAccountId(),
+                sessionId = sessionId,
+                direction = dir.name,
+                imageBytes = capturedBytes,
+                isDemoMode = isDevMode
+            )
+            val durableFile = File(durableChallenge.filePath)
+            val checksum = durableChallenge.sha256
+            check(durableFile.exists() && durableFile.length() > 0L && checksum.isNotBlank()) {
+                "Durable challenge file missing after write"
+            }
+
+            val capturedAtMs = System.currentTimeMillis()
+            val record = WakeUpIdentityLivenessVerifier.CapturedChallengeRecord(
+                verificationSessionId = sessionId,
+                challengeId = challengeId,
+                direction = dir,
+                frameId = analysis.frameId,
+                capturedAtMs = capturedAtMs,
+                checksumSha256 = checksum,
+                yawDeg = detection.measuredYawDeg,
+                pitchDeg = detection.measuredPitchDeg,
+                rollDeg = detection.measuredRollDeg,
+                baseYawDeg = baseline.baseYawDeg,
+                basePitchDeg = baseline.basePitchDeg,
+                relativeYawDeg = detection.relativeYawDeg,
+                relativePitchDeg = detection.relativePitchDeg,
+                faceWidthRatio = analysis.faceWidthRatio,
+                interEyeRatio = analysis.interEyeRatio,
+                sharpnessScore = analysis.sharpnessScore
+            )
+            val poseTelemetryJson = JSONObject()
+                .put("verification_session_id", sessionId)
+                .put("challenge_id", challengeId)
+                .put("direction", dir.name)
+                .put("tracking_model", WakeUpEyeScanAnalyzer.TRACKER_IMPLEMENTATION)
+                .put("iris_landmarks_available", WakeUpEyeScanAnalyzer.IRIS_LANDMARKS_AVAILABLE)
+                .put("both_eyes_detected", analysis.bothEyesDetected)
+                .put("blinking_or_closed", analysis.blinkingOrClosed)
+                .put("gaze_x", analysis.smoothedGazeX)
+                .put("gaze_y", analysis.smoothedGazeY)
+                .put("base_gaze_x", baseline.baseGazeX)
+                .put("base_gaze_y", baseline.baseGazeY)
+                .put("relative_gaze_x", detection.relativeGazeX)
+                .put("relative_gaze_y", detection.relativeGazeY)
+                .put("yaw_deg", detection.measuredYawDeg)
+                .put("pitch_deg", detection.measuredPitchDeg)
+                .put("roll_deg", detection.measuredRollDeg)
+                .put("base_yaw_deg", baseline.baseYawDeg)
+                .put("base_pitch_deg", baseline.basePitchDeg)
+                .put("base_roll_deg", baseline.baseRollDeg)
+                .put("relative_yaw_deg", detection.relativeYawDeg)
+                .put("relative_pitch_deg", detection.relativePitchDeg)
+                .put("confidence", detection.confidence)
+                .put("sharpness", analysis.sharpnessScore)
+
+            capturedBundles.add(
+                ChallengeCaptureBundle(
+                    record = record,
+                    file = durableFile,
+                    telemetryJson = poseTelemetryJson,
+                    captureTimestampIso = db.nowIso(),
+                    durableRecord = durableChallenge
+                )
+            )
+            if (!isDevMode) {
+                runCatching {
+                    PersistentUploadQueueManager.enqueueSubmission(
+                        context = applicationContext,
+                        db = db,
+                        submissionId = durableChallenge.submissionId,
+                        activityId = "act_wakeup_$verificationDate",
+                        taskType = "WAKE_UP_HEAD_POSE_CHALLENGE",
+                        date = verificationDate,
+                        category = "WAKE_UP",
+                        description = "Wake-Up Head-Pose Challenge ${dir.name}",
+                        fileBytes = ByteArray(0),
+                        fileName = durableFile.name,
+                        existingFilePath = durableFile.absolutePath,
+                        batchId = sessionId,
+                        evidenceId = durableChallenge.evidenceId,
+                        direction = dir.name,
+                        allowDerivativePreview = true,
+                        scheduleNow = false
+                    )
+                }
+            }
+            flowState.onEvidenceSavedLocally(durableChallenge.evidenceId, durableChallenge.submissionId)
+            lastCapturedNoticeUntilMs = SystemClock.elapsedRealtime() + 1_300L
+            Log.i(
+                TAG,
+                "Captured head-pose dir=${dir.name} yaw=${"%.1f".format(detection.measuredYawDeg)} (rel ${"%.1f".format(detection.relativeYawDeg)}) pitch=${"%.1f".format(detection.measuredPitchDeg)} (rel ${"%.1f".format(detection.relativePitchDeg)})"
+            )
+            flowState.onChallengeCaptured(dir)
+            val allDirectionsDone = flowState.phase == WakeUpVerificationState.FlowPhase.FINALIZING
+            playDetectionBeep(doubleAck = allDirectionsDone)
+
+            if (allDirectionsDone) {
+                keepCaptureLockedForFinal = true
+                runFinalStageVerification()
+            } else {
+                challengeStartedElapsedMs = SystemClock.elapsedRealtime()
+                holdStartedElapsedMs = 0L
+                holdFrameCount = 0
+                uiHandler.post {
+                    actionBtn.visibility = View.GONE
+                    updateUiFromState()
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Challenge capture error: ${t.message}", t)
+            flowState.onChallengeTimedOut(dir)
             uiHandler.post {
-                actionBtn.visibility = View.GONE
+                actionBtn.visibility = View.VISIBLE
+                actionBtn.text = "Retry ${dir.name}"
                 updateUiFromState()
+            }
+        } finally {
+            runCatching { if (!snapshotBitmap.isRecycled) snapshotBitmap.recycle() }
+            if (!keepCaptureLockedForFinal) {
+                capturingChallengeInFlight.set(false)
             }
         }
     }
 
     private fun runFinalStageVerification() {
+        if (!finalVerificationInFlight.compareAndSet(false, true)) return
         releaseCameraResources()
         uiHandler.post {
             actionBtn.visibility = View.GONE
@@ -1512,6 +1655,8 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
         val reqCount = flowState.totalChallengeCount
         val refFile = bestRefFile
         if (refFile == null || !refFile.exists() || capturedBundles.size != reqCount) {
+            finalVerificationInFlight.set(false)
+            capturingChallengeInFlight.set(false)
             val err = "Missing reference or directional frames"
             flowState.markFailed(err)
             persistProofVerdict(false, err)
@@ -1524,388 +1669,516 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
             return
         }
 
-        networkExecutor?.execute {
-            // Stage 3A: Deterministic Multi-Frame Consistency & Registered-User Identity Authentication FIRST
-            // (Gemma/Gemini is supplementary only and can NEVER approve or override face identity).
-            flowState.onConsistencyStarted()
-            uiHandler.post { updateUiFromState() }
-            val consistencyResult = WakeUpIdentityLivenessVerifier.verifySession(
-                context = this,
-                isDevMode = isDevMode,
-                scanValidMs = flowState.scanValidMs,
-                scanRequiredMs = SCAN_DURATION_MS,
-                referenceFrameId = bestRefFrameId,
-                referenceChecksum = bestRefChecksum,
-                referenceFaceScaleRatio = bestRefFaceScaleRatio,
-                challenges = capturedBundles.map { it.record }
-            )
-
-            var bioOk = true
-            var bioFailureMsg = ""
-            var bioReasonCode = "FACE_IDENTITY_MATCHED"
-            var bioRetryHint = ""
-            val probeBitmaps = mutableListOf<Bitmap>()
-            val probeHashes = mutableListOf<String>()
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            taskKey = "wakeup_final_verify_$sessionId",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             try {
-                android.graphics.BitmapFactory.decodeFile(refFile.absolutePath)?.let {
-                    probeBitmaps.add(it)
-                    probeHashes.add(bestRefChecksum)
-                }
-                capturedBundles.forEach { b ->
-                    android.graphics.BitmapFactory.decodeFile(b.file.absolutePath)?.let {
-                        probeBitmaps.add(it)
-                        probeHashes.add(b.record.checksumSha256)
-                    }
-                }
-                val bioRes = FaceBiometricEngine.verifyWakeUpSession(
+                // Stage 3A: Deterministic Multi-Frame Consistency & Registered-User Identity Authentication FIRST
+                // (Gemma/Gemini is supplementary only and can NEVER approve or override face identity).
+                flowState.onConsistencyStarted()
+                uiHandler.post { updateUiFromState() }
+                val consistencyResult = WakeUpIdentityLivenessVerifier.verifySession(
                     context = this,
-                    frameBitmaps = probeBitmaps,
-                    previousSha256s = probeHashes,
-                    requireMotionVariation = true
+                    isDevMode = isDevMode,
+                    scanValidMs = flowState.scanValidMs,
+                    scanRequiredMs = SCAN_DURATION_MS,
+                    referenceFrameId = bestRefFrameId,
+                    referenceChecksum = bestRefChecksum,
+                    referenceFaceScaleRatio = bestRefFaceScaleRatio,
+                    challenges = capturedBundles.map { it.record }
                 )
+
+                var bioOk = true
+                var bioFailureMsg = ""
+                var bioReasonCode = "FACE_IDENTITY_MATCHED"
+                var bioRetryHint = ""
+                val bioRes = ResourceAwareTaskCoordinator.runWithCpuHeavyPermit(
+                    priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE,
+                    timeoutMs = 20_000L
+                ) {
+                    val probeBitmaps = mutableListOf<Bitmap>()
+                    val probeHashes = mutableListOf<String>()
+                    try {
+                        ImageDecodeOptimizer.decodeSampledForInferenceBlocking(refFile, maxDim = 640)?.let {
+                            probeBitmaps.add(it)
+                            probeHashes.add(bestRefChecksum)
+                        }
+                        capturedBundles.forEach { b ->
+                            ImageDecodeOptimizer.decodeSampledForInferenceBlocking(b.file, maxDim = 640)?.let {
+                                probeBitmaps.add(it)
+                                probeHashes.add(b.record.checksumSha256)
+                            }
+                        }
+                        FaceBiometricEngine.verifyWakeUpSession(
+                            context = this,
+                            frameBitmaps = probeBitmaps,
+                            previousSha256s = probeHashes,
+                            requireMotionVariation = true
+                        )
+                    } finally {
+                        probeBitmaps.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
+                    }
+                } ?: FaceBiometricEngine.VerificationResult(
+                    verdict = PresentationAttackRules.SpoofVerdict.NEEDS_RETRY,
+                    matched = false,
+                    reasonCode = "BIOMETRIC_BUSY",
+                    userMessage = "Biometric verifier busy. Please retry.",
+                    flags = listOf("BUSY")
+                )
+
                 if (!bioRes.matched || bioRes.verdict != PresentationAttackRules.SpoofVerdict.APPROVED) {
                     bioOk = false
                     bioFailureMsg = bioRes.userMessage
                     bioReasonCode = bioRes.reasonCode
                     bioRetryHint = bioRes.retryInstruction
                 }
-            } finally {
-                probeBitmaps.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
-            }
-            flowState.onConsistencyEvaluated(
-                consistencyResult.passed && bioOk,
-                if (!bioOk) "$bioReasonCode: $bioFailureMsg ${if (bioRetryHint.isNotBlank()) "($bioRetryHint)" else ""}".trim()
-                else consistencyResult.reasons.joinToString("; ")
-            )
 
-            if (!consistencyResult.passed || !bioOk) {
-                val failureMsg = if (!bioOk) {
-                    val cooldownMs = WakeUpSecurityPolicy.recordFailure(this, bioReasonCode)
-                    val base = "$bioReasonCode: $bioFailureMsg"
-                    val withHint = if (bioRetryHint.isNotBlank()) "$base $bioRetryHint" else base
-                    if (cooldownMs > 0L) "$withHint Security cooldown (${((cooldownMs + 999L) / 1000L).toInt()}s)." else withHint
+                flowState.onConsistencyEvaluated(
+                    consistencyResult.passed && bioOk,
+                    if (!bioOk) "$bioReasonCode: $bioFailureMsg ${if (bioRetryHint.isNotBlank()) "($bioRetryHint)" else ""}".trim()
+                    else consistencyResult.reasons.joinToString("; ")
+                )
+
+                if (!consistencyResult.passed || !bioOk) {
+                    val failureMsg = if (!bioOk) {
+                        val cooldownMs = WakeUpSecurityPolicy.recordFailure(this, bioReasonCode)
+                        val base = "$bioReasonCode: $bioFailureMsg"
+                        val withHint = if (bioRetryHint.isNotBlank()) "$base $bioRetryHint" else base
+                        if (cooldownMs > 0L) "$withHint Security cooldown (${((cooldownMs + 999L) / 1000L).toInt()}s)." else withHint
+                    } else {
+                        FaceTemplateStore.recordVerificationAudit(this, passed = false, reasonCode = "MULTI_FRAME_CONSISTENCY_FAILED")
+                        "Multi-frame consistency failed: ${consistencyResult.reasons.joinToString("; ")}"
+                    }
+                    flowState.markFailed(failureMsg)
+                    persistProofVerdict(false, failureMsg)
+                    uiHandler.post {
+                        actionBtn.visibility = View.VISIBLE
+                        actionBtn.text = "Retry Wake-Up Verification"
+                        actionBtn.setOnClickListener { recreate() }
+                        updateUiFromState()
+                    }
+                    return@executeNetworkOrUpload
+                }
+
+                // Stage 3B: Durable Evidence Preservation, Upload Acknowledgement & Supplementary Gemma/Vision Quality Analysis
+                flowState.onUploadStarted()
+                uiHandler.post { updateUiFromState() }
+                val hasNetwork = HardwareDeviceVerifier.isNetworkOrWifiAvailable(this)
+                val uploadedPairs = mutableListOf<Pair<WakeUpGeminiVisionClient.ChallengeAnalysisRequest, WakeUpGeminiVisionClient.EvidenceUploadResult>>()
+                for (bundle in capturedBundles) {
+                    val dur = bundle.durableRecord ?: WakeUpSubmissionCoordinator.preserveCapturedPhoto(
+                        filesDir = filesDir,
+                        date = verificationDate,
+                        accountId = currentAccountId(),
+                        sessionId = sessionId,
+                        direction = bundle.record.direction.name,
+                        imageBytes = bundle.file.readBytes(),
+                        isDemoMode = isDevMode
+                    )
+                    if (!isDevMode) {
+                        runCatching {
+                            PersistentUploadQueueManager.enqueueSubmission(
+                                context = applicationContext,
+                                db = db,
+                                submissionId = dur.submissionId,
+                                activityId = "act_wakeup_$verificationDate",
+                                taskType = "WAKE_UP_HEAD_POSE_CHALLENGE",
+                                date = verificationDate,
+                                category = "WAKE_UP",
+                                description = "Wake-Up Head-Pose Challenge ${bundle.record.direction.name}",
+                                fileBytes = ByteArray(0),
+                                fileName = bundle.file.name,
+                                existingFilePath = bundle.file.absolutePath,
+                                batchId = sessionId,
+                                evidenceId = dur.evidenceId,
+                                direction = bundle.record.direction.name,
+                                allowDerivativePreview = true,
+                                scheduleNow = false
+                            )
+                        }
+                    }
+                    val req = WakeUpGeminiVisionClient.ChallengeAnalysisRequest(
+                        verificationSessionId = sessionId,
+                        challengeId = bundle.record.challengeId,
+                        requestedDirection = bundle.record.direction,
+                        captureTimestampIso = bundle.captureTimestampIso,
+                        frameId = bundle.record.frameId,
+                        imageChecksum = bundle.record.checksumSha256,
+                        localHeadPoseResult = bundle.telemetryJson,
+                        challengeFile = bundle.file,
+                        referenceFile = refFile,
+                        referenceChecksum = bestRefChecksum,
+                        date = verificationDate,
+                        evidenceId = dur.evidenceId,
+                        submissionId = dur.submissionId
+                    )
+
+                    val existingPipe = if (!isDevMode) {
+                        EvidencePipelineRepository.withSubmissionLockBlocking(dur.submissionId) {
+                            val rec = EvidencePipelineRepository.getRecord(this, dur.submissionId)
+                            if (rec != null && rec.isReceiptConfirmed) {
+                                WakeUpSubmissionCoordinator.saveRecord(
+                                    filesDir,
+                                    dur.copy(
+                                        state = WakeUpVerificationState.SubmissionPipelineState.ANALYZING_AI,
+                                        acknowledged = true,
+                                        lastError = "",
+                                        updatedAtMs = System.currentTimeMillis()
+                                    )
+                                )
+                            }
+                            rec
+                        }
+                    } else null
+                    if (existingPipe != null && existingPipe.isReceiptConfirmed) {
+                        val ackRes = WakeUpGeminiVisionClient.EvidenceUploadResult(
+                            uploaded = true,
+                            acknowledged = true,
+                            evidenceId = dur.evidenceId,
+                            submissionId = dur.submissionId,
+                            sha256 = bundle.record.checksumSha256,
+                            storagePath = existingPipe.firestoreDocRef.ifBlank { "firestore_inline/$verificationDate/${dur.evidenceId}" },
+                            targetChannel = when (existingPipe.transport.provider) {
+                                UploadProvider.FIRESTORE_INLINE -> "FIRESTORE_INLINE"
+                                UploadProvider.LOCAL_PROXY -> "LOCAL_PROXY"
+                                else -> "FIREBASE_STORAGE"
+                            }
+                        )
+                        flowState.onEvidenceUploadResult(true)
+                        flowState.onServerAcknowledged(dur.evidenceId, dur.submissionId)
+                        uploadedPairs.add(req to ackRes)
+                    } else if (hasNetwork) {
+                        flowState.onAwaitingServerAck()
+                        uiHandler.post { updateUiFromState() }
+                        var capturedAckResult = WakeUpGeminiVisionClient.EvidenceUploadResult(uploaded = false, acknowledged = false)
+                        val updatedDur = WakeUpSubmissionCoordinator.uploadWithAcknowledgement(filesDir, dur) {
+                            capturedAckResult = WakeUpGeminiVisionClient.uploadChallengeEvidence(this, req)
+                            capturedAckResult
+                        }
+                        val isAcked = updatedDur.acknowledged && capturedAckResult.uploaded && capturedAckResult.acknowledged
+                        flowState.onEvidenceUploadResult(isAcked)
+                        if (isAcked) {
+                            flowState.onServerAcknowledged(updatedDur.evidenceId, updatedDur.submissionId)
+                        } else {
+                            flowState.onUploadRetryPending(updatedDur.lastError)
+                            if (!isDevMode) {
+                                EvidenceProcessingManager.enqueueWorkManagerJob(applicationContext, dur.submissionId, replaceExisting = false)
+                            }
+                        }
+                        uploadedPairs.add(req to capturedAckResult)
+                    } else {
+                        if (!isDevMode) {
+                            EvidenceProcessingManager.enqueueWorkManagerJob(applicationContext, dur.submissionId, replaceExisting = false)
+                        }
+                        flowState.onEvidenceUploadResult(false)
+                        flowState.onUploadRetryPending("Offline — queued for background upload")
+                        uploadedPairs.add(
+                            req to WakeUpGeminiVisionClient.EvidenceUploadResult(
+                                uploaded = false,
+                                acknowledged = false,
+                                evidenceId = dur.evidenceId,
+                                submissionId = dur.submissionId,
+                                retryPending = true,
+                                error = "Offline — queued for background upload"
+                            )
+                        )
+                    }
+                    uiHandler.post { updateUiFromState() }
+                }
+
+                if (flowState.canStartGeminiAnalysis()) {
+                    flowState.onAnalyzingAiStarted()
+                    flowState.onGeminiBatchStarted()
+                    uiHandler.post { updateUiFromState() }
+                    for ((req, upRes) in uploadedPairs) {
+                        val lockSubId = upRes.submissionId.ifBlank {
+                            req.submissionId.ifBlank { "${req.verificationSessionId}_${req.challengeId}" }
+                        }
+                        val res = EvidencePipelineRepository.withSubmissionLockBlocking(lockSubId) {
+                            val existingRec = EvidencePipelineRepository.getRecord(this, lockSubId)
+                            val alreadyAnalyzed = existingRec?.aiJob?.processingState == AiAnalysisJobRecord.STATE_COMPLETED &&
+                                existingRec.queueState in setOf(
+                                    PersistentUploadQueueManager.States.APPROVED,
+                                    PersistentUploadQueueManager.States.REJECTED,
+                                    PersistentUploadQueueManager.States.MANUAL_REVIEW,
+                                    PersistentUploadQueueManager.States.COMPLETED
+                                )
+                            if (alreadyAnalyzed && existingRec != null) {
+                                val verdict = when (existingRec.queueState) {
+                                    PersistentUploadQueueManager.States.APPROVED,
+                                    PersistentUploadQueueManager.States.COMPLETED -> WakeUpGeminiVisionClient.Verdict.APPROVED
+                                    PersistentUploadQueueManager.States.REJECTED -> WakeUpGeminiVisionClient.Verdict.REJECTED
+                                    else -> WakeUpGeminiVisionClient.Verdict.NEEDS_REVIEW
+                                }
+                                WakeUpGeminiVisionClient.ChallengeAnalysisResult(
+                                    verdict = verdict,
+                                    confidence = 1.0,
+                                    explanation = existingRec.aiJob?.errorMessage?.ifBlank { "Analyzed by background pipeline" }
+                                        ?: "Analyzed by background pipeline",
+                                    storagePath = upRes.storagePath,
+                                    uploaded = true,
+                                    challengeDirection = req.requestedDirection.name
+                                )
+                            } else {
+                                ResourceAwareTaskCoordinator.runWithCpuHeavyPermit(
+                                    priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE,
+                                    timeoutMs = 25_000L
+                                ) {
+                                    WakeUpGeminiVisionClient.analyzeUploadedChallenge(this, req, upRes)
+                                } ?: WakeUpGeminiVisionClient.ChallengeAnalysisResult(
+                                    verdict = WakeUpGeminiVisionClient.Verdict.PENDING_OFFLINE,
+                                    confidence = 0.0,
+                                    explanation = "Vision processor busy; queued for background analysis",
+                                    storagePath = upRes.storagePath,
+                                    uploaded = true
+                                )
+                            }
+                        }
+                        geminiResults[req.challengeId] = res
+                        flowState.onGeminiChallengeResult(res)
+                        uiHandler.post { updateUiFromState() }
+                    }
                 } else {
-                    FaceTemplateStore.recordVerificationAudit(this, passed = false, reasonCode = "MULTI_FRAME_CONSISTENCY_FAILED")
-                    "Multi-frame consistency failed: ${consistencyResult.reasons.joinToString("; ")}"
+                    flowState.onGemmaAnalysisPending()
+                    uiHandler.post { updateUiFromState() }
                 }
-                flowState.markFailed(failureMsg)
-                persistProofVerdict(false, failureMsg)
-                uiHandler.post {
-                    actionBtn.visibility = View.VISIBLE
-                    actionBtn.text = "Retry Wake-Up Verification"
-                    actionBtn.setOnClickListener { recreate() }
-                    updateUiFromState()
-                }
-                return@execute
-            }
 
-            // Stage 3B: Durable Evidence Preservation, Upload Acknowledgement & Supplementary Gemma/Vision Quality Analysis
-            flowState.onUploadStarted()
-            uiHandler.post { updateUiFromState() }
-            val uploadedPairs = mutableListOf<Pair<WakeUpGeminiVisionClient.ChallengeAnalysisRequest, WakeUpGeminiVisionClient.EvidenceUploadResult>>()
-            for (bundle in capturedBundles) {
-                val dur = bundle.durableRecord ?: WakeUpSubmissionCoordinator.preserveCapturedPhoto(
+                val anyOfflineOrPending = !flowState.canStartGeminiAnalysis() ||
+                    geminiResults.values.any { it.verdict == WakeUpGeminiVisionClient.Verdict.PENDING_OFFLINE }
+                val failedChallenges = geminiResults.entries.filter {
+                    it.value.verdict == WakeUpGeminiVisionClient.Verdict.REJECTED ||
+                        it.value.verdict == WakeUpGeminiVisionClient.Verdict.NEEDS_RETRY
+                }
+
+                // Explicit visual quality/anti-spoof rejection from Gemma still rejects cleanly
+                if (failedChallenges.isNotEmpty()) {
+                    val fc = failedChallenges.first()
+                    FaceTemplateStore.recordVerificationAudit(this, passed = false, reasonCode = "GEMMA_QUALITY_RETRY")
+                    val err = "Supplementary Gemma quality check (${fc.key}): ${fc.value.explanation}"
+                    capturedBundles.forEach { b ->
+                        b.durableRecord?.let { dur ->
+                            WakeUpSubmissionCoordinator.applyValidationAndReconcilePoints(
+                                filesDir = filesDir,
+                                record = dur,
+                                validationStatus = "REJECTED",
+                                rejectionReason = err
+                            ) { ProofAwardLedger.WakeUpCreditReconciliationResult(success = false, status = "REJECTED", transactionVerified = false) }
+                        }
+                    }
+                    flowState.onSubmissionRejected(err)
+                    persistProofVerdict(false, err)
+                    uiHandler.post {
+                        actionBtn.visibility = View.VISIBLE
+                        actionBtn.text = "Retry Wake-Up Verification"
+                        actionBtn.setOnClickListener { recreate() }
+                        updateUiFromState()
+                    }
+                    return@executeNetworkOrUpload
+                }
+
+                val approvedCount = geminiResults.values.count { it.verdict == WakeUpGeminiVisionClient.Verdict.APPROVED }
+                val gemmaAnalysisState = when {
+                    !flowState.canStartGeminiAnalysis() -> "PENDING_MODEL"
+                    approvedCount >= reqCount -> "COMPLETED"
+                    anyOfflineOrPending -> "PENDING_MODEL"
+                    else -> "PENDING_MODEL"
+                }
+                val syncStatus = if (flowState.canStartGeminiAnalysis()) "SYNCED" else "QUEUED_UPLOAD"
+
+                val refBytes = refFile.readBytes()
+                val challengeJsonArr = JSONArray()
+                capturedBundles.forEach { b ->
+                    val c = b.record
+                    val g = geminiResults[c.challengeId]
+                    challengeJsonArr.put(JSONObject().apply {
+                        put("challenge_id", c.challengeId)
+                        put("verification_session_id", sessionId)
+                        put("direction", c.direction.name)
+                        put("frame_id", c.frameId)
+                        put("captured_at_ms", c.capturedAtMs)
+                        put("checksum_sha256", c.checksumSha256)
+                        put("yaw_deg", c.yawDeg)
+                        put("pitch_deg", c.pitchDeg)
+                        put("roll_deg", c.rollDeg)
+                        put("base_yaw_deg", c.baseYawDeg)
+                        put("base_pitch_deg", c.basePitchDeg)
+                        put("relative_yaw_deg", c.relativeYawDeg)
+                        put("relative_pitch_deg", c.relativePitchDeg)
+                        put("gemini_verdict", g?.verdict?.name ?: "PENDING_UPLOAD")
+                        put("gemini_confidence", g?.confidence ?: 0.0)
+                        put("storage_path", g?.storagePath ?: "")
+                    })
+                }
+
+                val ratio = if (flowState.totalSamples > 0) flowState.validSamples.toDouble() / flowState.totalSamples else 1.0
+                val metadata = JSONObject().apply {
+                    put("policy_version", WakeUpCameraPolicy.VERSION)
+                    put("scan_mode", "HEAD_POSE_10S_4DIR")
+                    put("verification_session_id", sessionId)
+                    put("is_demo_mode", isDevMode)
+                    put("session_state", "PASSED")
+                    put("duration_ms", flowState.scanValidMs)
+                    put("valid_duration_ms", flowState.scanValidMs)
+                    put("total_samples", flowState.totalSamples)
+                    put("valid_samples", flowState.validSamples)
+                    put("unique_frames", flowState.totalSamples)
+                    put("valid_sample_ratio", ratio)
+                    put("first_frame_elapsed_ms", flowState.firstFrameElapsedMs)
+                    put("last_frame_elapsed_ms", flowState.lastFrameElapsedMs)
+                    put("accepted_elapsed_ms", flowState.lastFrameElapsedMs)
+                    put("final_frame_valid", true)
+                    put("stable_face", true)
+                    put("face_detected", true)
+                    put("eyes_detected", true)
+                    put("lighting_ok", true)
+                    put("head_pose_ok", true)
+                    put("calibration_baseline", JSONObject().apply {
+                        put("yaw_deg", baseline.baseYawDeg)
+                        put("pitch_deg", baseline.basePitchDeg)
+                        put("roll_deg", baseline.baseRollDeg)
+                        put("samples", baseline.sampleCount)
+                    })
+                    put("reference_checksum", bestRefChecksum)
+                    put("challenges", challengeJsonArr)
+                    put("consistency_status", consistencyResult.status)
+                    put("unique_challenge_frames", consistencyResult.uniqueFrameCount)
+                    put("identity_verified", bioOk)
+                    put("identity_model", FaceDescriptorRules.MODEL_NAME)
+                    put("identity_user_id", FaceTemplateStore.currentUserId(this@WakeUpVerificationActivity))
+                    put("registered_template_id", FaceTemplateStore.getPublicStatus(this@WakeUpVerificationActivity).templateId)
+                    put("diagnostic_stage", if (gemmaAnalysisState == "COMPLETED") "VERIFICATION_COMPLETE" else "GEMMA_ANALYSIS_PENDING")
+                    put("gemma_analysis_status", gemmaAnalysisState)
+                    put("sync_status", syncStatus)
+                    put("detection_mode", "CAMERAX_MLKIT_HEAD_POSE_10S_4DIR_V3")
+                    put("verified_at_ms", System.currentTimeMillis())
+                }
+
+                val savedFile = db.completeCameraStep(verificationDate, isDevMode, refBytes, metadata)
+                val flow = db.getWakeUpFlowStatus(verificationDate, isDevMode)
+                val committed = savedFile.isFile && flow.optBoolean("step1_camera", false)
+                val errMsg = db.getWakeConfig("camera_save_error", verificationDate, isDevMode, "Validation failed")
+                val primaryDurable = bestRefDurableRecord ?: capturedBundles.firstOrNull()?.durableRecord
+                if (!committed) {
+                    persistProofVerdict(false, errMsg)
+                    flowState.onVerificationCommitted(false, errMsg)
+                    uiHandler.post {
+                        actionBtn.visibility = View.VISIBLE
+                        actionBtn.text = "✗ Proof Not Validated · Retry"
+                        actionBtn.setOnClickListener { recreate() }
+                        updateUiFromState()
+                    }
+                    return@executeNetworkOrUpload
+                }
+
+                if (isDevMode) {
+                    WakeUpSecurityPolicy.recordSuccess(this, "WAKEUP_REGISTERED_USER_VERIFIED")
+                    persistProofVerdict(true, "Demo wake-up verification validated (0 points)")
+                    flowState.onVerificationCommitted(true, "")
+                    uiHandler.post {
+                        actionBtn.visibility = View.VISIBLE
+                        actionBtn.text = "✓ Demo Proof Validated · Continue"
+                        actionBtn.setOnClickListener {
+                            setResult(RESULT_OK, Intent().putExtra(EXTRA_VERIFIED, true))
+                            finish()
+                        }
+                        updateUiFromState()
+                    }
+                    return@executeNetworkOrUpload
+                }
+
+                // Offline / awaiting backend acknowledgement:
+                // Record local capture completion WITHOUT awarding unverified points prematurely,
+                // keep original files until BACKEND_ACKNOWLEDGED, and let EvidenceUploadWorker +
+                // post-ack reconciliation run Gemini/Gemma & points credit once acked.
+                if (!flowState.canStartGeminiAnalysis()) {
+                    capturedBundles.forEach { b ->
+                        b.durableRecord?.let { dur ->
+                            EvidenceProcessingManager.enqueueWorkManagerJob(applicationContext, dur.submissionId, replaceExisting = false)
+                        }
+                    }
+                    WakeUpSecurityPolicy.recordSuccess(this, "WAKEUP_LOCAL_BIOMETRIC_VERIFIED_QUEUED_UPLOAD")
+                    flowState.onLocalCaptureCompletedQueuedForUpload("Queued for background upload")
+                    val queuedSummary = "${flowState.capturedCount}/$reqCount captured · ${flowState.uploadedCount}/$reqCount uploaded (Queued for background upload)"
+                    db.setWakeConfig("camera_proof_verdict", verificationDate, false, "QUEUED_UPLOAD")
+                    db.setWakeConfig("camera_proof_reason", verificationDate, false, queuedSummary)
+                    uiHandler.post {
+                        releaseCameraResources()
+                        actionBtn.visibility = View.VISIBLE
+                        actionBtn.text = "✓ Done · Uploading in Background"
+                        actionBtn.setOnClickListener {
+                            setResult(RESULT_OK, Intent().putExtra(EXTRA_VERIFIED, true))
+                            finish()
+                        }
+                        updateUiFromState()
+                    }
+                    return@executeNetworkOrUpload
+                }
+
+                // Auto-submit complete wake-up verification cleanly (earbuds/song optional)
+                runCatching { db.finalizeWakeUpVerification(verificationDate, false) }
+                val fallbackDurable = primaryDurable ?: WakeUpSubmissionCoordinator.preserveCapturedPhoto(
                     filesDir = filesDir,
                     date = verificationDate,
                     accountId = currentAccountId(),
                     sessionId = sessionId,
-                    direction = bundle.record.direction.name,
-                    imageBytes = bundle.file.readBytes(),
-                    isDemoMode = isDevMode
+                    direction = "REFERENCE",
+                    imageBytes = refBytes,
+                    isDemoMode = false
                 )
-                val req = WakeUpGeminiVisionClient.ChallengeAnalysisRequest(
-                    verificationSessionId = sessionId,
-                    challengeId = bundle.record.challengeId,
-                    requestedDirection = bundle.record.direction,
-                    captureTimestampIso = bundle.captureTimestampIso,
-                    frameId = bundle.record.frameId,
-                    imageChecksum = bundle.record.checksumSha256,
-                    localHeadPoseResult = bundle.telemetryJson,
-                    challengeFile = bundle.file,
-                    referenceFile = refFile,
-                    referenceChecksum = bestRefChecksum,
-                    date = verificationDate,
-                    evidenceId = dur.evidenceId,
-                    submissionId = dur.submissionId
+                val wakeRewardPts = WakeUpRewardPolicy.evaluateForVerifiedTimestamp(
+                    verifiedCompletionEpochMs = db.authoritativeNowMs(),
+                    accountId = fallbackDurable.accountId,
+                    timeZone = java.util.TimeZone.getTimeZone(db.scheduleTimezone(verificationDate))
+                ).pointsAwarded
+                val reconciled = WakeUpSubmissionCoordinator.reconcileApprovedWakeUpWithContext(
+                    context = this,
+                    record = fallbackDurable,
+                    points = wakeRewardPts,
+                    completedAtIso = db.nowIso()
                 )
-                flowState.onAwaitingServerAck()
-                uiHandler.post { updateUiFromState() }
-                var capturedAckResult = WakeUpGeminiVisionClient.EvidenceUploadResult(uploaded = false, acknowledged = false)
-                val updatedDur = WakeUpSubmissionCoordinator.uploadWithAcknowledgement(filesDir, dur) {
-                    capturedAckResult = WakeUpGeminiVisionClient.uploadChallengeEvidence(this, req)
-                    capturedAckResult
-                }
-                val isAcked = updatedDur.acknowledged && capturedAckResult.uploaded && capturedAckResult.acknowledged
-                flowState.onEvidenceUploadResult(isAcked)
-                if (isAcked) {
-                    flowState.onServerAcknowledged(updatedDur.evidenceId, updatedDur.submissionId)
+                val ledgerVerified = reconciled != null &&
+                    reconciled.state == WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED &&
+                    reconciled.transactionId.isNotBlank()
+
+                if (ledgerVerified && reconciled != null) {
+                    WakeUpSecurityPolicy.recordSuccess(this, "WAKEUP_REGISTERED_USER_VERIFIED")
+                    val gemmaNote = if (gemmaAnalysisState == "COMPLETED") "Gemma Vision approved" else "Biometric + 10s scan passed (Gemma: $gemmaAnalysisState)"
+                    persistProofVerdict(
+                        true,
+                        "Registered face identity (${FaceTemplateStore.currentUserId(this)}) & eye scan passed · $gemmaNote · +${reconciled.pointsAwarded} pts (tx=${reconciled.transactionId})"
+                    )
+                    flowState.onPointsCreditedAndVerified(reconciled.transactionId, reconciled.pointsAwarded)
+                    uiHandler.post {
+                        actionBtn.visibility = View.VISIBLE
+                        actionBtn.text = "✓ Approved & +${reconciled.pointsAwarded} pts Credited · Continue"
+                        actionBtn.setOnClickListener {
+                            setResult(RESULT_OK, Intent().putExtra(EXTRA_VERIFIED, true))
+                            finish()
+                        }
+                        updateUiFromState()
+                    }
                 } else {
-                    flowState.onUploadRetryPending(updatedDur.lastError)
-                }
-                uploadedPairs.add(req to capturedAckResult)
-                uiHandler.post { updateUiFromState() }
-            }
-
-            if (flowState.canStartGeminiAnalysis()) {
-                flowState.onAnalyzingAiStarted()
-                flowState.onGeminiBatchStarted()
-                uiHandler.post { updateUiFromState() }
-                for ((req, upRes) in uploadedPairs) {
-                    val lockSubId = upRes.submissionId.ifBlank {
-                        req.submissionId.ifBlank { "${req.verificationSessionId}_${req.challengeId}" }
-                    }
-                    val res = EvidencePipelineRepository.withSubmissionLockBlocking(lockSubId) {
-                        val existingRec = EvidencePipelineRepository.getRecord(this, lockSubId)
-                        val alreadyAnalyzed = existingRec?.aiJob?.processingState == AiAnalysisJobRecord.STATE_COMPLETED &&
-                            existingRec.queueState in setOf(
-                                PersistentUploadQueueManager.States.APPROVED,
-                                PersistentUploadQueueManager.States.REJECTED,
-                                PersistentUploadQueueManager.States.MANUAL_REVIEW,
-                                PersistentUploadQueueManager.States.COMPLETED
-                            )
-                        if (alreadyAnalyzed && existingRec != null) {
-                            val verdict = when (existingRec.queueState) {
-                                PersistentUploadQueueManager.States.APPROVED,
-                                PersistentUploadQueueManager.States.COMPLETED -> WakeUpGeminiVisionClient.Verdict.APPROVED
-                                PersistentUploadQueueManager.States.REJECTED -> WakeUpGeminiVisionClient.Verdict.REJECTED
-                                else -> WakeUpGeminiVisionClient.Verdict.NEEDS_REVIEW
+                    val recErr = reconciled?.lastError?.ifBlank { "Points ledger transaction could not be verified" }
+                        ?: "Points ledger reconciliation unavailable"
+                    persistProofVerdict(false, "POINTS_CREDIT_RECONCILIATION_ERROR: $recErr")
+                    flowState.onPointsCreditReconciliationError(recErr)
+                    uiHandler.post {
+                        actionBtn.visibility = View.VISIBLE
+                        actionBtn.text = WakeUpSubmissionCoordinator.RECOVERY_ACTION_RETRY_POINTS
+                        actionBtn.setOnClickListener {
+                            if (reconciled != null) {
+                                retryPersistedPointsCredit(reconciled)
+                            } else {
+                                runFinalStageVerification()
                             }
-                            WakeUpGeminiVisionClient.ChallengeAnalysisResult(
-                                verdict = verdict,
-                                confidence = 1.0,
-                                explanation = existingRec.aiJob?.errorMessage?.ifBlank { "Analyzed by background pipeline" }
-                                    ?: "Analyzed by background pipeline",
-                                storagePath = upRes.storagePath,
-                                uploaded = true,
-                                challengeDirection = req.requestedDirection.name
-                            )
-                        } else {
-                            WakeUpGeminiVisionClient.analyzeUploadedChallenge(this, req, upRes)
                         }
-                    }
-                    geminiResults[req.challengeId] = res
-                    flowState.onGeminiChallengeResult(res)
-                    uiHandler.post { updateUiFromState() }
-                }
-            } else {
-                flowState.onGemmaAnalysisPending()
-                uiHandler.post { updateUiFromState() }
-            }
-
-            val anyOfflineOrPending = !flowState.canStartGeminiAnalysis() ||
-                geminiResults.values.any { it.verdict == WakeUpGeminiVisionClient.Verdict.PENDING_OFFLINE }
-            val failedChallenges = geminiResults.entries.filter {
-                it.value.verdict == WakeUpGeminiVisionClient.Verdict.REJECTED ||
-                    it.value.verdict == WakeUpGeminiVisionClient.Verdict.NEEDS_RETRY
-            }
-
-            // Explicit visual quality/anti-spoof rejection from Gemma still rejects cleanly
-            if (failedChallenges.isNotEmpty()) {
-                val fc = failedChallenges.first()
-                FaceTemplateStore.recordVerificationAudit(this, passed = false, reasonCode = "GEMMA_QUALITY_RETRY")
-                val err = "Supplementary Gemma quality check (${fc.key}): ${fc.value.explanation}"
-                capturedBundles.forEach { b ->
-                    b.durableRecord?.let { dur ->
-                        WakeUpSubmissionCoordinator.applyValidationAndReconcilePoints(
-                            filesDir = filesDir,
-                            record = dur,
-                            validationStatus = "REJECTED",
-                            rejectionReason = err
-                        ) { ProofAwardLedger.WakeUpCreditReconciliationResult(success = false, status = "REJECTED", transactionVerified = false) }
+                        updateUiFromState()
                     }
                 }
-                flowState.onSubmissionRejected(err)
-                persistProofVerdict(false, err)
-                uiHandler.post {
-                    actionBtn.visibility = View.VISIBLE
-                    actionBtn.text = "Retry Wake-Up Verification"
-                    actionBtn.setOnClickListener { recreate() }
-                    updateUiFromState()
-                }
-                return@execute
-            }
-
-            // If uploads were not acknowledged by backend, keep RETRY_PENDING and never claim points awarded
-            if (!flowState.canStartGeminiAnalysis()) {
-                val retryMsg = "Evidence preserved locally in wakeup_evidence/; upload retry pending backend acknowledgement."
-                flowState.onUploadRetryPending(retryMsg)
-                persistProofVerdict(false, retryMsg)
-                uiHandler.post {
-                    actionBtn.visibility = View.VISIBLE
-                    actionBtn.text = "Retry Upload"
-                    actionBtn.setOnClickListener { runFinalStageVerification() }
-                    updateUiFromState()
-                }
-                return@execute
-            }
-
-            val approvedCount = geminiResults.values.count { it.verdict == WakeUpGeminiVisionClient.Verdict.APPROVED }
-            val gemmaAnalysisState = when {
-                approvedCount >= reqCount -> "COMPLETED"
-                anyOfflineOrPending -> "PENDING_MODEL"
-                else -> "PENDING_MODEL"
-            }
-
-            val refBytes = refFile.readBytes()
-            val challengeJsonArr = JSONArray()
-            capturedBundles.forEach { b ->
-                val c = b.record
-                val g = geminiResults[c.challengeId]
-                challengeJsonArr.put(JSONObject().apply {
-                    put("challenge_id", c.challengeId)
-                    put("verification_session_id", sessionId)
-                    put("direction", c.direction.name)
-                    put("frame_id", c.frameId)
-                    put("captured_at_ms", c.capturedAtMs)
-                    put("checksum_sha256", c.checksumSha256)
-                    put("yaw_deg", c.yawDeg)
-                    put("pitch_deg", c.pitchDeg)
-                    put("roll_deg", c.rollDeg)
-                    put("base_yaw_deg", c.baseYawDeg)
-                    put("base_pitch_deg", c.basePitchDeg)
-                    put("relative_yaw_deg", c.relativeYawDeg)
-                    put("relative_pitch_deg", c.relativePitchDeg)
-                    put("gemini_verdict", g?.verdict?.name ?: "UNKNOWN")
-                    put("gemini_confidence", g?.confidence ?: 0.0)
-                    put("storage_path", g?.storagePath ?: "")
-                })
-            }
-
-            val ratio = if (flowState.totalSamples > 0) flowState.validSamples.toDouble() / flowState.totalSamples else 1.0
-            val metadata = JSONObject().apply {
-                put("policy_version", WakeUpCameraPolicy.VERSION)
-                put("scan_mode", "HEAD_POSE_10S_4DIR")
-                put("verification_session_id", sessionId)
-                put("is_demo_mode", isDevMode)
-                put("session_state", "PASSED")
-                put("duration_ms", flowState.scanValidMs)
-                put("valid_duration_ms", flowState.scanValidMs)
-                put("total_samples", flowState.totalSamples)
-                put("valid_samples", flowState.validSamples)
-                put("unique_frames", flowState.totalSamples)
-                put("valid_sample_ratio", ratio)
-                put("first_frame_elapsed_ms", flowState.firstFrameElapsedMs)
-                put("last_frame_elapsed_ms", flowState.lastFrameElapsedMs)
-                put("accepted_elapsed_ms", flowState.lastFrameElapsedMs)
-                put("final_frame_valid", true)
-                put("stable_face", true)
-                put("face_detected", true)
-                put("eyes_detected", true)
-                put("lighting_ok", true)
-                put("head_pose_ok", true)
-                put("calibration_baseline", JSONObject().apply {
-                    put("yaw_deg", baseline.baseYawDeg)
-                    put("pitch_deg", baseline.basePitchDeg)
-                    put("roll_deg", baseline.baseRollDeg)
-                    put("samples", baseline.sampleCount)
-                })
-                put("reference_checksum", bestRefChecksum)
-                put("challenges", challengeJsonArr)
-                put("consistency_status", consistencyResult.status)
-                put("unique_challenge_frames", consistencyResult.uniqueFrameCount)
-                put("identity_verified", bioOk)
-                put("identity_model", FaceDescriptorRules.MODEL_NAME)
-                put("identity_user_id", FaceTemplateStore.currentUserId(this@WakeUpVerificationActivity))
-                put("registered_template_id", FaceTemplateStore.getPublicStatus(this@WakeUpVerificationActivity).templateId)
-                put("diagnostic_stage", if (gemmaAnalysisState == "COMPLETED") "VERIFICATION_COMPLETE" else "GEMMA_ANALYSIS_PENDING")
-                put("gemma_analysis_status", gemmaAnalysisState)
-                put("detection_mode", "CAMERAX_MLKIT_HEAD_POSE_10S_4DIR_V3")
-                put("verified_at_ms", System.currentTimeMillis())
-            }
-
-            val savedFile = db.completeCameraStep(verificationDate, isDevMode, refBytes, metadata)
-            val flow = db.getWakeUpFlowStatus(verificationDate, isDevMode)
-            val committed = savedFile.isFile && flow.optBoolean("step1_camera", false)
-            val errMsg = db.getWakeConfig("camera_save_error", verificationDate, isDevMode, "Validation failed")
-            val primaryDurable = bestRefDurableRecord ?: capturedBundles.firstOrNull()?.durableRecord
-            if (!committed) {
-                persistProofVerdict(false, errMsg)
-                flowState.onVerificationCommitted(false, errMsg)
-                uiHandler.post {
-                    actionBtn.visibility = View.VISIBLE
-                    actionBtn.text = "✗ Proof Not Validated · Retry"
-                    actionBtn.setOnClickListener { recreate() }
-                    updateUiFromState()
-                }
-                return@execute
-            }
-
-            if (isDevMode) {
-                WakeUpSecurityPolicy.recordSuccess(this, "WAKEUP_REGISTERED_USER_VERIFIED")
-                persistProofVerdict(true, "Demo wake-up verification validated (0 points)")
-                flowState.onVerificationCommitted(true, "")
-                uiHandler.post {
-                    actionBtn.visibility = View.VISIBLE
-                    actionBtn.text = "✓ Demo Proof Validated · Continue"
-                    actionBtn.setOnClickListener {
-                        setResult(RESULT_OK, Intent().putExtra(EXTRA_VERIFIED, true))
-                        finish()
-                    }
-                    updateUiFromState()
-                }
-                return@execute
-            }
-
-            // Auto-submit complete wake-up verification cleanly (earbuds/song optional)
-            runCatching { db.finalizeWakeUpVerification(verificationDate, false) }
-            val fallbackDurable = primaryDurable ?: WakeUpSubmissionCoordinator.preserveCapturedPhoto(
-                filesDir = filesDir,
-                date = verificationDate,
-                accountId = currentAccountId(),
-                sessionId = sessionId,
-                direction = "REFERENCE",
-                imageBytes = refBytes,
-                isDemoMode = false
-            )
-            val wakeRewardPts = WakeUpRewardPolicy.evaluateForVerifiedTimestamp(
-                verifiedCompletionEpochMs = db.authoritativeNowMs(),
-                accountId = fallbackDurable.accountId,
-                timeZone = java.util.TimeZone.getTimeZone(db.scheduleTimezone(verificationDate))
-            ).pointsAwarded
-            val reconciled = WakeUpSubmissionCoordinator.reconcileApprovedWakeUpWithContext(
-                context = this,
-                record = fallbackDurable,
-                points = wakeRewardPts,
-                completedAtIso = db.nowIso()
-            )
-            val ledgerVerified = reconciled != null &&
-                reconciled.state == WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED &&
-                reconciled.transactionId.isNotBlank()
-
-            if (ledgerVerified && reconciled != null) {
-                WakeUpSecurityPolicy.recordSuccess(this, "WAKEUP_REGISTERED_USER_VERIFIED")
-                val gemmaNote = if (gemmaAnalysisState == "COMPLETED") "Gemma Vision approved" else "Biometric + 10s scan passed (Gemma: $gemmaAnalysisState)"
-                persistProofVerdict(
-                    true,
-                    "Registered face identity (${FaceTemplateStore.currentUserId(this)}) & eye scan passed · $gemmaNote · +${reconciled.pointsAwarded} pts (tx=${reconciled.transactionId})"
-                )
-                flowState.onPointsCreditedAndVerified(reconciled.transactionId, reconciled.pointsAwarded)
-                uiHandler.post {
-                    actionBtn.visibility = View.VISIBLE
-                    actionBtn.text = "✓ Approved & +${reconciled.pointsAwarded} pts Credited · Continue"
-                    actionBtn.setOnClickListener {
-                        setResult(RESULT_OK, Intent().putExtra(EXTRA_VERIFIED, true))
-                        finish()
-                    }
-                    updateUiFromState()
-                }
-            } else {
-                val recErr = reconciled?.lastError?.ifBlank { "Points ledger transaction could not be verified" }
-                    ?: "Points ledger reconciliation unavailable"
-                persistProofVerdict(false, "POINTS_CREDIT_RECONCILIATION_ERROR: $recErr")
-                flowState.onPointsCreditReconciliationError(recErr)
-                uiHandler.post {
-                    actionBtn.visibility = View.VISIBLE
-                    actionBtn.text = WakeUpSubmissionCoordinator.RECOVERY_ACTION_RETRY_POINTS
-                    actionBtn.setOnClickListener {
-                        if (reconciled != null) {
-                            retryPersistedPointsCredit(reconciled)
-                        } else {
-                            runFinalStageVerification()
-                        }
-                    }
-                    updateUiFromState()
-                }
+            } finally {
+                finalVerificationInFlight.set(false)
+                capturingChallengeInFlight.set(false)
             }
         }
     }
@@ -1913,7 +2186,10 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
     private fun retryPersistedPointsCredit(record: WakeUpSubmissionCoordinator.DurableWakeUpSubmission) {
         actionBtn.isEnabled = false
         actionBtn.text = "Retrying Points Credit..."
-        networkExecutor?.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            taskKey = "wakeup_retry_points_${record.submissionId}",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             val wakeRewardPts = WakeUpRewardPolicy.evaluateForVerifiedTimestamp(
                 verifiedCompletionEpochMs = db.authoritativeNowMs(),
                 accountId = record.accountId,
@@ -2039,9 +2315,25 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
             WakeUpVerificationState.FlowPhase.COMPLETED -> {
                 val reqCount = flowState.totalChallengeCount
                 progressBar.progress = 100
-                directionBannerOverlay.text = if (isDevMode) "Demo Proof Validated ✓" else "$reqCount/$reqCount Directions Validated ✓"
-                guidanceBannerText.text = if (isDevMode) "Demo proof validated (non-scoring · 0 points)" else "All wake-up checks validated"
-                timerSummaryText.text = "10.0s / 10.0s"
+                if (flowState.queuedForBackgroundUpload && !isDevMode) {
+                    if (flowState.uploadedCount < reqCount) {
+                        directionBannerOverlay.text = "${flowState.capturedCount}/$reqCount Captured ✓"
+                        guidanceBannerText.text = "${flowState.capturedCount}/$reqCount captured · ${flowState.uploadedCount}/$reqCount uploaded (Queued for background upload)"
+                        timerSummaryText.text = "${flowState.uploadedCount}/$reqCount uploaded"
+                    } else if (flowState.verifiedPointsTransactionId.isBlank()) {
+                        directionBannerOverlay.text = "$reqCount/$reqCount Uploaded ✓"
+                        guidanceBannerText.text = "${flowState.capturedCount}/$reqCount captured · ${flowState.uploadedCount}/$reqCount uploaded (Awaiting AI & points settlement)"
+                        timerSummaryText.text = "$reqCount/$reqCount uploaded"
+                    } else {
+                        directionBannerOverlay.text = "$reqCount/$reqCount Directions Validated ✓"
+                        guidanceBannerText.text = "All wake-up checks validated"
+                        timerSummaryText.text = "10.0s / 10.0s"
+                    }
+                } else {
+                    directionBannerOverlay.text = if (isDevMode) "Demo Proof Validated ✓" else "$reqCount/$reqCount Directions Validated ✓"
+                    guidanceBannerText.text = if (isDevMode) "Demo proof validated (non-scoring · 0 points)" else "All wake-up checks validated"
+                    timerSummaryText.text = "10.0s / 10.0s"
+                }
             }
             WakeUpVerificationState.FlowPhase.FAILED -> {
                 directionBannerOverlay.text = "Proof Not Validated ✗"
@@ -2189,7 +2481,7 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
                 renderPipelineRecords(records)
             }
         }
-        EvidencePipelineRepository.refreshFromDb(this)
+        EvidencePipelineRepository.refreshFromDbAsync(this)
     }
 
     private fun stopPipelineObservation() {
@@ -2202,6 +2494,61 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
     private fun renderPipelineRecords(records: List<EvidencePipelineRecord>) {
         if (!::pipelineSummaryText.isInitialized || !::wakeupDiagnosticsPanel.isInitialized) return
         val trackedSubIds = capturedBundles.mapNotNull { it.durableRecord?.submissionId }.toSet()
+        if (trackedSubIds.isNotEmpty()) {
+            val prevUploaded = flowState.uploadedCount
+            flowState.syncUploadCountsFromPipeline(records, trackedSubIds)
+            if (flowState.uploadedCount != prevUploaded || flowState.queuedForBackgroundUpload) {
+                updateUiFromState()
+            }
+            if (flowState.queuedForBackgroundUpload &&
+                !isDevMode &&
+                flowState.verifiedPointsTransactionId.isBlank() &&
+                trackedSubIds.size >= flowState.totalChallengeCount
+            ) {
+                val trackedMatches = records.filter { it.submissionId in trackedSubIds }
+                val allAiDone = trackedMatches.size >= flowState.totalChallengeCount &&
+                    trackedMatches.all {
+                        it.isReceiptConfirmed &&
+                            it.queueState in setOf(
+                                PersistentUploadQueueManager.States.APPROVED,
+                                PersistentUploadQueueManager.States.COMPLETED
+                            )
+                    }
+                if (allAiDone && postAckReconcileInFlight.compareAndSet(false, true)) {
+                    ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                        taskKey = "wakeup_post_ack_settle_$sessionId",
+                        priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+                    ) {
+                        try {
+                            val settled = WakeUpSubmissionCoordinator.reconcileCompletedSessionPointsIfReady(
+                                context = applicationContext,
+                                sessionId = sessionId,
+                                date = verificationDate
+                            )
+                            if (settled != null &&
+                                settled.state == WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED &&
+                                settled.transactionId.isNotBlank()
+                            ) {
+                                uiHandler.post {
+                                    if (isFinishing || isDestroyed) return@post
+                                    flowState.onPointsCreditedAndVerified(settled.transactionId, settled.pointsAwarded)
+                                    actionBtn.visibility = View.VISIBLE
+                                    actionBtn.text = "✓ Approved & +${settled.pointsAwarded} pts Credited · Continue"
+                                    actionBtn.setOnClickListener {
+                                        setResult(RESULT_OK, Intent().putExtra(EXTRA_VERIFIED, true))
+                                        finish()
+                                    }
+                                    updateUiFromState()
+                                }
+                            }
+                        } finally {
+                            postAckReconcileInFlight.set(false)
+                        }
+                    }
+                }
+            }
+        }
+
         val matching = records.filter { rec ->
             rec.submissionId in trackedSubIds ||
                 rec.batchId == sessionId ||
@@ -2234,20 +2581,6 @@ class WakeUpVerificationActivity : Activity(), LifecycleOwner {
 
         wakeupDiagnosticsPanel.visibility = View.VISIBLE
         wakeupDiagnosticsPanel.bind(activeRec)
-    }
-
-    private fun saveFrameJpeg(bitmap: Bitmap, fileName: String): File? {
-        return try {
-            val dir = File(filesDir, "STRICTRECORDS/$verificationDate/WakeUp").apply { mkdirs() }
-            val file = File(dir, fileName)
-            FileOutputStream(file).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, fos)
-                fos.flush()
-            }
-            if (file.exists() && file.length() > 0L) file else null
-        } catch (_: Exception) {
-            null
-        }
     }
 
     private fun imageProxyToMirroredBitmap(image: ImageProxy): Bitmap {

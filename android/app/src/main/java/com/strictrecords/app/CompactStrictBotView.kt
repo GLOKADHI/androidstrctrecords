@@ -3,6 +3,7 @@
 package com.strictrecords.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -13,6 +14,7 @@ import android.graphics.RectF
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
+import java.lang.ref.WeakReference
 import kotlin.math.sin
 
 /**
@@ -47,6 +49,18 @@ class CompactStrictBotView @JvmOverloads constructor(
     private var isAnimating = false
     private var lastFrameTime = 0L
 
+    @Volatile
+    private var cachedPowerConfig: StrictRecordsPowerManager.PowerProfileConfig? = null
+    @Volatile
+    private var powerConfigRefreshedAtMs: Long = 0L
+    private var powerPrefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+
+    companion object {
+        private const val POWER_REFRESH_TTL_MS = 5_000L
+        @Volatile
+        private var cachedHeadBitmap: Bitmap? = null
+    }
+
     // Paints
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val eyeGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -55,19 +69,95 @@ class CompactStrictBotView @JvmOverloads constructor(
     private val eyeCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
-
-    init {
-        loadBitmap()
+    private val shutEyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeWidth = 2f * resources.displayMetrics.density
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
     }
 
-    private fun loadBitmap() {
-        try {
-            val bm = BitmapFactory.decodeResource(resources, R.drawable.strictbot_head)
-            if (bm != null) {
-                headBitmap = bm
-                srcRect.set(0, 0, bm.width, bm.height)
+    init {
+        loadBitmapAsync()
+    }
+
+    private fun applyHeadBitmap(bm: Bitmap) {
+        if (bm.isRecycled) return
+        headBitmap = bm
+        srcRect.set(0, 0, bm.width, bm.height)
+        if (isAttachedToWindow && visibility == VISIBLE) {
+            invalidate()
+        }
+    }
+
+    private fun loadBitmapAsync() {
+        val existing = cachedHeadBitmap
+        if (existing != null && !existing.isRecycled) {
+            applyHeadBitmap(existing)
+            return
+        }
+        val appCtx = context.applicationContext ?: context
+        val res = appCtx.resources
+        val weakSelf = WeakReference(this)
+        ResourceAwareTaskCoordinator.executeDbOrUi(
+            taskKey = "compact_bot_head_decode",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
+            val decoded = synchronized(Companion) {
+                val cached = cachedHeadBitmap
+                if (cached != null && !cached.isRecycled) {
+                    cached
+                } else {
+                    runCatching {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeResource(res, R.drawable.strictbot_head, bounds)
+                        val sample = ImageDecodeOptimizer.calculateInSampleSize(
+                            bounds.outWidth,
+                            bounds.outHeight,
+                            256,
+                            256
+                        )
+                        val opts = BitmapFactory.Options().apply {
+                            inSampleSize = sample
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        BitmapFactory.decodeResource(res, R.drawable.strictbot_head, opts)?.also {
+                            cachedHeadBitmap = it
+                        }
+                    }.getOrNull()
+                }
             }
-        } catch (_: Exception) {}
+            if (decoded != null && !decoded.isRecycled) {
+                val target = weakSelf.get() ?: return@executeDbOrUi
+                target.post {
+                    weakSelf.get()?.applyHeadBitmap(decoded)
+                }
+            }
+        }
+    }
+
+    private fun refreshPowerConfigAsync(force: Boolean = false) {
+        val now = SystemClock.uptimeMillis()
+        if (!force && cachedPowerConfig != null && (now - powerConfigRefreshedAtMs) < POWER_REFRESH_TTL_MS) {
+            return
+        }
+        val appCtx = context.applicationContext ?: context
+        val weakSelf = WeakReference(this)
+        ResourceAwareTaskCoordinator.executeDbOrUi(
+            taskKey = "compact_bot_power_cfg",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
+            val cfg = runCatching { StrictRecordsPowerManager.getCurrentConfig(appCtx) }.getOrNull() ?: return@executeDbOrUi
+            val target = weakSelf.get() ?: return@executeDbOrUi
+            target.cachedPowerConfig = cfg
+            target.powerConfigRefreshedAtMs = SystemClock.uptimeMillis()
+            target.post {
+                val v = weakSelf.get() ?: return@post
+                if (!cfg.animationsAllowed) {
+                    v.stopAnimation()
+                } else if (v.isAttachedToWindow && v.visibility == VISIBLE && v.windowVisibility == VISIBLE && !v.isAnimating) {
+                    v.startAnimation()
+                }
+            }
+        }
     }
 
     fun setUrgencyState(state: UrgencyState) {
@@ -77,7 +167,20 @@ class CompactStrictBotView @JvmOverloads constructor(
         }
     }
 
+    private fun shouldRunAnimation(): Boolean {
+        if (!isAttachedToWindow || visibility != VISIBLE || windowVisibility != VISIBLE || !isShown) return false
+        if (ResourceAwareTaskCoordinator.isDeviceScreenLockedOrIdle()) return false
+        val powerCfg = cachedPowerConfig
+        if (powerCfg != null && !powerCfg.animationsAllowed) return false
+        val policy = LivingEnvironmentAnimator.evaluateCachedMotionPolicy(context)
+        return !policy.reduceMotion && !policy.powerSuspended
+    }
+
     fun startAnimation() {
+        if (!shouldRunAnimation()) {
+            stopAnimation()
+            return
+        }
         if (!isAnimating) {
             isAnimating = true
             lastFrameTime = SystemClock.uptimeMillis()
@@ -92,32 +195,65 @@ class CompactStrictBotView @JvmOverloads constructor(
 
     private val animatorRunnable = object : Runnable {
         override fun run() {
-            if (!isAnimating) return
-            invalidate()
-            val delayMs = when {
-                !StrictRecordsPowerManager.getCurrentConfig(context).animationsAllowed -> 500L
-                urgencyState == UrgencyState.NORMAL -> 100L
-                else -> 50L
+            if (!isAnimating || !shouldRunAnimation()) {
+                stopAnimation()
+                return
             }
+            invalidate()
+            val delayMs = if (urgencyState == UrgencyState.NORMAL) 100L else 50L
             postDelayed(this, delayMs)
         }
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        val appCtx = context.applicationContext ?: context
+        if (powerPrefsListener == null) {
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+                refreshPowerConfigAsync(force = true)
+            }
+            powerPrefsListener = listener
+            runCatching {
+                appCtx.getSharedPreferences("strict_power_state", Context.MODE_PRIVATE)
+                    .registerOnSharedPreferenceChangeListener(listener)
+            }
+        }
+        refreshPowerConfigAsync(force = true)
+        if (headBitmap == null || headBitmap?.isRecycled == true) {
+            loadBitmapAsync()
+        }
         if (visibility == VISIBLE) {
             startAnimation()
         }
     }
 
     override fun onDetachedFromWindow() {
-        super.onDetachedFromWindow()
         stopAnimation()
+        powerPrefsListener?.let { listener ->
+            val appCtx = context.applicationContext ?: context
+            runCatching {
+                appCtx.getSharedPreferences("strict_power_state", Context.MODE_PRIVATE)
+                    .unregisterOnSharedPreferenceChangeListener(listener)
+            }
+        }
+        powerPrefsListener = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE && this.visibility == VISIBLE && isAttachedToWindow) {
+            refreshPowerConfigAsync(force = true)
+            startAnimation()
+        } else {
+            stopAnimation()
+        }
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility == VISIBLE && isAttachedToWindow) {
+        if (visibility == VISIBLE && this.visibility == VISIBLE && windowVisibility == VISIBLE && isAttachedToWindow) {
+            refreshPowerConfigAsync(force = false)
             startAnimation()
         } else {
             stopAnimation()
@@ -220,14 +356,9 @@ class CompactStrictBotView @JvmOverloads constructor(
             )
         } else {
             // Closed eye line during blink
-            val shutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = coreColor
-                strokeWidth = 2f * density
-                style = Paint.Style.STROKE
-                strokeCap = Paint.Cap.ROUND
-            }
-            canvas.drawLine(leftEyeX - eyeW * 0.45f, leftEyeY, leftEyeX + eyeW * 0.45f, leftEyeY, shutPaint)
-            canvas.drawLine(rightEyeX - eyeW * 0.45f, rightEyeY, rightEyeX + eyeW * 0.45f, rightEyeY, shutPaint)
+            shutEyePaint.color = coreColor
+            canvas.drawLine(leftEyeX - eyeW * 0.45f, leftEyeY, leftEyeX + eyeW * 0.45f, leftEyeY, shutEyePaint)
+            canvas.drawLine(rightEyeX - eyeW * 0.45f, rightEyeY, rightEyeX + eyeW * 0.45f, rightEyeY, shutEyePaint)
         }
 
         canvas.restore()

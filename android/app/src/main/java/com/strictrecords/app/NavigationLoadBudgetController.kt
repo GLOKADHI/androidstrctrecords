@@ -7,7 +7,6 @@ import android.os.Looper
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executor
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -344,6 +343,7 @@ class NavigationLoadBudgetController(
      */
     fun onNavigateAway(fromDestination: String) {
         val normDest = normalizeDestination(fromDestination)
+        ResourceAwareTaskCoordinator.cancelByPrefix("ui_tab:$normDest:")
         val session = sessions[normDest] ?: return
         session.timerHandle?.cancel()
         session.timerHandle = null
@@ -509,10 +509,19 @@ class NavigationLoadBudgetController(
  */
 class InFlightRequestDeduplicator(
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
-    private val defaultExecutor: Executor = Executors.newFixedThreadPool(2) { r ->
-        Thread(r, "StrictNavDedupWorker").apply { isDaemon = true }
-    }
+    private val defaultExecutor: Executor = CoordinatorDbUiExecutor
 ) {
+    private object CoordinatorDbUiExecutor : Executor {
+        private val seq = AtomicLong(0L)
+        override fun execute(command: Runnable) {
+            ResourceAwareTaskCoordinator.executeDbOrUi(
+                taskKey = "nav_dedup_${seq.incrementAndGet()}",
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+            ) {
+                command.run()
+            }
+        }
+    }
     private class CoalescedSlot<T> {
         val inFlight = AtomicBoolean(false)
         val callbacks = CopyOnWriteArrayList<(Result<T>) -> Unit>()

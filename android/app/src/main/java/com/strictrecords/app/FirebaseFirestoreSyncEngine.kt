@@ -25,7 +25,6 @@ import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -83,6 +82,125 @@ object FirebaseFirestoreSyncEngine {
         "analysis_requested_at", "analysis_completed_at"
     )
 
+    /**
+     * Exact 1:1 allowlists matching `firestore.rules` subcollection validators.
+     */
+    val ALLOWED_META_FIELDS: Set<String> = setOf(
+        "entity_table", "entity_key", "operation_id", "source_device_id",
+        "user_id", "workspace_id", "is_deleted", "server_version_ms",
+        "server_updated_at", "updated_at", "created_at",
+        "display_name", "confirmed_score", "streak_days", "workspace_name",
+        "timezone", "avatar_url", "owner_uid"
+    )
+
+    val ALLOWED_POINTS_TX_FIELDS: Set<String> = setOf(
+        "entity_table", "entity_key", "operation_id", "source_device_id",
+        "user_id", "workspace_id", "is_deleted", "server_version_ms",
+        "server_updated_at", "updated_at", "created_at",
+        "event_id", "tx_date", "date", "event_type", "device_id",
+        "description", "points", "rule_version", "audit", "account_id",
+        "timestamp", "ledger_state", "ledger_generation", "reset_generation"
+    )
+
+    val ALLOWED_HEALTH_DOMAIN_FIELDS: Set<String> = setOf(
+        "entity_table", "entity_key", "operation_id", "source_device_id",
+        "user_id", "workspace_id", "is_deleted", "server_version_ms",
+        "server_updated_at", "updated_at", "created_at",
+        "record_key", "domain", "dish_id", "idempotency_key", "meal_slot", "date",
+        "registration_method", "confirmed_by_user", "submission_state", "nutrition_origin",
+        "total_calories_kcal", "total_protein_g",
+        "total_carbs_g", "total_fat_g", "total_fibre_g", "items_count",
+        "water_ml", "sleep_minutes", "steps", "weight_kg", "payload",
+        "items", "notes"
+    )
+
+    val ALLOWED_USER_SETTING_FIELDS: Set<String> = setOf(
+        "entity_table", "entity_key", "operation_id", "source_device_id",
+        "user_id", "workspace_id", "is_deleted", "server_version_ms",
+        "server_updated_at", "updated_at", "created_at",
+        "setting_key", "setting_value", "authority", "client_updated_at"
+    )
+
+    val ALLOWED_SCHEDULE_FIELDS: Set<String> = setOf(
+        "entity_table", "entity_key", "operation_id", "source_device_id",
+        "user_id", "workspace_id", "is_deleted", "server_version_ms",
+        "server_updated_at", "updated_at", "created_at",
+        "schedule_id", "schedule_version", "schedule_date", "timezone",
+        "status", "wake_up_time", "bath_time", "gym_time",
+        "gym_duration_minutes", "gym_enabled", "gym_required_by_admin",
+        "custom_activities", "confirmed_at", "confirmed_by_device",
+        "is_locked", "locked_at"
+    )
+
+    val ALLOWED_STRICT_SESSION_FIELDS: Set<String> = setOf(
+        "entity_table", "entity_key", "operation_id", "source_device_id",
+        "user_id", "workspace_id", "is_deleted", "server_version_ms",
+        "server_updated_at", "updated_at", "created_at",
+        "session_id", "account_id", "device_id", "status", "session_phase",
+        "mode", "title", "subject", "started_at", "ended_at", "planned_end_at",
+        "start_ms", "end_ms", "phase_expires_at_ms", "duration_minutes",
+        "phone_usage", "submission_window_status", "allowed_apps",
+        "allowed_domains", "blocked_apps", "config"
+    )
+
+    val ALLOWED_FAMILY_MODE_FIELDS: Set<String> = setOf(
+        "entity_table", "entity_key", "operation_id", "source_device_id",
+        "user_id", "workspace_id", "is_deleted", "server_version_ms",
+        "server_updated_at", "updated_at", "created_at",
+        "session_id", "account_id", "device_id", "status", "active",
+        "start_time", "end_time", "start_ms", "end_ms", "reason",
+        "schedule_date", "timezone", "event_type", "policy"
+    )
+
+    val ALLOWED_REWARD_FIELDS: Set<String> = setOf(
+        "entity_table", "entity_key", "operation_id", "source_device_id",
+        "user_id", "workspace_id", "is_deleted", "server_version_ms",
+        "server_updated_at", "updated_at", "created_at",
+        "reward_id", "account_id", "hourly_occurrence_id", "submission_id",
+        "sleep_session_id", "wake_date", "reward_date", "status",
+        "reward_status", "reward_type", "video_id", "video_title",
+        "duration_seconds", "sleep_onset", "wake_time", "claimed_at",
+        "consumed_at", "expires_at", "points_cost", "metadata"
+    )
+
+    val ALLOWED_VERIFIED_PLACE_FIELDS: Set<String> = setOf(
+        "entity_table", "entity_key", "operation_id", "source_device_id",
+        "user_id", "workspace_id", "is_deleted", "server_version_ms",
+        "server_updated_at", "updated_at", "created_at",
+        "place_id", "account_id", "place_name", "category",
+        "latitude", "longitude", "geofence_radius_meters",
+        "gps_accuracy_meters", "confirmed_at", "last_verified_at",
+        "device_id", "address", "notes", "confirmation_status",
+        "confirmed_at_utc", "last_verified_at_utc", "is_active",
+        "validation_state", "gps_provider", "captured_at_ms",
+        "source", "updated_at_ms", "sync_version"
+    )
+
+    val ALLOWED_STRICT_SESSION_NOTE_FIELDS: Set<String> = setOf(
+        "entity_table", "entity_key", "operation_id", "source_device_id",
+        "user_id", "workspace_id", "is_deleted", "server_version_ms",
+        "server_updated_at", "updated_at", "created_at",
+        "note_id", "session_id", "device_id", "hourly_slot_id", "subject",
+        "title", "content_md", "include_in_evidence", "sync_status"
+    )
+
+    val ALLOWED_ACTIVITY_LOG_FIELDS: Set<String> = setOf(
+        "entity_table", "entity_key", "operation_id", "source_device_id",
+        "user_id", "workspace_id", "is_deleted", "server_version_ms",
+        "server_updated_at", "updated_at", "created_at",
+        "log_id", "event_id", "session_id", "device_id", "log_type",
+        "event_type", "package_name", "app_label", "category", "screen_state",
+        "duration_seconds", "foreground_duration_seconds",
+        "lock_duration_seconds", "event_timestamp", "detection_timestamp",
+        "detection_source", "timestamp", "interval_start", "interval_end",
+        "report_sequence", "current_app", "current_app_label",
+        "current_category", "unauthorized_events", "monitor_status",
+        "usage_access", "session_phase", "phone_usage", "phase_expires_at_ms",
+        "recent_transitions", "submission_window_status", "phone_lock_status",
+        "screen_interactive_state", "last_unlock_time", "last_activity",
+        "last_activity_package", "processing_status", "payload"
+    )
+
     data class DirectEvidenceWriteResult(
         val success: Boolean,
         val workspaceId: String = "",
@@ -111,9 +229,6 @@ object FirebaseFirestoreSyncEngine {
         val error: String = ""
     )
 
-    private val syncExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "Firebase-Sync-Worker").apply { isDaemon = true }
-    }
     private val debounceHandler = Handler(Looper.getMainLooper())
     private val syncInFlight = AtomicBoolean(false)
     private var pendingDebounceRunnable: Runnable? = null
@@ -194,7 +309,10 @@ object FirebaseFirestoreSyncEngine {
         synchronized(this) {
             pendingDebounceRunnable?.let { debounceHandler.removeCallbacks(it) }
             val runnable = Runnable {
-                syncExecutor.execute {
+                ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                    taskKey = "firebase_debounced_sync",
+                    priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+                ) {
                     runCatching { syncNowBlocking(app, reason) }
                         .onFailure { Log.w(TAG, "Debounced Firebase sync failed ($reason): ${it.message}") }
                 }
@@ -246,12 +364,13 @@ object FirebaseFirestoreSyncEngine {
     fun enqueuePointsTransaction(context: Context, idempotencyKey: String, txPayload: JSONObject) {
         val app = context.applicationContext
         val db = StrictRecordsLocalDb.getInstance(app)
+        val cleanPayload = sanitizeJsonForTable("points_transactions", txPayload)
         SupabaseOutboxStore.enqueueChange(
             db = db,
             entityTable = "points_transactions",
             entityKey = idempotencyKey,
             action = "UPSERT",
-            payload = txPayload
+            payload = cleanPayload
         )
         triggerDebouncedSync(app, "points:$idempotencyKey", delayMs = 1_500L)
     }
@@ -259,12 +378,13 @@ object FirebaseFirestoreSyncEngine {
     fun enqueueEvidenceMetadata(context: Context, submissionId: String, evidencePayload: JSONObject) {
         val app = context.applicationContext
         val db = StrictRecordsLocalDb.getInstance(app)
+        val cleanPayload = sanitizeJsonForTable("evidence", evidencePayload)
         SupabaseOutboxStore.enqueueChange(
             db = db,
             entityTable = "evidence",
             entityKey = submissionId,
             action = "UPSERT",
-            payload = evidencePayload
+            payload = cleanPayload
         )
         triggerDebouncedSync(app, "evidence:$submissionId", delayMs = 1_000L)
     }
@@ -273,26 +393,12 @@ object FirebaseFirestoreSyncEngine {
         val app = context.applicationContext
         val db = StrictRecordsLocalDb.getInstance(app)
         val today = db.nowDate()
-        val score = db.getScore(today, false)
-        val gen = db.getLocalLedgerGeneration(false)
-        val deviceId = resolveDeviceId(db)
-        val studentEmail = FirebaseAuthManager.currentUserEmail(app).trim().lowercase()
-        val displayName = db.getUserDisplayName()
-        val coinBal = db.getConfigValue("coin_wallet_balance", "").toIntOrNull()
+        val score = db.getScore(today, false).coerceAtLeast(0)
+        val displayName = db.getUserDisplayName().trim().take(120)
         val payload = JSONObject().apply {
             put("confirmed_score", score)
-            put("score_date", today)
-            put("ledger_generation", gen)
-            put("points_ledger_generation", gen)
-            if (studentEmail.isNotBlank()) put("student_email", studentEmail)
             if (displayName.isNotBlank()) put("display_name", displayName)
-            if (coinBal != null) put("coin_balance", coinBal)
             put("updated_at", db.nowIso())
-            put("updated_by_device", deviceId)
-            if (resetReason.isNotBlank()) {
-                put("last_reset_at", db.nowIso())
-                put("last_reset_reason", resetReason)
-            }
         }
         SupabaseOutboxStore.enqueueChange(
             db = db,
@@ -410,7 +516,12 @@ object FirebaseFirestoreSyncEngine {
         }
 
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            Thread(work, "Firebase-ProofSync").start()
+            ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                taskKey = "firebase_proof_sync_$cleanSubId",
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+            ) {
+                work.run()
+            }
         } else {
             work.run()
         }
@@ -450,10 +561,9 @@ object FirebaseFirestoreSyncEngine {
                         put("rule_version", c.getInt(7))
                         put("ledger_generation", gen)
                         put("audit", auditObj)
-                        put("audit_json", auditObj.toString())
                         put("user_id", c.getString(9).orEmpty().ifBlank { "user_lok" })
                     }
-                    SupabaseOutboxStore.enqueueChange(db, "points_transactions", eventId, "UPSERT", payload)
+                    SupabaseOutboxStore.enqueueChange(db, "points_transactions", eventId, "UPSERT", sanitizeJsonForTable("points_transactions", payload))
                     seeded++
                 }
             }
@@ -517,10 +627,9 @@ object FirebaseFirestoreSyncEngine {
                         put("user_id", c.getString(1).orEmpty().ifBlank { "user_lok" })
                         put("schedule_version", c.getInt(2))
                         put("schedule_date", c.getString(3).orEmpty())
-                        put("schedule_json", c.getString(4).orEmpty())
                         put("updated_at", c.getString(5).orEmpty())
                     }
-                    SupabaseOutboxStore.enqueueChange(db, "schedules", sid, "UPSERT", payload)
+                    SupabaseOutboxStore.enqueueChange(db, "schedules", sid, "UPSERT", sanitizeJsonForTable("schedules", payload))
                     seeded++
                 }
             }
@@ -607,12 +716,13 @@ object FirebaseFirestoreSyncEngine {
     fun enqueueHealthDomainRecord(context: Context, recordKey: String, domainPayload: JSONObject) {
         val app = context.applicationContext
         val db = StrictRecordsLocalDb.getInstance(app)
+        val cleanPayload = sanitizeJsonForTable("health_domain_records", domainPayload)
         SupabaseOutboxStore.enqueueChange(
             db = db,
             entityTable = "health_domain_records",
             entityKey = recordKey,
             action = "UPSERT",
-            payload = domainPayload
+            payload = cleanPayload
         )
         triggerDebouncedSync(app, "health:$recordKey", delayMs = 2_000L)
     }
@@ -644,28 +754,236 @@ object FirebaseFirestoreSyncEngine {
         verifiedWorkspaceOwners[cacheKey]?.let { return it }
 
         val root = workspaceRoot(firestore, requestedWsId)
-        val wsDoc = hashMapOf<String, Any>(
-            "owner_uid" to uid,
-            "workspace_id" to requestedWsId,
-            "workspace_name" to "StrictRecords",
-            "active" to true,
-            "updated_at" to db.nowIso(),
-            "server_version_ms" to System.currentTimeMillis(),
-            "server_updated_at" to FieldValue.serverTimestamp()
-        )
+        val isPinned = FirebaseConfig.isWorkspacePinnedByPairCode(app)
         return try {
-            Tasks.await(root.set(wsDoc, SetOptions.merge()), 10, TimeUnit.SECONDS)
-            verifiedWorkspaceOwners[cacheKey] = requestedWsId
-            requestedWsId
+            val snap = Tasks.await(root.get(), 10, TimeUnit.SECONDS)
+            if (snap.exists()) {
+                val remoteOwner = snap.getString("owner_uid").orEmpty().trim()
+                if (remoteOwner == uid) {
+                    verifiedWorkspaceOwners[cacheKey] = requestedWsId
+                    return requestedWsId
+                }
+                val memberSnap = runCatching {
+                    Tasks.await(root.collection("members").document(uid).get(), 10, TimeUnit.SECONDS)
+                }.getOrNull()
+                if (memberSnap != null && memberSnap.exists() && memberSnap.getBoolean("active") != false) {
+                    verifiedWorkspaceOwners[cacheKey] = requestedWsId
+                    return requestedWsId
+                }
+                if (!isPinned) {
+                    Log.w(TAG, "Workspace '$requestedWsId' owned by '$remoteOwner', not uid=$uid; switching personal workspace to $uid")
+                    FirebaseConfig.setWorkspaceId(app, uid, pinnedByPairCode = false)
+                    verifiedWorkspaceOwners[cacheKey] = uid
+                    return uid
+                }
+                verifiedWorkspaceOwners[cacheKey] = requestedWsId
+                requestedWsId
+            } else if (isPinned) {
+                // Paired workspace may not expose root doc creation to member; verify membership doc
+                val memberSnap = runCatching {
+                    Tasks.await(root.collection("members").document(uid).get(), 10, TimeUnit.SECONDS)
+                }.getOrNull()
+                if (memberSnap != null && memberSnap.exists()) {
+                    verifiedWorkspaceOwners[cacheKey] = requestedWsId
+                }
+                requestedWsId
+            } else {
+                // Unpinned workspace does not exist yet: switch personal workspace to uid so owner_uid == uid
+                Log.w(TAG, "Unpinned workspace '$requestedWsId' does not exist; binding personal workspace to uid=$uid")
+                FirebaseConfig.setWorkspaceId(app, uid, pinnedByPairCode = false)
+                verifiedWorkspaceOwners[cacheKey] = uid
+                uid
+            }
         } catch (e: Exception) {
             val msg = e.cause?.message ?: e.message ?: ""
-            if (msg.contains("PERMISSION_DENIED", ignoreCase = true) && !FirebaseConfig.isWorkspacePinnedByPairCode(app)) {
-                Log.w(TAG, "Workspace '$requestedWsId' not owned by uid=$uid; switching personal workspace to $uid")
+            if (msg.contains("PERMISSION_DENIED", ignoreCase = true) && !isPinned) {
+                Log.w(TAG, "Workspace '$requestedWsId' denied for uid=$uid; switching personal workspace to $uid")
                 FirebaseConfig.setWorkspaceId(app, uid, pinnedByPairCode = false)
                 verifiedWorkspaceOwners[cacheKey] = uid
                 uid
             } else {
                 requestedWsId
+            }
+        }
+    }
+
+    internal fun allowedFieldsForTable(entityTable: String): Set<String>? = when (entityTable) {
+        "meta" -> ALLOWED_META_FIELDS
+        "points_transactions" -> ALLOWED_POINTS_TX_FIELDS
+        "health_domain_records" -> ALLOWED_HEALTH_DOMAIN_FIELDS
+        "evidence" -> ALLOWED_EVIDENCE_FIELDS
+        "user_settings" -> ALLOWED_USER_SETTING_FIELDS
+        "schedules" -> ALLOWED_SCHEDULE_FIELDS
+        "strict_sessions" -> ALLOWED_STRICT_SESSION_FIELDS
+        "family_mode" -> ALLOWED_FAMILY_MODE_FIELDS
+        "rewards" -> ALLOWED_REWARD_FIELDS
+        "verified_places" -> ALLOWED_VERIFIED_PLACE_FIELDS
+        "strict_session_notes" -> ALLOWED_STRICT_SESSION_NOTE_FIELDS
+        "activity_logs" -> ALLOWED_ACTIVITY_LOG_FIELDS
+        else -> null
+    }
+
+    fun sanitizeJsonForTable(entityTable: String, payload: JSONObject): JSONObject {
+        val allowed = allowedFieldsForTable(entityTable) ?: return payload
+        val out = JSONObject()
+        val keys = payload.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k in allowed) {
+                out.put(k, payload.opt(k))
+            }
+        }
+        if (entityTable == "points_transactions" && !out.has("audit") && payload.has("audit_json")) {
+            val parsedAudit = runCatching {
+                val raw = payload.optString("audit_json", "")
+                if (raw.startsWith("{")) JSONObject(raw) else null
+            }.getOrNull()
+            if (parsedAudit != null) {
+                out.put("audit", parsedAudit)
+            }
+        }
+        return out
+    }
+
+    fun sanitizeMetaDocMap(rawMap: MutableMap<String, Any?>): LinkedHashMap<String, Any?> {
+        val cleaned = linkedMapOf<String, Any?>()
+        for ((k, v) in rawMap) {
+            if (k in ALLOWED_META_FIELDS && v != null) {
+                when (k) {
+                    "display_name", "workspace_name" -> cleaned[k] = v.toString().take(120)
+                    "timezone" -> cleaned[k] = v.toString().take(64)
+                    "owner_uid" -> {
+                        val s = v.toString().trim()
+                        if (s.isNotEmpty()) cleaned[k] = s.take(128)
+                    }
+                    "confirmed_score" -> {
+                        val num = (v as? Number)?.toLong() ?: v.toString().toLongOrNull() ?: 0L
+                        cleaned[k] = num.coerceIn(0L, 100_000_000L)
+                    }
+                    "streak_days" -> {
+                        val num = (v as? Number)?.toLong() ?: v.toString().toLongOrNull() ?: 0L
+                        cleaned[k] = num.coerceIn(0L, 100_000L)
+                    }
+                    "avatar_url" -> {
+                        val s = v.toString().trim()
+                        if (s.isEmpty() || (s.length <= 1024 && (s.startsWith("https://") || s.startsWith("http://")))) {
+                            cleaned[k] = s
+                        }
+                    }
+                    else -> cleaned[k] = v
+                }
+            }
+        }
+        return cleaned
+    }
+
+    fun sanitizePointsTxMap(rawMap: MutableMap<String, Any?>): LinkedHashMap<String, Any?> {
+        if (!rawMap.containsKey("audit") && rawMap["audit_json"] is String) {
+            val rawAudit = rawMap["audit_json"] as String
+            if (rawAudit.startsWith("{")) {
+                runCatching { jsonToMap(JSONObject(rawAudit)) }.getOrNull()?.let {
+                    rawMap["audit"] = it
+                }
+            }
+        }
+        val cleaned = linkedMapOf<String, Any?>()
+        for ((k, v) in rawMap) {
+            if (k in ALLOWED_POINTS_TX_FIELDS && v != null) {
+                when (k) {
+                    "event_id" -> {
+                        val s = v.toString().trim()
+                        if (s.isNotEmpty()) cleaned[k] = s.take(240)
+                    }
+                    "event_type" -> {
+                        val s = v.toString().trim()
+                        if (s.isNotEmpty()) cleaned[k] = s.take(80)
+                    }
+                    "points" -> {
+                        val pts = (v as? Number)?.toLong() ?: v.toString().toLongOrNull() ?: 0L
+                        cleaned[k] = pts.coerceIn(0L, 1_000_000L)
+                    }
+                    "description" -> cleaned[k] = v.toString().take(500)
+                    "audit" -> {
+                        val m = (v as? Map<*, *>)?.entries?.take(32)?.associate { (mk, mv) ->
+                            mk.toString() to mv
+                        }
+                        if (m != null) cleaned[k] = m
+                    }
+                    "ledger_state" -> {
+                        val ls = v.toString().trim()
+                        if (ls in setOf("PROVISIONAL", "CONFIRMED", "REJECTED", "REVOKED")) {
+                            cleaned[k] = ls
+                        }
+                    }
+                    else -> cleaned[k] = v
+                }
+            }
+        }
+        cleaned["is_deleted"] = false
+        return cleaned
+    }
+
+    fun sanitizeHealthDomainMap(rawMap: MutableMap<String, Any?>): LinkedHashMap<String, Any?> {
+        val cleaned = linkedMapOf<String, Any?>()
+        for ((k, v) in rawMap) {
+            if (k in ALLOWED_HEALTH_DOMAIN_FIELDS && v != null) {
+                when (k) {
+                    "notes" -> cleaned[k] = v.toString().take(2000)
+                    "payload" -> {
+                        val m = (v as? Map<*, *>)?.entries?.take(40)?.associate { (mk, mv) ->
+                            mk.toString() to mv
+                        }
+                        if (m != null) cleaned[k] = m
+                    }
+                    "items" -> {
+                        val list = (v as? List<*>)?.take(50)
+                        if (list != null) cleaned[k] = list
+                    }
+                    "water_ml" -> ((v as? Number)?.toDouble())?.let { cleaned[k] = it.coerceIn(0.0, 50_000.0) }
+                    "sleep_minutes" -> ((v as? Number)?.toDouble())?.let { cleaned[k] = it.coerceIn(0.0, 2_880.0) }
+                    "steps" -> ((v as? Number)?.toDouble())?.let { cleaned[k] = it.coerceIn(0.0, 500_000.0) }
+                    "weight_kg" -> ((v as? Number)?.toDouble())?.let { cleaned[k] = it.coerceIn(0.0, 1_000.0) }
+                    "items_count" -> ((v as? Number)?.toDouble())?.let { cleaned[k] = it.coerceIn(0.0, 500.0) }
+                    else -> cleaned[k] = v
+                }
+            }
+        }
+        return cleaned
+    }
+
+    fun sanitizeOutboxDocMap(
+        entityTable: String,
+        rawMap: MutableMap<String, Any?>,
+        uid: String = ""
+    ): LinkedHashMap<String, Any?> {
+        return when (entityTable) {
+            "evidence" -> {
+                val cleaned = sanitizeEvidenceDocMap(rawMap)
+                if (uid.isNotBlank() &&
+                    (cleaned.containsKey("owner_uid") ||
+                        cleaned.containsKey("inline_payload_b64") ||
+                        cleaned.containsKey("inline_preview_b64"))
+                ) {
+                    cleaned["owner_uid"] = uid
+                }
+                cleaned
+            }
+            "meta" -> sanitizeMetaDocMap(rawMap)
+            "points_transactions" -> sanitizePointsTxMap(rawMap)
+            "health_domain_records" -> sanitizeHealthDomainMap(rawMap)
+            else -> {
+                val allowed = allowedFieldsForTable(entityTable)
+                if (allowed == null) {
+                    LinkedHashMap(rawMap)
+                } else {
+                    val cleaned = linkedMapOf<String, Any?>()
+                    for ((k, v) in rawMap) {
+                        if (k in allowed && v != null) {
+                            cleaned[k] = v
+                        }
+                    }
+                    cleaned
+                }
             }
         }
     }
@@ -687,11 +1005,29 @@ object FirebaseFirestoreSyncEngine {
         val cleaned = linkedMapOf<String, Any?>()
         for ((k, v) in rawMap) {
             if (k in ALLOWED_EVIDENCE_FIELDS && v != null) {
-                if (v is String && v.isBlank() && k in setOf("inline_payload_b64", "inline_preview_b64", "derivative_sha256", "download_url", "acknowledged_at")) {
+                if (v is String && v.isBlank() && k in setOf(
+                        "owner_uid", "sync_fidelity", "inline_payload_b64",
+                        "inline_preview_b64", "derivative_sha256", "download_url", "acknowledged_at"
+                    )
+                ) {
                     continue
                 }
-                cleaned[k] = v
+                if ((k == "notes" || k == "reason_note") && v is String) {
+                    cleaned[k] = v.take(2000)
+                } else if (k == "evaluator_output" && v is String) {
+                    cleaned[k] = v.take(8192)
+                } else if (k == "download_url" && v is String && !v.startsWith("https://") && !v.startsWith("http://")) {
+                    continue
+                } else {
+                    cleaned[k] = v
+                }
             }
+        }
+        val storagePath = cleaned["storage_path"] as? String
+        if (storagePath != null && storagePath.startsWith("firestore_inline/") &&
+            !cleaned.containsKey("inline_payload_b64") && !cleaned.containsKey("inline_preview_b64")
+        ) {
+            cleaned.remove("storage_path")
         }
         return cleaned
     }
@@ -1209,16 +1545,20 @@ object FirebaseFirestoreSyncEngine {
         val nowMs = System.currentTimeMillis()
         db.setConfigValue("ui_theme_updated_ms", nowMs.toString(), syncToCloud = false)
         if (!FirebaseConfig.isCloudSyncEnabled(app) || !FirebaseAuthManager.isSignedIn(app)) return
-        syncExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            taskKey = "firebase_theme_push",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P3_DEFERRABLE
+        ) {
             runCatching {
-                val firestore = FirebaseConfig.getFirestore(app) ?: return@execute
-                val workspaceId = FirebaseConfig.getWorkspaceId(app)
+                val firestore = FirebaseConfig.getFirestore(app) ?: return@executeNetworkOrUpload
+                val workspaceId = resolveAuthorizedWorkspaceId(app, db, firestore, FirebaseConfig.getWorkspaceId(app))
                 val themeStr = if (mode == EverydayTropicalTheme.ThemeMode.LIGHT_SUMMER_DAY) "light" else "dark"
                 val doc = hashMapOf<String, Any?>(
                     "pref_id" to "ui",
                     "theme_mode" to themeStr,
-                    "client_updated_ms" to nowMs,
+                    "updated_at_ms" to nowMs,
                     "updated_at" to db.nowIso(),
+                    "updated_by_device" to resolveDeviceId(db),
                     "source_device_id" to resolveDeviceId(db),
                     "server_version_ms" to nowMs
                 )
@@ -1246,7 +1586,7 @@ object FirebaseFirestoreSyncEngine {
         val snap = runCatching { Tasks.await(prefRef.get(), 10, TimeUnit.SECONDS) }.getOrNull()
         if (snap != null && snap.exists()) {
             val remoteMode = snap.getString("theme_mode")?.trim()?.lowercase(java.util.Locale.US).orEmpty()
-            val remoteMs = snap.getLong("client_updated_ms") ?: snap.getLong("server_version_ms") ?: 0L
+            val remoteMs = snap.getLong("updated_at_ms") ?: snap.getLong("client_updated_ms") ?: snap.getLong("server_version_ms") ?: 0L
             if ((remoteMode == "light" || remoteMode == "dark") && remoteMs > localUpdatedMs) {
                 db.setConfigValue("ui_theme_updated_ms", remoteMs.toString(), syncToCloud = false)
                 val targetMode = if (remoteMode == "light") {
@@ -1264,8 +1604,9 @@ object FirebaseFirestoreSyncEngine {
             val doc = hashMapOf<String, Any?>(
                 "pref_id" to "ui",
                 "theme_mode" to localMode,
-                "client_updated_ms" to localUpdatedMs,
+                "updated_at_ms" to localUpdatedMs,
                 "updated_at" to db.nowIso(),
+                "updated_by_device" to resolveDeviceId(db),
                 "source_device_id" to resolveDeviceId(db),
                 "server_version_ms" to System.currentTimeMillis()
             )
@@ -1277,8 +1618,8 @@ object FirebaseFirestoreSyncEngine {
         val app = context.applicationContext
         if (!FirebaseConfig.isCloudSyncEnabled(app) || !FirebaseAuthManager.isSignedIn(app)) return false
         val firestore = FirebaseConfig.getFirestore(app) ?: return false
-        val workspaceId = FirebaseConfig.getWorkspaceId(app)
         val db = StrictRecordsLocalDb.getInstance(app)
+        val workspaceId = resolveAuthorizedWorkspaceId(app, db, firestore, FirebaseConfig.getWorkspaceId(app))
         val deviceId = resolveDeviceId(db)
         val docMap = jsonToMap(heartbeatPayload).apply {
             put("device_id", deviceId)
@@ -1306,7 +1647,9 @@ object FirebaseFirestoreSyncEngine {
         workspaceId: String,
         deviceId: String
     ): Boolean {
+        SupabaseOutboxStore.deduplicatePendingCoalescedRows(db)
         val root = workspaceRoot(firestore, workspaceId)
+        val uid = FirebaseAuthManager.currentUserId(app).trim()
         while (true) {
             val batchItems = SupabaseOutboxStore.getPendingBatch(db, limit = 50)
             if (batchItems.isEmpty()) return true
@@ -1317,18 +1660,7 @@ object FirebaseFirestoreSyncEngine {
                 val docId = sanitizeDocumentId(item.entityKey)
                 val ref = root.collection(item.entityTable).document(docId)
                 val payloadJson = runCatching { JSONObject(item.payloadJson) }.getOrDefault(JSONObject())
-                val rawMap = jsonToMap(payloadJson)
-                val docData = if (item.entityTable == "evidence") {
-                    val cleaned = sanitizeEvidenceDocMap(rawMap)
-                    val uid = FirebaseAuthManager.currentUserId(app).trim()
-                    if (uid.isNotBlank() && !cleaned.containsKey("owner_uid")) {
-                        cleaned["owner_uid"] = uid
-                    }
-                    cleaned
-                } else {
-                    rawMap
-                }
-                docData.apply {
+                val rawMap = jsonToMap(payloadJson).apply {
                     put("entity_table", item.entityTable)
                     put("entity_key", item.entityKey)
                     put("operation_id", item.operationId)
@@ -1337,6 +1669,8 @@ object FirebaseFirestoreSyncEngine {
                     put("workspace_id", workspaceId)
                     put("is_deleted", item.action.equals("DELETE", ignoreCase = true))
                     put("server_version_ms", baseVer + idx)
+                }
+                val docData = sanitizeOutboxDocMap(item.entityTable, rawMap, uid).apply {
                     put("server_updated_at", FieldValue.serverTimestamp())
                 }
                 writeBatch.set(ref, docData, SetOptions.merge())
@@ -1363,18 +1697,7 @@ object FirebaseFirestoreSyncEngine {
                     val docId = sanitizeDocumentId(item.entityKey)
                     val ref = root.collection(item.entityTable).document(docId)
                     val payloadJson = runCatching { JSONObject(item.payloadJson) }.getOrDefault(JSONObject())
-                    val rawMap = jsonToMap(payloadJson)
-                    val docData = if (item.entityTable == "evidence") {
-                        val cleaned = sanitizeEvidenceDocMap(rawMap)
-                        val uid = FirebaseAuthManager.currentUserId(app).trim()
-                        if (uid.isNotBlank() && !cleaned.containsKey("owner_uid")) {
-                            cleaned["owner_uid"] = uid
-                        }
-                        cleaned
-                    } else {
-                        rawMap
-                    }
-                    docData.apply {
+                    val rawMap = jsonToMap(payloadJson).apply {
                         put("entity_table", item.entityTable)
                         put("entity_key", item.entityKey)
                         put("operation_id", item.operationId)
@@ -1383,6 +1706,8 @@ object FirebaseFirestoreSyncEngine {
                         put("workspace_id", workspaceId)
                         put("is_deleted", item.action.equals("DELETE", ignoreCase = true))
                         put("server_version_ms", baseVer + idx)
+                    }
+                    val docData = sanitizeOutboxDocMap(item.entityTable, rawMap, uid).apply {
                         put("server_updated_at", FieldValue.serverTimestamp())
                     }
                     try {
@@ -1401,13 +1726,19 @@ object FirebaseFirestoreSyncEngine {
                         val itemMsg = itemErr.cause?.message ?: itemErr.message ?: batchMsg
                         Log.w(TAG, "Outbox item failed (${item.entityTable}/${item.entityKey}): $itemMsg")
                         SupabaseOutboxStore.scheduleRetryWithBackoff(
-                            db,
-                            listOf(item.operationId),
-                            itemMsg
+                            db = db,
+                            operationIds = listOf(item.operationId),
+                            error = itemMsg,
+                            quarantineIfPermanent = true
                         )
                     }
                 }
-                if (!anySucceeded) return false
+                if (!anySucceeded) {
+                    if (!SupabaseOutboxStore.hasPendingChanges(db)) {
+                        return true
+                    }
+                    return false
+                }
             }
 
             if (batchItems.size < 50) return true
@@ -1458,15 +1789,24 @@ object FirebaseFirestoreSyncEngine {
         )
 
         for (colName in collectionsToPull) {
-            val snap = Tasks.await(
-                root.collection(colName)
-                    .whereGreaterThan("server_version_ms", sinceVersion)
-                    .orderBy("server_version_ms", Query.Direction.ASCENDING)
-                    .limit(200)
-                    .get(),
-                15,
-                TimeUnit.SECONDS
-            )
+            val snap = try {
+                Tasks.await(
+                    root.collection(colName)
+                        .whereGreaterThan("server_version_ms", sinceVersion)
+                        .orderBy("server_version_ms", Query.Direction.ASCENDING)
+                        .limit(200)
+                        .get(),
+                    15,
+                    TimeUnit.SECONDS
+                )
+            } catch (e: Exception) {
+                val (kind, msg) = classifyFirestoreException(e)
+                Log.w(TAG, "Delta pull failed on $colName ($kind): $msg")
+                if (kind == UploadFailureKind.FIRESTORE_PERMISSION_DENIED) {
+                    continue
+                }
+                throw e
+            }
 
             for (doc in snap.documents) {
                 val row = mapToJson(doc.data)

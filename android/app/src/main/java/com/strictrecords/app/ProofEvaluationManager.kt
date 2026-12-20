@@ -22,7 +22,6 @@ import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
 
 /**
  * ProofEvaluationManager coordinates:
@@ -36,7 +35,6 @@ import java.util.concurrent.Executors
  */
 object ProofEvaluationManager {
 
-    private val bgExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<(ProofSubmissionRules.EvaluationEvent) -> Unit>()
     private val inFlightSubmissions = ConcurrentHashMap<String, Long>()
@@ -1188,7 +1186,11 @@ object ProofEvaluationManager {
         val evId = "ev_${subId.takeLast(12)}"
         val attachments = listOf(MainActivity.AttachedProof(bytes, fileName))
 
-        bgExecutor.execute {
+        ResourceAwareTaskCoordinator.enqueueUnique(
+            taskKey = "proof_eval_$subId",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+            persistTag = "proof_eval"
+        ) {
             executeHourlyEvaluation(
                 context = context, db = db,
 
@@ -2220,11 +2222,15 @@ object ProofEvaluationManager {
                 )
                 if (FirebaseConfig.isCloudSyncEnabled(context) && FirebaseAuthManager.isSignedIn(context)) {
                     val nowIso = db.nowIso()
+                    val canonicalEvidenceId = PersistentUploadQueueManager.getSubmissionRecord(context, subId)
+                        ?.evidenceId
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "ev_$subId"
                     FirebaseFirestoreSyncEngine.writeEvidenceDocumentDirect(
                         context = context,
                         submissionId = subId,
                         docFields = mapOf(
-                            "evidence_id" to "ev_sleep_${subId.take(16)}",
+                            "evidence_id" to canonicalEvidenceId,
                             "submission_id" to subId,
                             "activity_id" to "act_sleep_$date",
                             "validation_status" to syncStatus,
@@ -2287,7 +2293,11 @@ object ProofEvaluationManager {
      * Resumes pending evaluations on app launch or process restart.
      */
     fun resumePendingEvaluations(context: Context, db: StrictRecordsLocalDb) {
-        bgExecutor.execute {
+        ResourceAwareTaskCoordinator.enqueueUnique(
+            taskKey = "proof_eval_resume",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+            persistTag = "proof_eval"
+        ) {
             resumePendingEvaluationsBlocking(context, db)
         }
     }

@@ -18,7 +18,7 @@ import java.util.UUID
 object DietLocalStore {
 
     private const val TAG = "DietLocalStore"
-    private const val PREFS_NAME = "strictrecords_diet_local_store"
+    const val PREFS_NAME = "strictrecords_diet_local_store"
     private const val KEY_DISHES_PREFIX = "dishes_"
 
     const val REG_METHOD_IMAGE_AI = "IMAGE_AI"

@@ -15,8 +15,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -33,7 +31,6 @@ object HealthCaptureUploadManager {
 
     private const val TAG = "HealthCaptureUpload"
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val uploadExecutor = Executors.newFixedThreadPool(2)
 
     enum class EvidenceLifecycleState {
         CAPTURED,
@@ -273,20 +270,26 @@ object HealthCaptureUploadManager {
     private fun inspectCaptureWithMlKit(context: Context, item: CaptureItem): LocalOcrClassification? {
         return try {
             if (!item.file.exists() || item.file.length() < 64L) return null
-            val bmp = android.graphics.BitmapFactory.decodeFile(item.file.absolutePath) ?: return null
-            val ocrText = try {
-                val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
-                    com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS
-                )
-                val img = com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0)
-                com.google.android.gms.tasks.Tasks.await(
-                    recognizer.process(img),
-                    3500L,
-                    TimeUnit.MILLISECONDS
-                )?.text.orEmpty()
-            } finally {
-                runCatching { bmp.recycle() }
-            }
+            val ocrText = ResourceAwareTaskCoordinator.runWithCpuHeavyPermit(
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+                timeoutMs = 15_000L
+            ) {
+                val bmp = ImageDecodeOptimizer.decodeSampledForInferenceBlocking(item.file, maxDim = 1024)
+                    ?: return@runWithCpuHeavyPermit null
+                try {
+                    val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
+                        com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS
+                    )
+                    val img = com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0)
+                    com.google.android.gms.tasks.Tasks.await(
+                        recognizer.process(img),
+                        3500L,
+                        TimeUnit.MILLISECONDS
+                    )?.text.orEmpty()
+                } finally {
+                    runCatching { bmp.recycle() }
+                }
+            } ?: return null
 
             val low = ocrText.lowercase(Locale.US)
             val isSelf = listOf(
@@ -641,44 +644,27 @@ object HealthCaptureUploadManager {
                 )
             }
 
-            val latch = CountDownLatch(1)
-            var response = JSONObject()
             val progressForward: (Long, Long) -> Unit = { uploaded, total ->
                 onByteProgress?.invoke(uploaded, total)
             }
-            if (appNorm == "SWEATCOIN") {
-                HealthMaintenanceClient.saveSweatcoinScreenshot(
+            val response = if (appNorm == "SWEATCOIN") {
+                HealthMaintenanceClient.saveSweatcoinScreenshotBlocking(
                     db = db,
                     date = date,
                     screenCategory = normCat,
                     photoBytes = photoBytes,
                     sha256 = shaHex,
                     onProgress = progressForward
-                ) { res ->
-                    response = res
-                    latch.countDown()
-                }
+                )
             } else {
-                HealthMaintenanceClient.saveMiFitnessScreenshot(
+                HealthMaintenanceClient.saveMiFitnessScreenshotBlocking(
                     db = db,
                     date = date,
                     screenCategory = normCat,
                     photoBytes = photoBytes,
                     sha256 = shaHex,
                     onProgress = progressForward
-                ) { res ->
-                    response = res
-                    latch.countDown()
-                }
-            }
-
-            val completed = latch.await(25, TimeUnit.SECONDS)
-            if (!completed) {
-                response = JSONObject()
-                    .put("success", false)
-                    .put("acknowledged", false)
-                    .put("offline", true)
-                    .put("error", "Upload timed out after 25s waiting for backend.")
+                )
             }
 
             val lanOk = response.optBoolean("success", false)
@@ -823,6 +809,123 @@ object HealthCaptureUploadManager {
     }
 
     /**
+     * Reconciles all un-uploaded CAPTURED items in `files/health_captures/` into `persistent_upload_queue`
+     * (with `allowDerivativePreview = true`) and mirrors already-completed queue items back into `.json` sidecars.
+     */
+    fun reconcilePendingCapturesIntoQueue(context: Context): Int {
+        val app = context.applicationContext
+        val db = StrictRecordsLocalDb.getInstance(app)
+        val unsynced = getAllCaptures(app).filter { !it.isUploaded && it.file.isFile && it.file.length() > 0L }
+        if (unsynced.isEmpty()) return 0
+
+        var reconciled = 0
+        for (item in unsynced) {
+            if (item.sourceApp == "OTHER") {
+                val ocr = runCatching { inspectCaptureWithMlKit(app, item) }.getOrNull()
+                if (ocr?.isSelfOrBlank == true || ocr == null) {
+                    markCaptureIgnored(item, if (ocr?.isSelfOrBlank == true) "self_or_blank" else "other_app")
+                    continue
+                }
+                if (ocr.detectedApp == "MI_FITNESS" || ocr.detectedApp == "SWEATCOIN") {
+                    item.meta.put("source_app", ocr.detectedApp)
+                    ocr.detectedCategory?.let { item.meta.put("category", it) }
+                    runCatching { item.jsonFile?.writeText(item.meta.toString(2)) }
+                }
+            }
+
+            val resolvedSourceApp = item.meta.optString("source_app", item.sourceApp)
+            val appNorm = if (resolvedSourceApp.equals("SWEATCOIN", ignoreCase = true)) "SWEATCOIN" else "MI_FITNESS"
+            val normCat = normalizeBackendCategory(appNorm, item.category)
+            val date = item.captureDateIso?.takeIf { it.isNotBlank() } ?: db.nowDate()
+            val shaHex = item.sha256.ifBlank {
+                runCatching {
+                    MessageDigest.getInstance("SHA-256").digest(item.file.readBytes()).joinToString("") { "%02x".format(it) }
+                }.getOrDefault("")
+            }
+            val subId = "${appNorm.lowercase(Locale.US)}_${date.replace("-", "")}_${normCat.lowercase(Locale.US)}_${shaHex.take(8).ifBlank { item.timestamp.toString() }}"
+            val existing = PersistentUploadQueueManager.getSubmissionRecord(app, subId)
+            if (existing != null && PersistentUploadQueueManager.isUploadConfirmed(existing)) {
+                markCaptureUploaded(
+                    item = item,
+                    category = normCat,
+                    backendResponse = null,
+                    viaCloud = existing.uploadProvider == UploadProvider.FIRESTORE_INLINE.name ||
+                        existing.uploadProvider == UploadProvider.CLOUD_STORAGE.name
+                )
+                reconciled++
+                continue
+            }
+
+            PersistentUploadQueueManager.enqueueSubmission(
+                context = app,
+                db = db,
+                submissionId = subId,
+                activityId = "${appNorm.lowercase(Locale.US)}_${normCat.lowercase(Locale.US)}",
+                taskType = "HEALTH",
+                date = date,
+                category = "${appNorm}_$normCat",
+                description = "$appNorm $normCat screenshot evidence",
+                fileBytes = ByteArray(0),
+                fileName = item.file.name,
+                existingFilePath = item.file.absolutePath,
+                evidenceId = subId,
+                allowDerivativePreview = true,
+                scheduleNow = false
+            )
+            reconciled++
+        }
+        return reconciled
+    }
+
+    internal fun markHealthSidecarSyncedFromQueue(
+        context: Context,
+        record: PersistentUploadQueueManager.QueuedUploadRecord,
+        ackStr: String
+    ) {
+        val app = context.applicationContext
+        val sha = record.originalSha256.ifBlank { record.sha256Checksum }
+        val match = getAllCaptures(app).firstOrNull { item ->
+            (sha.isNotBlank() && item.sha256.equals(sha, ignoreCase = true)) ||
+                item.file.name == record.fileName ||
+                item.file.absolutePath == record.evidenceFileReference
+        } ?: return
+        val catUpper = record.category.uppercase(Locale.US)
+        val appNorm = if (catUpper.startsWith("SWEATCOIN")) "SWEATCOIN" else "MI_FITNESS"
+        val normCat = normalizeBackendCategory(
+            appNorm,
+            catUpper.removePrefix("SWEATCOIN_").removePrefix("MI_FITNESS_").ifBlank { match.category }
+        )
+        runCatching {
+            val ocr = inspectCaptureWithMlKit(app, match)
+            if (ocr != null) {
+                val db = StrictRecordsLocalDb.getInstance(app)
+                val date = match.captureDateIso?.takeIf { it.isNotBlank() } ?: record.date.ifBlank { db.nowDate() }
+                mergeLocalOcrMetricsCache(db, date, ocr)
+                val hasOcr = ocr.steps != null || ocr.activeCalories != null || ocr.sleepMinutes != null || ocr.heartRateBpm != null
+                match.meta.put("analyzed", hasOcr)
+                if (hasOcr) {
+                    val healthPayload = JSONObject().apply {
+                        put("record_key", "${appNorm.lowercase(Locale.US)}_$date")
+                        put("domain", appNorm.lowercase(Locale.US))
+                        put("date", date)
+                        put("registration_method", "ON_DEVICE_MLKIT_CLOUD")
+                        ocr.steps?.let { put("steps", it) }
+                        ocr.sleepMinutes?.let { put("sleep_minutes", it) }
+                        put("notes", "Extracted via on-device ML Kit; awaiting PC/cloud audit")
+                    }
+                    FirebaseFirestoreSyncEngine.enqueueHealthDomainRecord(
+                        context = app,
+                        recordKey = "${appNorm.lowercase(Locale.US)}_$date",
+                        domainPayload = healthPayload
+                    )
+                }
+            }
+        }
+        match.meta.put("receipt_id", ackStr)
+        markCaptureUploaded(match, normCat, null, viaCloud = true)
+    }
+
+    /**
      * Uploads a single screenshot asynchronously for a specific category.
      */
     fun uploadSingleCapture(
@@ -833,7 +936,10 @@ object HealthCaptureUploadManager {
         category: String,
         callback: (Boolean, String?) -> Unit
     ) {
-        uploadExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            taskKey = "health_single_${item.file.name}",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             val outcome = uploadSingleCaptureSync(context, db, item, targetApp, category)
             callback(outcome.success, outcome.error)
         }
@@ -856,7 +962,10 @@ object HealthCaptureUploadManager {
             return
         }
 
-        uploadExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            taskKey = "health_upload_all_pending",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             val date = db.nowDate()
 
             // First classify with on-device ML Kit OCR so self-captures / blank spinners are excluded
@@ -891,7 +1000,7 @@ object HealthCaptureUploadManager {
                 mainHandler.post {
                     onComplete(0, 0, "Filtered non-health / blank captures; nothing left to upload.")
                 }
-                return@execute
+                return@executeNetworkOrUpload
             }
 
             val total = classifiedList.size
@@ -914,35 +1023,26 @@ object HealthCaptureUploadManager {
 
             val hasMiItems = classifiedList.any { it.targetApp == "MI_FITNESS" }
             val hasSweatItems = classifiedList.any { it.targetApp == "SWEATCOIN" }
-            val latch = CountDownLatch((if (hasMiItems) 1 else 0) + (if (hasSweatItems) 1 else 0))
 
             if (hasMiItems) {
-                HealthMaintenanceClient.getMiFitnessDailyReport(db, date) { r ->
-                    val checklist = r.optJSONArray("checklist")
-                    val done = (0 until (checklist?.length() ?: 0)).mapNotNull { checklist?.optJSONObject(it) }
-                        .filter { it.optString("status") == "CAPTURED" }
-                        .map { normalizeBackendCategory("MI_FITNESS", it.optString("category")) }
-                        .toSet()
-                    miCategories.filterTo(miPending) { !done.contains(it) }
-                    latch.countDown()
-                }
+                val r = HealthMaintenanceClient.getMiFitnessDailyReportBlocking(db, date)
+                val checklist = r.optJSONArray("checklist")
+                val done = (0 until (checklist?.length() ?: 0)).mapNotNull { checklist?.optJSONObject(it) }
+                    .filter { it.optString("status") == "CAPTURED" }
+                    .map { normalizeBackendCategory("MI_FITNESS", it.optString("category")) }
+                    .toSet()
+                miCategories.filterTo(miPending) { !done.contains(it) }
             }
 
             if (hasSweatItems) {
-                HealthMaintenanceClient.getSweatcoinDailyReport(db, date) { r ->
-                    val checklist = r.optJSONArray("checklist")
-                    val done = (0 until (checklist?.length() ?: 0)).mapNotNull { checklist?.optJSONObject(it) }
-                        .filter { it.optString("status") == "CAPTURED" }
-                        .map { normalizeBackendCategory("SWEATCOIN", it.optString("category")) }
-                        .toSet()
-                    sweatCategories.filterTo(sweatPending) { !done.contains(it) }
-                    latch.countDown()
-                }
+                val r = HealthMaintenanceClient.getSweatcoinDailyReportBlocking(db, date)
+                val checklist = r.optJSONArray("checklist")
+                val done = (0 until (checklist?.length() ?: 0)).mapNotNull { checklist?.optJSONObject(it) }
+                    .filter { it.optString("status") == "CAPTURED" }
+                    .map { normalizeBackendCategory("SWEATCOIN", it.optString("category")) }
+                    .toSet()
+                sweatCategories.filterTo(sweatPending) { !done.contains(it) }
             }
-
-            try {
-                latch.await(5, TimeUnit.SECONDS)
-            } catch (_: Exception) {}
 
             if (miPending.isEmpty()) miPending.addAll(miCategories)
             if (sweatPending.isEmpty()) sweatPending.addAll(sweatCategories)
@@ -1015,37 +1115,26 @@ object HealthCaptureUploadManager {
             }
 
             // Trigger report submission & Gemma / OCR extraction per original capture date (never re-dating to today)
-            val submitCount = miUploadedDates.size + sweatUploadedDates.size
             var processedReports = 0
-            if (submitCount > 0) {
-                val submitLatch = CountDownLatch(submitCount)
-                for (miDate in miUploadedDates) {
-                    HealthMaintenanceClient.submitMiFitnessDailyReport(db, miDate) { res ->
-                        if (res.optBoolean("success", false)) {
-                            markAppCapturesFromReportResponse(activity, "MI_FITNESS", res, captureDateIso = miDate)
-                            if (res.optBoolean("analyzed", false) || res.optString("gemma_status").equals("COMPLETED", ignoreCase = true)) {
-                                processedReports++
-                            }
-                        }
-                        Log.i(TAG, "Mi Fitness daily report ($miDate) submitted after batch upload: ${res.optBoolean("success")}")
-                        submitLatch.countDown()
+            for (miDate in miUploadedDates) {
+                val res = HealthMaintenanceClient.submitMiFitnessDailyReportBlocking(db, miDate)
+                if (res.optBoolean("success", false)) {
+                    markAppCapturesFromReportResponse(activity, "MI_FITNESS", res, captureDateIso = miDate)
+                    if (res.optBoolean("analyzed", false) || res.optString("gemma_status").equals("COMPLETED", ignoreCase = true)) {
+                        processedReports++
                     }
                 }
-                for (swDate in sweatUploadedDates) {
-                    HealthMaintenanceClient.submitSweatcoinDailyReport(db, swDate) { res ->
-                        if (res.optBoolean("success", false)) {
-                            markAppCapturesFromReportResponse(activity, "SWEATCOIN", res, captureDateIso = swDate)
-                            if (res.optBoolean("analyzed", false) || res.optString("gemma_status").equals("COMPLETED", ignoreCase = true)) {
-                                processedReports++
-                            }
-                        }
-                        Log.i(TAG, "Sweatcoin daily report ($swDate) submitted after batch upload: ${res.optBoolean("success")}")
-                        submitLatch.countDown()
+                Log.i(TAG, "Mi Fitness daily report ($miDate) submitted after batch upload: ${res.optBoolean("success")}")
+            }
+            for (swDate in sweatUploadedDates) {
+                val res = HealthMaintenanceClient.submitSweatcoinDailyReportBlocking(db, swDate)
+                if (res.optBoolean("success", false)) {
+                    markAppCapturesFromReportResponse(activity, "SWEATCOIN", res, captureDateIso = swDate)
+                    if (res.optBoolean("analyzed", false) || res.optString("gemma_status").equals("COMPLETED", ignoreCase = true)) {
+                        processedReports++
                     }
                 }
-                try {
-                    submitLatch.await(20, TimeUnit.SECONDS)
-                } catch (_: Exception) {}
+                Log.i(TAG, "Sweatcoin daily report ($swDate) submitted after batch upload: ${res.optBoolean("success")}")
             }
 
             publishProgress(
@@ -1076,7 +1165,10 @@ object HealthCaptureUploadManager {
      * Automatically uploads a screenshot taken via the floating toolbar's manual "CAPTURE" button.
      */
     fun autoUploadCapture(context: Context, file: File, sha256: String, onDone: ((Boolean, String?) -> Unit)? = null) {
-        uploadExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            taskKey = "health_auto_${file.name}",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             try {
                 val db = StrictRecordsLocalDb.getInstance(context)
                 val fg = FloatingHealthAssistantController.getForegroundAppPackage(context)
@@ -1102,7 +1194,7 @@ object HealthCaptureUploadManager {
                         Toast.makeText(context, "Open Mi Fitness or Sweatcoin first before capturing.", Toast.LENGTH_SHORT).show()
                     }
                     onDone?.invoke(false, "Ignored StrictRecords self-capture.")
-                    return@execute
+                    return@executeNetworkOrUpload
                 }
                 val isSweat = ocrCls?.detectedApp == "SWEATCOIN" || fg == "in.sweatco.app"
                 val targetApp = if (isSweat) "SWEATCOIN" else "MI_FITNESS"
@@ -1111,39 +1203,30 @@ object HealthCaptureUploadManager {
                     mergeLocalOcrMetricsCache(db, date, ocrCls)
                 }
 
-                val reportLatch = CountDownLatch(1)
                 var nextCat = ocrCls?.detectedCategory ?: "DAILY_OVERVIEW"
 
                 if (ocrCls?.detectedCategory == null) {
                     if (targetApp == "SWEATCOIN") {
-                        HealthMaintenanceClient.getSweatcoinDailyReport(db, date) { r ->
-                            val checklist = r.optJSONArray("checklist")
-                            val done = (0 until (checklist?.length() ?: 0)).mapNotNull { checklist?.optJSONObject(it) }
-                                .filter { it.optString("status") == "CAPTURED" }
-                                .map { normalizeBackendCategory("SWEATCOIN", it.optString("category")) }
-                                .toSet()
-                            nextCat = listOf("DAILY_OVERVIEW", "VERIFIED_STEPS", "DAILY_EARNINGS", "ACTIVITY_HISTORY")
-                                .firstOrNull { !done.contains(it) } ?: "DAILY_OVERVIEW"
-                            reportLatch.countDown()
-                        }
+                        val r = HealthMaintenanceClient.getSweatcoinDailyReportBlocking(db, date)
+                        val checklist = r.optJSONArray("checklist")
+                        val done = (0 until (checklist?.length() ?: 0)).mapNotNull { checklist?.optJSONObject(it) }
+                            .filter { it.optString("status") == "CAPTURED" }
+                            .map { normalizeBackendCategory("SWEATCOIN", it.optString("category")) }
+                            .toSet()
+                        nextCat = listOf("DAILY_OVERVIEW", "VERIFIED_STEPS", "DAILY_EARNINGS", "ACTIVITY_HISTORY")
+                            .firstOrNull { !done.contains(it) } ?: "DAILY_OVERVIEW"
                     } else {
-                        HealthMaintenanceClient.getMiFitnessDailyReport(db, date) { r ->
-                            val checklist = r.optJSONArray("checklist")
-                            val done = (0 until (checklist?.length() ?: 0)).mapNotNull { checklist?.optJSONObject(it) }
-                                .filter { it.optString("status") == "CAPTURED" }
-                                .map { normalizeBackendCategory("MI_FITNESS", it.optString("category")) }
-                                .toSet()
-                            nextCat = DailyMiFitnessReportManager.CHECKLIST_CATEGORIES
-                                .map { normalizeBackendCategory("MI_FITNESS", it.first) }
-                                .firstOrNull { !done.contains(it) }
-                                ?: "DAILY_OVERVIEW"
-                            reportLatch.countDown()
-                        }
+                        val r = HealthMaintenanceClient.getMiFitnessDailyReportBlocking(db, date)
+                        val checklist = r.optJSONArray("checklist")
+                        val done = (0 until (checklist?.length() ?: 0)).mapNotNull { checklist?.optJSONObject(it) }
+                            .filter { it.optString("status") == "CAPTURED" }
+                            .map { normalizeBackendCategory("MI_FITNESS", it.optString("category")) }
+                            .toSet()
+                        nextCat = DailyMiFitnessReportManager.CHECKLIST_CATEGORIES
+                            .map { normalizeBackendCategory("MI_FITNESS", it.first) }
+                            .firstOrNull { !done.contains(it) }
+                            ?: "DAILY_OVERVIEW"
                     }
-
-                    try {
-                        reportLatch.await(3, TimeUnit.SECONDS)
-                    } catch (_: Exception) {}
                 }
 
                 val item = preItem.copy(sourceApp = targetApp, category = nextCat)
@@ -1182,16 +1265,14 @@ object HealthCaptureUploadManager {
                 )
                 if (outcome.success) {
                     if (targetApp == "SWEATCOIN") {
-                        HealthMaintenanceClient.submitSweatcoinDailyReport(db, date) { res ->
-                            if (res.optBoolean("success", false)) {
-                                markAppCapturesFromReportResponse(context, "SWEATCOIN", res)
-                            }
+                        val res = HealthMaintenanceClient.submitSweatcoinDailyReportBlocking(db, date)
+                        if (res.optBoolean("success", false)) {
+                            markAppCapturesFromReportResponse(context, "SWEATCOIN", res)
                         }
                     } else {
-                        HealthMaintenanceClient.submitMiFitnessDailyReport(db, date) { res ->
-                            if (res.optBoolean("success", false)) {
-                                markAppCapturesFromReportResponse(context, "MI_FITNESS", res)
-                            }
+                        val res = HealthMaintenanceClient.submitMiFitnessDailyReportBlocking(db, date)
+                        if (res.optBoolean("success", false)) {
+                            markAppCapturesFromReportResponse(context, "MI_FITNESS", res)
                         }
                     }
                     publishProgress(
@@ -1248,7 +1329,10 @@ object HealthCaptureUploadManager {
             onComplete?.invoke(0, 0, "No screenshots selected.")
             return
         }
-        uploadExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            taskKey = "health_gallery_import_${System.currentTimeMillis() / 1000L}",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             val appNorm = if (targetApp.equals("SWEATCOIN", ignoreCase = true)) "SWEATCOIN" else "MI_FITNESS"
             val dir = getEvidenceStorageDirectory(context)
             if (!dir.exists()) dir.mkdirs()
@@ -1289,7 +1373,7 @@ object HealthCaptureUploadManager {
 
             if (itemsToUpload.isEmpty()) {
                 mainHandler.post { onComplete?.invoke(0, uris.size, "Could not read selected image files.") }
-                return@execute
+                return@executeNetworkOrUpload
             }
 
             var successCount = 0
@@ -1304,23 +1388,17 @@ object HealthCaptureUploadManager {
 
             val date = db.nowDate()
             if (successCount > 0) {
-                val submitLatch = CountDownLatch(1)
                 if (appNorm == "SWEATCOIN") {
-                    HealthMaintenanceClient.submitSweatcoinDailyReport(db, date) { res ->
-                        if (res.optBoolean("success", false)) {
-                            markAppCapturesFromReportResponse(context, "SWEATCOIN", res)
-                        }
-                        submitLatch.countDown()
+                    val res = HealthMaintenanceClient.submitSweatcoinDailyReportBlocking(db, date)
+                    if (res.optBoolean("success", false)) {
+                        markAppCapturesFromReportResponse(context, "SWEATCOIN", res)
                     }
                 } else {
-                    HealthMaintenanceClient.submitMiFitnessDailyReport(db, date) { res ->
-                        if (res.optBoolean("success", false)) {
-                            markAppCapturesFromReportResponse(context, "MI_FITNESS", res)
-                        }
-                        submitLatch.countDown()
+                    val res = HealthMaintenanceClient.submitMiFitnessDailyReportBlocking(db, date)
+                    if (res.optBoolean("success", false)) {
+                        markAppCapturesFromReportResponse(context, "MI_FITNESS", res)
                     }
                 }
-                submitLatch.await(12, TimeUnit.SECONDS)
             }
 
             val msg = if (successCount > 0) {

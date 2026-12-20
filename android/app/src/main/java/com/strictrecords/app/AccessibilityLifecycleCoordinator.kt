@@ -12,7 +12,6 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
-import java.util.concurrent.Executors
 
 /**
  * Single authoritative lifecycle coordinator for StrictRecords' Accessibility permission
@@ -26,6 +25,18 @@ import java.util.concurrent.Executors
 object AccessibilityLifecycleCoordinator {
 
     private const val TAG = "A11yLifecycleCoord"
+    const val ESCALATED_REMINDER_INTERVAL_MS = 30_000L
+
+    data class EscalatedReminderState(
+        val isEscalatedModeActive: Boolean,
+        val isAccessibilityEnabled: Boolean,
+        val disabledToday: Int,
+        val lifetimeDisabled: Int,
+        val isForeground: Boolean,
+        val shouldShowReminderNow: Boolean,
+        val nextReminderDueAtMs: Long,
+        val canDismissPermanently: Boolean
+    )
 
     data class PermissionHealthReport(
         val canDrawOverlays: Boolean,
@@ -100,10 +111,6 @@ object AccessibilityLifecycleCoordinator {
         }
     }
 
-    private val workerExecutor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "StrictA11y-Coordinator").apply { isDaemon = true }
-    }
-
     private val mainHandler: Handler? by lazy {
         runCatching { Looper.getMainLooper()?.let { Handler(it) } }.getOrNull()
     }
@@ -113,6 +120,21 @@ object AccessibilityLifecycleCoordinator {
 
     @Volatile
     private var customEnvironmentAdapter: EnvironmentAdapter? = null
+
+    @Volatile
+    private var isAppInForeground: Boolean = false
+
+    @Volatile
+    private var nextEscalatedReminderDueAtMs: Long = 0L
+
+    @Volatile
+    private var escalatedReminderRunnable: Runnable? = null
+
+    @Volatile
+    private var onEscalatedReminderDueCallback: ((EscalatedReminderState) -> Unit)? = null
+
+    @Volatile
+    private var onEscalatedRecoveryCallback: (() -> Unit)? = null
 
     fun setOverlayControllerForTesting(controller: OverlayController?) {
         customOverlayController = controller
@@ -125,6 +147,190 @@ object AccessibilityLifecycleCoordinator {
     fun resetForTesting() {
         customOverlayController = null
         customEnvironmentAdapter = null
+        cancelEscalatedReminderSchedule()
+        isAppInForeground = false
+        onEscalatedReminderDueCallback = null
+        onEscalatedRecoveryCallback = null
+    }
+
+    @Synchronized
+    private fun cancelEscalatedReminderSchedule() {
+        escalatedReminderRunnable?.let { runnable ->
+            mainHandler?.removeCallbacks(runnable)
+        }
+        escalatedReminderRunnable = null
+        nextEscalatedReminderDueAtMs = 0L
+    }
+
+    /**
+     * Evaluates the >10 daily disable escalated reminder state by rechecking the actual
+     * Accessibility service status and updating [AccessibilityOffCounter].
+     * Never applies points deductions or penalties.
+     */
+    fun getEscalatedReminderState(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis()
+    ): EscalatedReminderState {
+        val appCtx = context.applicationContext ?: context
+        val detection = AccessibilityPermissionReminderManager.inspectCurrentState(appCtx)
+        val isEnabled = detection.state == AccessibilityServiceOperationalState.ENABLED
+        val counter = AccessibilityOffCounter.recordObservedState(appCtx, isEnabled, nowMs)
+
+        if (isEnabled) {
+            cancelEscalatedReminderSchedule()
+            return EscalatedReminderState(
+                isEscalatedModeActive = false,
+                isAccessibilityEnabled = true,
+                disabledToday = counter.disabledToday,
+                lifetimeDisabled = counter.lifetimeDisabled,
+                isForeground = isAppInForeground,
+                shouldShowReminderNow = false,
+                nextReminderDueAtMs = 0L,
+                canDismissPermanently = true
+            )
+        }
+
+        val escalatedActive = counter.exceedsDailyThreshold
+        if (!escalatedActive) {
+            cancelEscalatedReminderSchedule()
+            return EscalatedReminderState(
+                isEscalatedModeActive = false,
+                isAccessibilityEnabled = false,
+                disabledToday = counter.disabledToday,
+                lifetimeDisabled = counter.lifetimeDisabled,
+                isForeground = isAppInForeground,
+                shouldShowReminderNow = false,
+                nextReminderDueAtMs = 0L,
+                canDismissPermanently = false
+            )
+        }
+
+        val dueAt = nextEscalatedReminderDueAtMs
+        val shouldShowNow = isAppInForeground && (dueAt == 0L || nowMs >= dueAt)
+        return EscalatedReminderState(
+            isEscalatedModeActive = true,
+            isAccessibilityEnabled = false,
+            disabledToday = counter.disabledToday,
+            lifetimeDisabled = counter.lifetimeDisabled,
+            isForeground = isAppInForeground,
+            shouldShowReminderNow = shouldShowNow,
+            nextReminderDueAtMs = dueAt,
+            canDismissPermanently = false
+        )
+    }
+
+    /**
+     * Starts or refreshes the single foreground 30-second reminder loop for [MainActivity].
+     * Replacing callbacks and cancelling any prior pending runnable prevents duplicate timers
+     * across rotation, recreation, or app restart.
+     */
+    @Synchronized
+    fun startForegroundReminderLoop(
+        context: Context,
+        onReminderDue: (EscalatedReminderState) -> Unit,
+        onRecovered: (() -> Unit)? = null
+    ) {
+        val appCtx = context.applicationContext ?: context
+        isAppInForeground = true
+        onEscalatedReminderDueCallback = onReminderDue
+        onEscalatedRecoveryCallback = onRecovered
+
+        escalatedReminderRunnable?.let { mainHandler?.removeCallbacks(it) }
+        escalatedReminderRunnable = null
+
+        val nowMs = System.currentTimeMillis()
+        val state = getEscalatedReminderState(appCtx, nowMs)
+        if (state.isAccessibilityEnabled) {
+            onRecovered?.invoke()
+            return
+        }
+        if (!state.isEscalatedModeActive) {
+            return
+        }
+
+        if (state.shouldShowReminderNow) {
+            nextEscalatedReminderDueAtMs = nowMs + ESCALATED_REMINDER_INTERVAL_MS
+            onReminderDue(state.copy(nextReminderDueAtMs = nextEscalatedReminderDueAtMs))
+            scheduleNextEscalatedCheck(appCtx, ESCALATED_REMINDER_INTERVAL_MS)
+        } else {
+            val delayMs = (state.nextReminderDueAtMs - nowMs).coerceIn(1_000L, ESCALATED_REMINDER_INTERVAL_MS)
+            scheduleNextEscalatedCheck(appCtx, delayMs)
+        }
+    }
+
+    @Synchronized
+    private fun scheduleNextEscalatedCheck(appCtx: Context, delayMs: Long) {
+        escalatedReminderRunnable?.let { mainHandler?.removeCallbacks(it) }
+        val runnable = Runnable {
+            synchronized(this@AccessibilityLifecycleCoordinator) {
+                if (!isAppInForeground) return@Runnable
+                val nowMs = System.currentTimeMillis()
+                val state = getEscalatedReminderState(appCtx, nowMs)
+                if (state.isAccessibilityEnabled) {
+                    onEscalatedRecoveryCallback?.invoke()
+                    return@Runnable
+                }
+                if (!state.isEscalatedModeActive) {
+                    return@Runnable
+                }
+                if (state.shouldShowReminderNow) {
+                    nextEscalatedReminderDueAtMs = nowMs + ESCALATED_REMINDER_INTERVAL_MS
+                    onEscalatedReminderDueCallback?.invoke(
+                        state.copy(nextReminderDueAtMs = nextEscalatedReminderDueAtMs)
+                    )
+                    scheduleNextEscalatedCheck(appCtx, ESCALATED_REMINDER_INTERVAL_MS)
+                } else {
+                    val remaining = (state.nextReminderDueAtMs - nowMs).coerceIn(1_000L, ESCALATED_REMINDER_INTERVAL_MS)
+                    scheduleNextEscalatedCheck(appCtx, remaining)
+                }
+            }
+        }
+        escalatedReminderRunnable = runnable
+        mainHandler?.postDelayed(runnable, delayMs.coerceIn(1_000L, ESCALATED_REMINDER_INTERVAL_MS))
+    }
+
+    /**
+     * Pauses the foreground 30-second reminder loop when StrictRecords is backgrounded.
+     * Never force-launches Activities while backgrounded.
+     */
+    @Synchronized
+    fun pauseForegroundReminderLoop() {
+        isAppInForeground = false
+        escalatedReminderRunnable?.let { mainHandler?.removeCallbacks(it) }
+        escalatedReminderRunnable = null
+    }
+
+    /**
+     * Handles Dismiss/Snooze on the 30-second reminder dialog.
+     * Rechecks actual Accessibility status first: if enabled, clears state and enables Dismiss;
+     * if still disabled, snoozes for at most 30 seconds and reschedules if in foreground.
+     */
+    @Synchronized
+    fun onEscalatedReminderDismissed(context: Context): EscalatedReminderState {
+        val appCtx = context.applicationContext ?: context
+        val nowMs = System.currentTimeMillis()
+        val state = getEscalatedReminderState(appCtx, nowMs)
+        if (state.isAccessibilityEnabled) {
+            onEscalatedRecoveryCallback?.invoke()
+            return state
+        }
+        if (state.isEscalatedModeActive) {
+            nextEscalatedReminderDueAtMs = nowMs + ESCALATED_REMINDER_INTERVAL_MS
+            if (isAppInForeground) {
+                scheduleNextEscalatedCheck(appCtx, ESCALATED_REMINDER_INTERVAL_MS)
+            }
+            return state.copy(
+                shouldShowReminderNow = false,
+                nextReminderDueAtMs = nextEscalatedReminderDueAtMs,
+                canDismissPermanently = false
+            )
+        }
+        return state
+    }
+
+    @Synchronized
+    fun onEscalatedReminderShown(nowMs: Long = System.currentTimeMillis()) {
+        nextEscalatedReminderDueAtMs = nowMs + ESCALATED_REMINDER_INTERVAL_MS
     }
 
     private fun overlayController(): OverlayController =
@@ -213,7 +419,14 @@ object AccessibilityLifecycleCoordinator {
         val permissions = getPermissionHealthReport(appCtx)
         val overlays = overlayController()
 
-        val isHealthy = detection.state == AccessibilityServiceOperationalState.ENABLED && !graceStatus.isInterrupted
+        val isA11yEnabled = detection.state == AccessibilityServiceOperationalState.ENABLED
+        AccessibilityOffCounter.recordObservedState(appCtx, isA11yEnabled)
+        if (isA11yEnabled) {
+            cancelEscalatedReminderSchedule()
+            onEscalatedRecoveryCallback?.invoke()
+        }
+
+        val isHealthy = isA11yEnabled && !graceStatus.isInterrupted
         if (isHealthy) {
             overlays.hideAllOverlays()
         }
@@ -233,7 +446,10 @@ object AccessibilityLifecycleCoordinator {
      */
     fun onAppStartAsync(context: Context) {
         val appCtx = context.applicationContext ?: context
-        workerExecutor.execute {
+        ResourceAwareTaskCoordinator.executeDbOrUi(
+            "a11y_app_start",
+            ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             runCatching { onAppStart(appCtx) }
                 .onFailure { Log.w(TAG, "onAppStartAsync failed: ${it.message}") }
         }
@@ -254,7 +470,14 @@ object AccessibilityLifecycleCoordinator {
         val detection = reminderDecision.detectionSnapshot
         val permissions = getPermissionHealthReport(appCtx)
 
-        val isHealthy = detection.state == AccessibilityServiceOperationalState.ENABLED && !graceStatus.isInterrupted
+        val isA11yEnabled = detection.state == AccessibilityServiceOperationalState.ENABLED
+        AccessibilityOffCounter.recordObservedState(appCtx, isA11yEnabled)
+        if (isA11yEnabled) {
+            cancelEscalatedReminderSchedule()
+            onEscalatedRecoveryCallback?.invoke()
+        }
+
+        val isHealthy = isA11yEnabled && !graceStatus.isInterrupted
         if (isHealthy) {
             overlays.hideAllOverlays()
         }
@@ -275,8 +498,11 @@ object AccessibilityLifecycleCoordinator {
     fun onAppResumeRecheckAsync(activity: Activity, onUiRefresh: (() -> Unit)? = null) {
         val appCtx = activity.applicationContext ?: activity
         overlayController().onReturnedToForeground(appCtx)
-        workerExecutor.execute {
-            val state = runCatching { onAppResumeRecheck(appCtx) }.getOrNull() ?: return@execute
+        ResourceAwareTaskCoordinator.executeDbOrUi(
+            "a11y_resume_recheck",
+            ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
+            val state = runCatching { onAppResumeRecheck(appCtx) }.getOrNull() ?: return@executeDbOrUi
             mainHandler?.post {
                 if (activity.isFinishing || activity.isDestroyed) return@post
                 if (state.isRestored) {
@@ -299,6 +525,7 @@ object AccessibilityLifecycleCoordinator {
      * Accessibility/Usage Access is genuinely interrupted AND [Settings.canDrawOverlays] is granted.
      */
     fun onAppBackgrounded(context: Context): AccessibilityCoordinatorState {
+        pauseForegroundReminderLoop()
         val appCtx = context.applicationContext ?: context
         val graceStatus = AccessibilityGraceManager.checkAccessibilityState(appCtx)
         val reminderDecision = AccessibilityPermissionReminderManager.getCurrentDecision(appCtx)
@@ -306,7 +533,15 @@ object AccessibilityLifecycleCoordinator {
         val permissions = getPermissionHealthReport(appCtx)
         val overlays = overlayController()
 
-        val isHealthy = detection.state == AccessibilityServiceOperationalState.ENABLED && !graceStatus.isInterrupted
+        val isA11yEnabled = detection.state == AccessibilityServiceOperationalState.ENABLED
+        AccessibilityOffCounter.recordObservedState(appCtx, isA11yEnabled)
+        if (isA11yEnabled) {
+            cancelEscalatedReminderSchedule()
+            onEscalatedRecoveryCallback?.invoke()
+        }
+
+        val isHealthy = isA11yEnabled && !graceStatus.isInterrupted
+
         val shouldShowOverlay = graceStatus.isInterrupted && permissions.canDrawOverlays
 
         if (isHealthy || !graceStatus.isInterrupted) {
@@ -339,7 +574,14 @@ object AccessibilityLifecycleCoordinator {
         val detection = reminderDecision.detectionSnapshot
         val permissions = getPermissionHealthReport(appCtx)
 
-        val isHealthy = !graceStatus.isInterrupted && detection.state == AccessibilityServiceOperationalState.ENABLED
+        val isA11yEnabled = detection.state == AccessibilityServiceOperationalState.ENABLED
+        AccessibilityOffCounter.recordObservedState(appCtx, isA11yEnabled)
+        if (isA11yEnabled) {
+            cancelEscalatedReminderSchedule()
+            onEscalatedRecoveryCallback?.invoke()
+        }
+
+        val isHealthy = !graceStatus.isInterrupted && isA11yEnabled
         if (isHealthy) {
             overlays.hideAllOverlays()
         } else {
@@ -370,6 +612,9 @@ object AccessibilityLifecycleCoordinator {
         val reminderDecision = AccessibilityPermissionReminderManager.onServiceLifecycleChanged(appCtx)
         val detection = reminderDecision.detectionSnapshot
         val permissions = getPermissionHealthReport(appCtx)
+
+        val isA11yEnabled = detection.state == AccessibilityServiceOperationalState.ENABLED
+        AccessibilityOffCounter.recordObservedState(appCtx, isA11yEnabled)
 
         val shouldShowOverlay = graceStatus.isInterrupted && permissions.canDrawOverlays
         if (shouldShowOverlay) {

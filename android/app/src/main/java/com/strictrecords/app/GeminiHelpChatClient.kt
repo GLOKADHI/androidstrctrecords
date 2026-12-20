@@ -14,8 +14,8 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Backend client for the StrictRecords Gemini AI Live Help Chat assistant.
@@ -36,9 +36,7 @@ object GeminiHelpChatClient {
     private const val SECURE_PREFS = "strictrecords_secure_config"
     private const val KEY_CHAT_ENDPOINT = "gemini_help_chat_endpoint"
 
-    private val chatExecutor = Executors.newCachedThreadPool { r ->
-        Thread(r, "GeminiHelpChat-IO").apply { isDaemon = true }
-    }
+    private val taskSeq = AtomicLong(0L)
     private val inFlightRequests = ConcurrentHashMap<String, AtomicBoolean>()
 
     sealed class TransportOutcome {
@@ -129,7 +127,10 @@ object GeminiHelpChatClient {
             return reqId
         }
 
-        chatExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "gemini_chat_$reqId",
+            ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             try {
                 val outcome = executeSendBlocking(
                     context = app,
@@ -323,28 +324,18 @@ object GeminiHelpChatClient {
             }
         }
         if (localPairs.isNotEmpty()) {
-            val latch = java.util.concurrent.CountDownLatch(localPairs.size)
             for ((idx, pair) in localPairs) {
-                chatExecutor.execute {
-                    try {
-                        val parsed = runCatching { URL(pair.first) }.getOrNull()
-                        if (parsed != null) {
-                            val host = parsed.host
-                            val port = if (parsed.port > 0) parsed.port else parsed.defaultPort
-                            val ok = runCatching {
-                                java.net.Socket().use { sock ->
-                                    sock.connect(java.net.InetSocketAddress(host, port), 800)
-                                    true
-                                }
-                            }.getOrDefault(false)
-                            results[idx] = ok
-                        }
-                    } finally {
-                        latch.countDown()
+                val parsed = runCatching { URL(pair.first) }.getOrNull() ?: continue
+                val host = parsed.host
+                val port = if (parsed.port > 0) parsed.port else parsed.defaultPort
+                val ok = runCatching {
+                    java.net.Socket().use { sock ->
+                        sock.connect(java.net.InetSocketAddress(host, port), 350)
+                        true
                     }
-                }
+                }.getOrDefault(false)
+                results[idx] = ok
             }
-            runCatching { latch.await(950L, java.util.concurrent.TimeUnit.MILLISECONDS) }
         }
         return targets.filterIndexed { idx, _ -> results[idx] }
     }
@@ -356,7 +347,10 @@ object GeminiHelpChatClient {
         onFinished: (Boolean) -> Unit = {}
     ) {
         val app = context.applicationContext
-        chatExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "gemini_sync_conv_${conversation.conversationId}_${taskSeq.incrementAndGet()}",
+            ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             val ok = syncConversationBlocking(app, conversation, messages)
             onFinished(ok)
         }
@@ -441,7 +435,10 @@ object GeminiHelpChatClient {
         onFinished: (Boolean) -> Unit = {}
     ) {
         val app = context.applicationContext
-        chatExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "gemini_pull_hist_${userId}_${taskSeq.incrementAndGet()}",
+            ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             val ok = pullHistoryBlocking(app, userId)
             onFinished(ok)
         }
@@ -522,7 +519,10 @@ object GeminiHelpChatClient {
         onFinished: (Boolean) -> Unit = {}
     ) {
         val app = context.applicationContext
-        chatExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "gemini_del_conv_${conversationId}_${taskSeq.incrementAndGet()}",
+            ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             val ok = deleteConversationRemoteBlocking(app, userId, conversationId)
             onFinished(ok)
         }
@@ -778,11 +778,14 @@ object GeminiHelpChatClient {
 
     fun replayPendingOfflineRequestsAsync(context: Context, onReplayed: (Int) -> Unit = {}) {
         val app = context.applicationContext
-        chatExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "gemini_replay_offline_${taskSeq.incrementAndGet()}",
+            ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             val pending = GeminiAssistantEngine.listPendingSyncRequests(app)
             if (pending.isEmpty()) {
                 onReplayed(0)
-                return@execute
+                return@executeNetworkOrUpload
             }
             var syncedCount = 0
             for (req in pending) {
@@ -1159,7 +1162,10 @@ object GeminiHelpChatClient {
         onComplete: (Boolean, String, JSONObject?) -> Unit
     ) {
         val app = context.applicationContext
-        chatExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "gemini_exec_action_${requestId}_${taskSeq.incrementAndGet()}",
+            ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             val outgoingActionPayload = JSONObject(actionPayload.toString())
             val localPath = outgoingActionPayload.optString("local_file_path").trim()
             if (localPath.isNotBlank() && outgoingActionPayload.optString("evidence_id").isBlank()) {
@@ -1188,7 +1194,7 @@ object GeminiHelpChatClient {
                             upRes.error.ifBlank { "Shared StrictRecords backend is unreachable — proof stays saved offline until connection returns." },
                             null
                         )
-                        return@execute
+                        return@executeNetworkOrUpload
                     }
                     outgoingActionPayload.put("evidence_id", upRes.evidenceId)
                     outgoingActionPayload.put("upload_id", upRes.uploadId)
@@ -1209,7 +1215,7 @@ object GeminiHelpChatClient {
             val resp = postAssistantEndpoint(app, "/api/gemini-help/action/execute", body)
             if (resp == null) {
                 onComplete(false, "Shared StrictRecords backend is unreachable. Your action was saved and can be retried once online.", null)
-                return@execute
+                return@executeNetworkOrUpload
             }
             GeminiHelpChatModels.AssistantRequestRecord.fromJson(resp.optJSONObject("request"))?.let {
                 GeminiAssistantEngine.upsertRequestRecord(app, it)
@@ -1231,7 +1237,10 @@ object GeminiHelpChatClient {
         onComplete: (Boolean, String) -> Unit
     ) {
         val app = context.applicationContext
-        chatExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "gemini_cancel_action_${requestId}_${taskSeq.incrementAndGet()}",
+            ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             val resp = postAssistantEndpoint(
                 app,
                 "/api/gemini-help/action/cancel",
@@ -1248,7 +1257,10 @@ object GeminiHelpChatClient {
         onComplete: (Boolean, List<GeminiHelpChatModels.AssistantRequestRecord>) -> Unit
     ) {
         val app = context.applicationContext
-        chatExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "gemini_pull_reqs_${taskSeq.incrementAndGet()}",
+            ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             val resp = postAssistantEndpoint(
                 app,
                 "/api/gemini-help/requests",
@@ -1256,7 +1268,7 @@ object GeminiHelpChatClient {
             )
             if (resp == null || !resp.optBoolean("success", false)) {
                 onComplete(false, GeminiAssistantEngine.listCachedRequests(app))
-                return@execute
+                return@executeNetworkOrUpload
             }
             val arr = resp.optJSONArray("requests") ?: JSONArray()
             val list = buildList {
@@ -1278,7 +1290,10 @@ object GeminiHelpChatClient {
         onComplete: (Boolean, String) -> Unit
     ) {
         val app = context.applicationContext
-        chatExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "gemini_decide_req_${requestId}_${taskSeq.incrementAndGet()}",
+            ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             val resp = postAssistantEndpoint(
                 app,
                 "/api/gemini-help/requests/decide",
@@ -1291,7 +1306,7 @@ object GeminiHelpChatClient {
             )
             if (resp == null) {
                 onComplete(false, "Backend unreachable. Connect to Windows PC server.")
-                return@execute
+                return@executeNetworkOrUpload
             }
             GeminiHelpChatModels.AssistantRequestRecord.fromJson(resp.optJSONObject("request"))?.let {
                 GeminiAssistantEngine.upsertRequestRecord(app, it)

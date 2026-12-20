@@ -227,6 +227,15 @@ object FirestoreInlineEvidenceCodec {
     }
 
     private fun buildCompactPreviewJpeg(originalBytes: ByteArray, maxBytes: Int): ByteArray? {
+        return ResourceAwareTaskCoordinator.runWithCpuHeavyPermit(
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+            timeoutMs = 30_000L
+        ) {
+            buildCompactPreviewJpegInternal(originalBytes, maxBytes)
+        }
+    }
+
+    private fun buildCompactPreviewJpegInternal(originalBytes: ByteArray, maxBytes: Int): ByteArray? {
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(originalBytes, 0, originalBytes.size, bounds)

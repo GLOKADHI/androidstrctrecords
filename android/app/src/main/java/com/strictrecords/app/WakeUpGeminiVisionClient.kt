@@ -190,6 +190,7 @@ object WakeUpGeminiVisionClient {
             batchId = req.verificationSessionId.ifBlank { resolvedSubId },
             evidenceId = resolvedEvId,
             direction = req.requestedDirection.name,
+            allowDerivativePreview = true,
             scheduleNow = false
         )
 
@@ -494,28 +495,58 @@ object WakeUpGeminiVisionClient {
             targetChannel = if (record.uploadProvider == UploadProvider.FIRESTORE_INLINE.name) "FIRESTORE_INLINE" else "FIREBASE_STORAGE"
         )
         val res = analyzeUploadedChallenge(app, req, upRes)
-        if (res.verdict != Verdict.PENDING_OFFLINE && FirebaseConfig.isCloudSyncEnabled(app) && FirebaseAuthManager.isSignedIn(app)) {
-            val statusStr = when (res.verdict) {
-                Verdict.APPROVED -> "APPROVED"
-                Verdict.REJECTED, Verdict.NEEDS_RETRY -> "REJECTED"
-                else -> "NEEDS_REVIEW"
-            }
-            val nowIso = StrictRecordsLocalDb.getInstance(app).nowIso()
-            FirebaseFirestoreSyncEngine.writeEvidenceDocumentDirect(
-                context = app,
-                submissionId = record.submissionId,
-                docFields = mapOf(
-                    "evidence_id" to record.evidenceId,
-                    "submission_id" to record.submissionId,
-                    "validation_status" to statusStr,
-                    "ai_validation_status" to statusStr,
-                    "analysis_job_id" to job.jobId,
-                    "analysis_state" to AiAnalysisJobRecord.STATE_COMPLETED,
-                    "analysis_provider" to job.modelProvider,
-                    "analysis_completed_at" to nowIso,
-                    "updated_at" to nowIso
+        if (res.verdict != Verdict.PENDING_OFFLINE) {
+            if (FirebaseConfig.isCloudSyncEnabled(app) && FirebaseAuthManager.isSignedIn(app)) {
+                val statusStr = when (res.verdict) {
+                    Verdict.APPROVED -> "APPROVED"
+                    Verdict.REJECTED, Verdict.NEEDS_RETRY -> "REJECTED"
+                    else -> "NEEDS_REVIEW"
+                }
+                val nowIso = StrictRecordsLocalDb.getInstance(app).nowIso()
+                FirebaseFirestoreSyncEngine.writeEvidenceDocumentDirect(
+                    context = app,
+                    submissionId = record.submissionId,
+                    docFields = mapOf(
+                        "evidence_id" to record.evidenceId,
+                        "submission_id" to record.submissionId,
+                        "validation_status" to statusStr,
+                        "ai_validation_status" to statusStr,
+                        "analysis_job_id" to job.jobId,
+                        "analysis_state" to AiAnalysisJobRecord.STATE_COMPLETED,
+                        "analysis_provider" to job.modelProvider,
+                        "analysis_completed_at" to nowIso,
+                        "updated_at" to nowIso
+                    )
                 )
-            )
+            }
+            val sessionId = record.sessionId.ifBlank { record.batchId }
+            val localDb = StrictRecordsLocalDb.getInstance(app)
+            val resolvedDate = record.date.ifBlank { localDb.nowDate() }
+            val settled = runCatching {
+                WakeUpSubmissionCoordinator.reconcileCompletedSessionPointsIfReady(
+                    context = app,
+                    sessionId = sessionId,
+                    date = resolvedDate
+                )
+            }.getOrNull()
+            if (settled != null &&
+                settled.state == WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED
+            ) {
+                runCatching {
+                    val cv = android.content.ContentValues().apply {
+                        put("points_awarded", settled.pointsAwarded)
+                        put("points_transaction_status", "CREDITED")
+                        put("updated_at", localDb.nowIso())
+                    }
+                    localDb.writableDatabase.update(
+                        PersistentUploadQueueManager.TABLE_NAME,
+                        cv,
+                        "submission_id = ? AND state IN ('APPROVED', 'COMPLETED')",
+                        arrayOf(record.submissionId)
+                    )
+                    EvidencePipelineRepository.refreshFromDbAsync(app)
+                }
+            }
         }
     }
 

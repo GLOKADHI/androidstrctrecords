@@ -5,8 +5,6 @@ package com.strictrecords.app
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -896,15 +894,16 @@ class DietDishDetailCaptureActivity : Activity() {
                 break
             }
         }
-        if (filePath.isNullOrBlank() || !File(filePath).exists()) return
+        val nonNullPath = filePath?.takeIf { it.isNotBlank() } ?: return
+        val previewFile = File(nonNullPath)
+        if (!previewFile.isFile || previewFile.length() <= 0L) return
 
-        val bmp = BitmapFactory.decodeFile(filePath) ?: return
         val iv = ImageView(this).apply {
-            setImageBitmap(bmp)
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
+        ImageDecodeOptimizer.loadFileIntoImageViewAsync(previewFile, iv, 960, 960)
 
         AlertDialog.Builder(this)
             .setTitle(angleKey.replace('_', ' '))
@@ -1055,10 +1054,10 @@ class DietDishDetailCaptureActivity : Activity() {
         btnCamera?.text = "🔄 RETAKE"
         btnRemove?.visibility = View.VISIBLE
 
-        if (filePath.isNotBlank() && File(filePath).exists()) {
-            val bmp = BitmapFactory.decodeFile(filePath)
-            if (bmp != null) {
-                thumb?.setImageBitmap(bmp)
+        if (filePath.isNotBlank()) {
+            val file = File(filePath)
+            if (file.isFile && file.length() > 0L && thumb != null) {
+                ImageDecodeOptimizer.loadFileIntoImageViewAsync(file, thumb, 200, 200)
             }
         }
     }

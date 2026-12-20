@@ -25,6 +25,11 @@ class EvidenceUploadWorker(context: Context, params: WorkerParameters) : Corouti
                 ?: return@withSubmissionLock Result.failure()
 
             if (initial.state in PersistentUploadQueueManager.States.ALL_TERMINAL_STATES) {
+                if (initial.taskType.uppercase(Locale.US) in setOf("WAKE_UP_HEAD_POSE_CHALLENGE", "WAKE_UP") &&
+                    initial.pointsTransactionStatus.equals("PENDING", ignoreCase = true)
+                ) {
+                    reconcileWakeUpPointsAndUpdateQueue(app, initial)
+                }
                 EvidencePipelineRepository.transitionStage(
                     app, id, PipelineStage.SAVING_RESULTS_AND_SYNCING, StageStatus.COMPLETED
                 )
@@ -41,12 +46,18 @@ class EvidenceUploadWorker(context: Context, params: WorkerParameters) : Corouti
                 if (remainingMs in 1L..15_000L) {
                     kotlinx.coroutines.delay(remainingMs)
                 } else if (remainingMs > 15_000L) {
-                    EvidenceProcessingManager.enqueueWorkManagerJob(
-                        context = app,
-                        submissionId = id,
-                        replaceExisting = true,
-                        initialDelayMs = remainingMs
-                    )
+                    ResourceAwareTaskCoordinator.scheduleOnce(
+                        taskKey = "requeue_ev_$id",
+                        delayMs = remainingMs,
+                        priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+                        isNetworkWork = false
+                    ) {
+                        EvidenceProcessingManager.enqueueWorkManagerJob(
+                            context = app,
+                            submissionId = id,
+                            replaceExisting = false
+                        )
+                    }
                     return@withSubmissionLock Result.success()
                 }
                 PersistentUploadQueueManager.processSubmissionAlreadyLocked(app, id)
@@ -82,6 +93,8 @@ class EvidenceUploadWorker(context: Context, params: WorkerParameters) : Corouti
                     if (job != null) {
                         WakeUpGeminiVisionClient.processAcknowledgedSubmission(app, recordAfterUpload, job)
                     }
+                    val latestWake = PersistentUploadQueueManager.getSubmissionRecord(app, id) ?: recordAfterUpload
+                    reconcileWakeUpPointsAndUpdateQueue(app, latestWake)
                 }
                 "HOURLY", "BATH", "TRAVEL", "GYM", "SLEEP" -> {
                     val job = EvidencePipelineRepository.queueAiAnalysisIfAcknowledged(
@@ -176,6 +189,38 @@ class EvidenceUploadWorker(context: Context, params: WorkerParameters) : Corouti
                 Result.success()
             } else {
                 Result.retry()
+            }
+        }
+    }
+
+    private fun reconcileWakeUpPointsAndUpdateQueue(
+        app: Context,
+        record: PersistentUploadQueueManager.QueuedUploadRecord
+    ) {
+        val localDb = StrictRecordsLocalDb.getInstance(app)
+        val sessionId = record.sessionId.ifBlank { record.batchId }
+        val resolvedDate = record.date.ifBlank { localDb.nowDate() }
+        val settled = runCatching {
+            WakeUpSubmissionCoordinator.reconcileCompletedSessionPointsIfReady(
+                context = app,
+                sessionId = sessionId,
+                date = resolvedDate
+            )
+        }.getOrNull() ?: return
+        if (settled.state == WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDITED) {
+            runCatching {
+                val cv = android.content.ContentValues().apply {
+                    put("points_awarded", settled.pointsAwarded)
+                    put("points_transaction_status", "CREDITED")
+                    put("updated_at", localDb.nowIso())
+                }
+                localDb.writableDatabase.update(
+                    PersistentUploadQueueManager.TABLE_NAME,
+                    cv,
+                    "submission_id = ? AND state IN ('APPROVED', 'COMPLETED')",
+                    arrayOf(record.submissionId)
+                )
+                EvidencePipelineRepository.refreshFromDbAsync(app)
             }
         }
     }

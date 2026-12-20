@@ -102,7 +102,16 @@ object RewardsDashboardUi {
         callbacks: Callbacks
     ): View {
         val snapshot = captureSnapshot(context, db, st, score, isAdminMode, isDevMode)
-        val liveCallbacks = callbacks.copy(
+        val liveCallbacks = bindLiveCallbacks(context, db, callbacks)
+        return createView(context, snapshot, liveCallbacks)
+    }
+
+    fun bindLiveCallbacks(
+        context: Context,
+        db: StrictRecordsLocalDb,
+        callbacks: Callbacks
+    ): Callbacks {
+        return callbacks.copy(
             onPurchaseProduct = { product, done ->
                 CoinsMarketplaceManager.purchaseProductAsync(context, product.productId) { ok, msg, res ->
                     val payload = res?.let { JSONObject(it.toString()) } ?: JSONObject()
@@ -147,7 +156,6 @@ object RewardsDashboardUi {
             },
             nowMsProvider = { db.authoritativeNowMs() }
         )
-        return createView(context, snapshot, liveCallbacks)
     }
 
     /**

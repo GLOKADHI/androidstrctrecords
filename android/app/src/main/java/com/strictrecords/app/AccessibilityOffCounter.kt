@@ -31,7 +31,8 @@ object AccessibilityOffCounter {
         val lifetimeDisabled: Int,
         val lastDisabledLabel: String,
         val lastEnabledLabel: String,
-        val thresholdReached: Boolean = disabledToday >= DAILY_ESCALATION_THRESHOLD
+        val thresholdReached: Boolean = disabledToday >= DAILY_ESCALATION_THRESHOLD,
+        val exceedsDailyThreshold: Boolean = disabledToday > DAILY_ESCALATION_THRESHOLD
     )
 
     private fun todayIso(): String =

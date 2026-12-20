@@ -406,6 +406,7 @@ object EvidencePipelineRepository {
         val app = context.applicationContext
         val db = StrictRecordsLocalDb.getInstance(app)
         EvidenceProcessingManager.ensureTable(db)
+        FirebaseStorageClient.resetStorageBucketCircuitBreaker(app)
         val existing = PersistentUploadQueueManager.getSubmissionRecord(app, submissionId) ?: return@withSubmissionLockBlocking null
         if (existing.state in PersistentUploadQueueManager.States.TERMINAL_STATES) {
             return@withSubmissionLockBlocking getRecord(app, submissionId)
@@ -481,7 +482,7 @@ object EvidencePipelineRepository {
                 if (!photoFile.isFile || photoFile.length() <= 0L) continue
                 withSubmissionLockBlocking(wake.submissionId) {
                     val existing = PersistentUploadQueueManager.getSubmissionRecord(app, wake.submissionId)
-                    if (existing == null) {
+                    if (existing == null || (!existing.allowDerivativePreview && !PersistentUploadQueueManager.isUploadConfirmed(existing))) {
                         PersistentUploadQueueManager.enqueueSubmission(
                             context = app,
                             db = db,
@@ -497,6 +498,7 @@ object EvidencePipelineRepository {
                             batchId = wake.sessionId.ifBlank { wake.submissionId },
                             evidenceId = wake.evidenceId,
                             direction = wake.direction,
+                            allowDerivativePreview = true,
                             scheduleNow = false
                         )
                     }
@@ -504,7 +506,11 @@ object EvidencePipelineRepository {
             }
         }
 
-        // 1b. Prune non-Diet/non-Gym pending proofs older than 12 hours
+        // 1a. Reconcile pending CAPTURED health_captures/ & contradictory/stuck queue rows
+        runCatching { HealthCaptureUploadManager.reconcilePendingCapturesIntoQueue(app) }
+        runCatching { PersistentUploadQueueManager.reconcileContradictoryAndStuckRows(app) }
+
+        // 1b. Only prune already-acknowledged terminal COMPLETED/APPROVED history (never unacknowledged pending proofs)
         runCatching { pruneExpiredPendingProofs(app) }
 
         // 2. Reconcile all non-terminal records in SQLite under per-submission mutex
@@ -518,9 +524,11 @@ object EvidencePipelineRepository {
             withSubmissionLockBlocking(rec.submissionId) {
                 initSevenStages(db, rec.submissionId)
                 val latest = PersistentUploadQueueManager.getSubmissionRecord(app, rec.submissionId) ?: rec
-                transitionStage(app, latest.submissionId, PipelineStage.PREPARING_EVIDENCE, StageStatus.COMPLETED, updateActivePipelineStage = false)
-                transitionStage(app, latest.submissionId, PipelineStage.UPLOADING_WRITING_EVIDENCE, StageStatus.PENDING, updateActivePipelineStage = true)
                 if (!PersistentUploadQueueManager.isUploadConfirmed(latest)) {
+                    if (!latest.retryRequired) {
+                        transitionStage(app, latest.submissionId, PipelineStage.PREPARING_EVIDENCE, StageStatus.COMPLETED, updateActivePipelineStage = false)
+                        transitionStage(app, latest.submissionId, PipelineStage.UPLOADING_WRITING_EVIDENCE, StageStatus.PENDING, updateActivePipelineStage = true)
+                    }
                     val remoteCheck = if (hasNetwork) {
                         FirebaseFirestoreSyncEngine.checkRemoteEvidenceExistsOnServer(
                             context = app,
@@ -539,10 +547,12 @@ object EvidencePipelineRepository {
                         val usedProvider = if (isInlineRemote) UploadProvider.FIRESTORE_INLINE else UploadProvider.CLOUD_STORAGE
                         val resolvedFidelity = remoteCheck.syncFidelity.ifBlank { FirestoreInlineEvidenceCodec.SYNC_FIDELITY_ORIGINAL }
                         val fullOriginal = resolvedFidelity != FirestoreInlineEvidenceCodec.SYNC_FIDELITY_PREVIEW
+                        val isHealthTask = latest.taskType.equals("HEALTH", ignoreCase = true)
+                        val ackStr = "$ackPrefix:${remoteCheck.workspaceId}:${remoteCheck.docId}:${remoteCheck.acknowledgedAtMs}"
                         recordServerAcknowledgement(
                             context = app,
                             submissionId = latest.submissionId,
-                            ackString = "$ackPrefix:${remoteCheck.workspaceId}:${remoteCheck.docId}:${remoteCheck.acknowledgedAtMs}",
+                            ackString = ackStr,
                             ackIso = remoteCheck.acknowledgedAtIso,
                             ackMs = remoteCheck.acknowledgedAtMs,
                             syncFidelity = resolvedFidelity,
@@ -553,15 +563,16 @@ object EvidencePipelineRepository {
                             db.writableDatabase.update(
                                 PersistentUploadQueueManager.TABLE_NAME,
                                 ContentValues().apply {
-                                    put("state", PersistentUploadQueueManager.States.AI_VALIDATION_PENDING)
+                                    put("state", if (isHealthTask) PersistentUploadQueueManager.States.COMPLETED else PersistentUploadQueueManager.States.AI_VALIDATION_PENDING)
                                     put("upload_provider", usedProvider.name)
                                     put("sync_fidelity", resolvedFidelity)
                                     put("full_original_uploaded", if (fullOriginal) 1 else 0)
                                     if (fullOriginal) put("upload_offset", latest.fileSize)
-                                    put("ai_validation_status", "AI_VALIDATION_PENDING")
+                                    put("ai_validation_status", if (isHealthTask) "UPLOADED" else "AI_VALIDATION_PENDING")
+                                    if (isHealthTask) put("points_transaction_status", "ZERO_POINTS_COMMITTED")
                                     put("firestore_op_state", FirestoreWriteOpState.COMMIT_ACKNOWLEDGED.name)
-                                    put("pipeline_stage", PipelineStage.QUEUEING_AI_ANALYSIS.name)
-                                    put("analysis_stage", AnalysisStage.GEMMA_GEMINI_ANALYSIS.name)
+                                    put("pipeline_stage", if (isHealthTask) PipelineStage.SAVING_RESULTS_AND_SYNCING.name else PipelineStage.QUEUEING_AI_ANALYSIS.name)
+                                    put("analysis_stage", if (isHealthTask) AnalysisStage.COMPLETED.name else AnalysisStage.GEMMA_GEMINI_ANALYSIS.name)
                                     put("last_progress_at_ms", System.currentTimeMillis())
                                     put("updated_at", db.nowIso())
                                 },
@@ -569,7 +580,14 @@ object EvidencePipelineRepository {
                                 arrayOf(latest.submissionId)
                             )
                         }
-                        EvidenceProcessingManager.enqueueWorkManagerJob(app, latest.submissionId, replaceExisting = false)
+                        if (isHealthTask) {
+                            transitionStage(app, latest.submissionId, PipelineStage.QUEUEING_AI_ANALYSIS, StageStatus.SKIPPED, updateActivePipelineStage = false)
+                            transitionStage(app, latest.submissionId, PipelineStage.RUNNING_AI_ANALYSIS, StageStatus.SKIPPED, updateActivePipelineStage = false)
+                            transitionStage(app, latest.submissionId, PipelineStage.SAVING_RESULTS_AND_SYNCING, StageStatus.COMPLETED)
+                            runCatching { HealthCaptureUploadManager.markHealthSidecarSyncedFromQueue(app, latest, ackStr) }
+                        } else {
+                            EvidenceProcessingManager.enqueueWorkManagerJob(app, latest.submissionId, replaceExisting = false)
+                        }
                         return@withSubmissionLockBlocking
                     }
 
@@ -600,8 +618,10 @@ object EvidencePipelineRepository {
                                 PersistentUploadQueueManager.TABLE_NAME,
                                 ContentValues().apply {
                                     put("state", PersistentUploadQueueManager.States.QUEUED)
+                                    put("failure_kind", UploadFailureKind.NONE.name)
+                                    put("retry_required", 0)
                                     put("firestore_op_state", FirestoreWriteOpState.IDLE.name)
-                                    put("pipeline_stage", PipelineStage.PREPARING_EVIDENCE.name)
+                                    put("pipeline_stage", PipelineStage.UPLOADING_WRITING_EVIDENCE.name)
                                     put("analysis_stage", AnalysisStage.UPLOADING_IMAGES.name)
                                     put("last_progress_at_ms", System.currentTimeMillis())
                                     put("updated_at", db.nowIso())
@@ -716,24 +736,39 @@ object EvidencePipelineRepository {
         return queueRows.map { buildPipelineRecord(context, it, isNet) }
     }
 
-    private val refreshExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val refreshPending = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val refreshDirty = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun refreshFromDbAsync(context: Context) {
         val app = context.applicationContext
+        refreshDirty.set(true)
         if (refreshPending.compareAndSet(false, true)) {
-            refreshExecutor.execute {
-                try {
+            scheduleCoalescedRefresh(app)
+        }
+    }
+
+    private fun scheduleCoalescedRefresh(app: Context) {
+        ResourceAwareTaskCoordinator.executeDbOrUi(
+            taskKey = "evidence_pipeline_refresh",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
+            try {
+                while (refreshDirty.compareAndSet(true, false)) {
                     refreshFromDb(app)
-                } finally {
-                    refreshPending.set(false)
+                }
+            } finally {
+                refreshPending.set(false)
+                if (refreshDirty.get() && refreshPending.compareAndSet(false, true)) {
+                    scheduleCoalescedRefresh(app)
                 }
             }
         }
     }
 
     /**
-     * Deletes pending/non-terminal proofs older than 12 hours except Diet/Health and Gym proofs.
+     * Prunes ONLY verified terminal (`COMPLETED`/`APPROVED`) and server-acknowledged records
+     * older than [maxAgeMs] (excluding Diet/Health/Gym). Never deletes or cancels non-terminal
+     * or unacknowledged pending evidence.
      */
     fun pruneExpiredPendingProofs(context: Context, maxAgeMs: Long = 12L * 60L * 60L * 1000L): Int {
         val app = context.applicationContext
@@ -747,7 +782,9 @@ object EvidencePipelineRepository {
                 """
                 SELECT submission_id, task_type, category, state, last_progress_at_ms
                 FROM ${PersistentUploadQueueManager.TABLE_NAME}
-                WHERE state NOT IN ('COMPLETED', 'SYNCED', 'APPROVED')
+                WHERE state IN ('COMPLETED', 'APPROVED')
+                  AND TRIM(server_acknowledgement) != ''
+                  AND acknowledged_at_ms > 0
                   AND last_progress_at_ms > 0 AND last_progress_at_ms < ?
                 """.trimIndent(),
                 arrayOf(cutoffMs.toString())

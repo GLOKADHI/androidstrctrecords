@@ -151,7 +151,7 @@ object AndroidExtendedChildSync {
 
         // 3. DietLocalStore dishes (Breakfast / Lunch / Dinner / Calories / AI recognition) -> nutrition_meals
         runCatching {
-            val dietPrefs = app.getSharedPreferences("strict_diet_local_store", Context.MODE_PRIVATE).all
+            val dietPrefs = app.getSharedPreferences(DietLocalStore.PREFS_NAME, Context.MODE_PRIVATE).all
             dietPrefs.forEach { (k, v) ->
                 if (k.startsWith("dishes_") && v is String) {
                     val dateIso = k.removePrefix("dishes_")

@@ -17,6 +17,7 @@ import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -30,8 +31,82 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object FirebaseStorageClient {
 
+    private const val BUCKET_CIRCUIT_PREFS = "strictrecords_storage_circuit_v1"
+    private const val BUCKET_CIRCUIT_TTL_MS = 6L * 60L * 60L * 1000L // 6 hours
+    private val bucketUnavailableCache = ConcurrentHashMap<String, Long>()
+
     private val watchdogExecutor = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "StrictRecords-StorageWatchdog").apply { isDaemon = true }
+    }
+
+    private fun bucketCircuitKey(context: Context): String {
+        val pid = runCatching { FirebaseConfig.getProjectId(context) }.getOrDefault("").trim()
+        val bucket = runCatching { FirebaseConfig.getStorageBucket(context) }.getOrDefault("").trim()
+        return if (pid.isBlank() && bucket.isBlank()) "" else "$pid|$bucket"
+    }
+
+    fun isStorageBucketCircuitOpen(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val key = bucketCircuitKey(context)
+        if (key.isBlank()) return false
+        var openedAt = bucketUnavailableCache[key] ?: 0L
+        if (openedAt <= 0L) {
+            openedAt = runCatching {
+                context.applicationContext
+                    .getSharedPreferences(BUCKET_CIRCUIT_PREFS, Context.MODE_PRIVATE)
+                    .getLong(key, 0L)
+            }.getOrDefault(0L)
+            if (openedAt > 0L) {
+                bucketUnavailableCache[key] = openedAt
+            }
+        }
+        if (openedAt <= 0L) return false
+        val age = nowMs - openedAt
+        if (age in 0L until BUCKET_CIRCUIT_TTL_MS) {
+            return true
+        }
+        bucketUnavailableCache.remove(key)
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(BUCKET_CIRCUIT_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(key)
+                .apply()
+        }
+        return false
+    }
+
+    fun markStorageBucketUnavailable(
+        context: Context,
+        reason: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val key = bucketCircuitKey(context)
+        if (key.isBlank()) return
+        bucketUnavailableCache[key] = nowMs
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(BUCKET_CIRCUIT_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(key, nowMs)
+                .putString("${key}_reason", reason.take(180))
+                .apply()
+        }
+    }
+
+    fun resetStorageBucketCircuitBreaker(context: Context? = null) {
+        bucketUnavailableCache.clear()
+        if (context != null) {
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(BUCKET_CIRCUIT_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .apply()
+            }
+        }
     }
 
     data class UploadResult(
@@ -105,7 +180,7 @@ object FirebaseStorageClient {
 
         val bucket = FirebaseConfig.getStorageBucket(context)
         val app = FirebaseConfig.getOrInitFirebaseApp(context)
-        if (app == null || bucket.isBlank()) {
+        if (app == null || bucket.isBlank() || isStorageBucketCircuitOpen(context)) {
             return UploadResult(
                 success = false,
                 error = "STORAGE_BUCKET_UNAVAILABLE: ${ImageUploadTelemetry.MSG_STORAGE_BUCKET_UNAVAILABLE}",
@@ -208,6 +283,9 @@ object FirebaseStorageClient {
             val msg = cause?.message ?: e.message ?: "Firebase Storage upload failed"
             val lower = msg.lowercase(Locale.US)
             val (kind, readable) = classifyStorageException(storageEx, e, cause, lower, msg)
+            if (kind == UploadFailureKind.STORAGE_BUCKET_UNAVAILABLE) {
+                markStorageBucketUnavailable(context, readable)
+            }
             UploadResult(
                 success = false,
                 error = readable,
@@ -254,9 +332,9 @@ object FirebaseStorageClient {
         msg: String,
         isMetadataCheck: Boolean = false
     ): Pair<UploadFailureKind, String> {
-        val isObjectNotFound = storageEx != null && (
+        val isObjectNotFound = isMetadataCheck && storageEx != null && (
             storageEx.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND ||
-                (isMetadataCheck && storageEx.httpResultCode == 404 && !lower.contains("bucket"))
+                (storageEx.httpResultCode == 404 && !lower.contains("bucket"))
             )
         return when {
             isObjectNotFound -> {
@@ -265,7 +343,8 @@ object FirebaseStorageClient {
             storageEx != null && (
                 storageEx.errorCode == StorageException.ERROR_BUCKET_NOT_FOUND ||
                     storageEx.errorCode == StorageException.ERROR_PROJECT_NOT_FOUND ||
-                    (!isMetadataCheck && storageEx.httpResultCode == 404) ||
+                    (!isMetadataCheck && (storageEx.httpResultCode == 404 || storageEx.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND)) ||
+                    lower.contains("object does not exist") ||
                     lower.contains("bucket") ||
                     lower.contains("not provisioned") ||
                     lower.contains("spark")

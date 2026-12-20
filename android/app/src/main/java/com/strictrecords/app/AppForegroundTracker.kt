@@ -41,12 +41,16 @@ object AppForegroundTracker {
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
 
         override fun onActivityStarted(activity: Activity) {
-            startedCount.incrementAndGet()
+            val prev = startedCount.getAndIncrement()
+            if (prev == 0) {
+                ResourceAwareTaskCoordinator.onAppForegroundChanged(true)
+            }
         }
 
         override fun onActivityResumed(activity: Activity) {
             resumedCount.incrementAndGet()
             resumedActivityRef = WeakReference(activity)
+            ResourceAwareTaskCoordinator.onAppForegroundChanged(true)
             listeners.forEach { runCatching { it.onAppResumed(activity) } }
         }
 
@@ -58,7 +62,10 @@ object AppForegroundTracker {
         }
 
         override fun onActivityStopped(activity: Activity) {
-            startedCount.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+            val remaining = startedCount.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+            if (remaining == 0 && resumedCount.get() == 0) {
+                ResourceAwareTaskCoordinator.onAppForegroundChanged(false)
+            }
         }
 
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
@@ -74,6 +81,7 @@ object AppForegroundTracker {
         val app = context.applicationContext as? Application ?: return
         if (registered.compareAndSet(false, true)) {
             app.registerActivityLifecycleCallbacks(callbacks)
+            ResourceAwareTaskCoordinator.initialize(app)
         }
     }
 
@@ -113,9 +121,11 @@ object AppForegroundTracker {
         if (inForeground == true) {
             startedCount.set(1)
             resumedCount.set(if (activity != null) 1 else 0)
+            ResourceAwareTaskCoordinator.onAppForegroundChanged(true)
         } else if (inForeground == false) {
             startedCount.set(0)
             resumedCount.set(0)
+            ResourceAwareTaskCoordinator.onAppForegroundChanged(false)
         }
     }
 

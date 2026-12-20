@@ -16,7 +16,6 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -130,9 +129,6 @@ object EvidenceProcessingManager {
         val message: String
     )
 
-    private val asyncExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "EvidenceProc-Async").apply { isDaemon = true }
-    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<(EvidenceRecord) -> Unit>()
     private val progressListeners = CopyOnWriteArrayList<(ProgressEvent) -> Unit>()
@@ -411,7 +407,10 @@ object EvidenceProcessingManager {
      */
     fun reconcilePending(context: Context) {
         val app = context.applicationContext
-        asyncExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            taskKey = "evidence_reconcile_pending",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             EvidencePipelineRepository.reconcileOnStartup(app)
         }
     }
@@ -427,14 +426,22 @@ object EvidenceProcessingManager {
         var pendingValidation = 0
 
         try {
-            db.readableDatabase.rawQuery("SELECT state FROM $TABLE_NAME", null).use { cursor ->
+            db.readableDatabase.rawQuery(
+                "SELECT state, server_acknowledgement, acknowledged_at_ms FROM $TABLE_NAME",
+                null
+            ).use { cursor ->
                 while (cursor.moveToNext()) {
                     totalSubmitted++
                     val st = cursor.getString(0) ?: ""
+                    val ack = cursor.getString(1) ?: ""
+                    val ackMs = cursor.getLong(2)
+                    val hasAck = ack.isNotBlank() || ackMs > 0L
                     when (st) {
                         States.UPLOADED_TO_BACKEND, States.PENDING_VALIDATION,
-                        States.AI_VALIDATION_IN_PROGRESS, "UPLOADED", "SERVER_PROCESSING" -> {
-                            uploaded++
+                        States.AI_VALIDATION_IN_PROGRESS, "UPLOADED", "SERVER_PROCESSING", "ANALYZING_AI" -> {
+                            if (hasAck) {
+                                uploaded++
+                            }
                             pendingValidation++
                         }
                         States.SAVED_LOCALLY, States.QUEUED_FOR_UPLOAD,

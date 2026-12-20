@@ -24,10 +24,21 @@ class FirebaseRecoverySyncWorker(context: Context, params: WorkerParameters) :
     CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        ResourceAwareTaskCoordinator.initialize(applicationContext)
         if (!FirebaseConfig.isCloudSyncEnabled(applicationContext) ||
             !FirebaseAuthManager.isSignedIn(applicationContext)
         ) {
             return@withContext Result.success()
+        }
+        if (!ResourceAwareTaskCoordinator.canRunHeavyMlOrBackgroundWork()) {
+            ResourceAwareTaskCoordinator.enqueueUnique(
+                taskKey = "firebase_recovery_deferred",
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+                persistTag = "firebase_sync"
+            ) {
+                enqueueImmediateWhenConnected(applicationContext)
+            }
+            return@withContext Result.retry()
         }
         val ok = FirebaseFirestoreSyncEngine.syncNowBlocking(applicationContext, reason = "workmanager_recovery")
         if (ok) Result.success() else Result.retry()

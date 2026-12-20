@@ -12,7 +12,10 @@ import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Downsampled Background Bitmap Decoder & Memory-Bounded LRU Cache.
@@ -30,18 +33,38 @@ object ImageDecodeOptimizer {
     private const val TAG_PREFIX = "sr_img_opt:"
     private const val DEFAULT_THUMB_MAX_PX = 320
 
-    private val decodeExecutor = Executors.newFixedThreadPool(2) { r ->
-        Thread(r, "StrictBitmapDecode").apply {
+    private val decodeThreadSeq = AtomicInteger(1)
+    private val decodeExecutor = ThreadPoolExecutor(
+        2,
+        2,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue()
+    ) { r ->
+        Thread(r, "StrictBitmapDecode-${decodeThreadSeq.getAndIncrement()}").apply {
             isDaemon = true
             priority = Thread.NORM_PRIORITY - 1
         }
+    }.apply {
+        allowCoreThreadTimeOut(true)
     }
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler: Handler? = runCatching {
+        Looper.getMainLooper()?.let { Handler(it) }
+    }.getOrNull()
+
+    private fun postToMain(block: () -> Unit) {
+        val handler = mainHandler
+        if (handler != null) {
+            handler.post(block)
+        } else {
+            block()
+        }
+    }
 
     private val maxCacheKb: Int = runCatching {
         val maxMemKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
-        (maxMemKb / 10).coerceIn(4 * 1024, 20 * 1024)
-    }.getOrDefault(8 * 1024)
+        (maxMemKb / 12).coerceIn(3 * 1024, 12 * 1024)
+    }.getOrDefault(6 * 1024)
 
     private val bitmapCache: LruCache<String, Bitmap>? = runCatching {
         object : LruCache<String, Bitmap>(maxCacheKb) {
@@ -52,6 +75,19 @@ object ImageDecodeOptimizer {
     }.getOrNull()
 
     private val inFlightCallbacks = ConcurrentHashMap<String, CopyOnWriteArrayList<(Bitmap?) -> Unit>>()
+
+    init {
+        runCatching {
+            ResourceAwareTaskCoordinator.registerMemoryTrimListener("image_decode_optimizer") { level ->
+                when (level) {
+                    ResourceAwareTaskCoordinator.MemoryPressureLevel.MODERATE -> trimCache(0.5f)
+                    ResourceAwareTaskCoordinator.MemoryPressureLevel.LOW,
+                    ResourceAwareTaskCoordinator.MemoryPressureLevel.CRITICAL -> clearCache()
+                    ResourceAwareTaskCoordinator.MemoryPressureLevel.NORMAL -> Unit
+                }
+            }
+        }
+    }
 
     /**
      * Pure JVM-testable power-of-two sample size calculator.
@@ -121,6 +157,49 @@ object ImageDecodeOptimizer {
         }.getOrNull()
     }
 
+    /**
+     * Synchronously decodes a bitmap capped at [maxDim] x [maxDim] with ARGB_8888 for
+     * ML/vision inference without inserting it into the UI thumbnail LRU cache.
+     */
+    fun decodeSampledForInferenceBlocking(file: File, maxDim: Int = 640): Bitmap? {
+        if (!file.isFile || file.length() <= 0L) return null
+        val safeMaxDim = maxDim.coerceAtLeast(64)
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val rawW = bounds.outWidth
+            val rawH = bounds.outHeight
+            if (rawW <= 0 || rawH <= 0) return@runCatching null
+
+            var sample = calculateInSampleSize(rawW, rawH, safeMaxDim, safeMaxDim)
+            while ((rawW / sample) > safeMaxDim && (rawH / sample) > safeMaxDim &&
+                ((rawW / (sample * 2)) >= safeMaxDim || (rawH / (sample * 2)) >= safeMaxDim)
+            ) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return@runCatching null
+            if (decoded.width > safeMaxDim || decoded.height > safeMaxDim) {
+                val scale = minOf(
+                    safeMaxDim.toFloat() / decoded.width.toFloat(),
+                    safeMaxDim.toFloat() / decoded.height.toFloat()
+                )
+                val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                if (scaled !== decoded) {
+                    decoded.recycle()
+                }
+                scaled
+            } else {
+                decoded
+            }
+        }.getOrNull()
+    }
+
     fun decodeDownsampledBytesBlocking(
         sourceId: String,
         bytes: ByteArray,
@@ -187,7 +266,7 @@ object ImageDecodeOptimizer {
     ) {
         val key = cacheKey("${file.absolutePath}:${file.lastModified()}", reqWidth, reqHeight, true)
         getCached(key)?.let { cached ->
-            mainHandler.post { onComplete(cached) }
+            postToMain { onComplete(cached) }
             return
         }
 
@@ -207,10 +286,23 @@ object ImageDecodeOptimizer {
         decodeExecutor.execute {
             val decoded = decodeDownsampledFileBlocking(file, reqWidth, reqHeight, preferRgb565 = true)
             val callbacks = inFlightCallbacks.remove(key)?.toList().orEmpty()
-            mainHandler.post {
+            postToMain {
                 for (cb in callbacks) {
                     runCatching { cb(decoded) }
                 }
+            }
+        }
+    }
+
+    fun trimCache(fractionToKeep: Float = 0.5f) {
+        val clamped = fractionToKeep.coerceIn(0f, 1f)
+        synchronized(this) {
+            val cache = bitmapCache ?: return
+            if (clamped <= 0f) {
+                cache.evictAll()
+            } else {
+                val targetKb = (cache.size() * clamped).toInt().coerceAtLeast(0)
+                cache.trimToSize(targetKb)
             }
         }
     }

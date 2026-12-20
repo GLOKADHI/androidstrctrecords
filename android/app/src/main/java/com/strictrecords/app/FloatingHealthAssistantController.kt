@@ -6,8 +6,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -459,80 +457,113 @@ object FloatingHealthAssistantController {
     }
 
     fun reviewSavedCapture(activity: Activity, db: StrictRecordsLocalDb, name: String) {
-        val directory = File(activity.filesDir, "health_captures").canonicalFile
-        val file = File(directory, name).canonicalFile
-        if (file.parentFile != directory || !file.isFile || file.length() > 24L * 1024 * 1024) return
-        val bytes = file.readBytes()
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+        val appCtx = activity.applicationContext
+        val density = activity.resources.displayMetrics.density
+        ResourceAwareTaskCoordinator.executeDbOrUi(
+            taskKey = "floating_health_review:$name",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
+            val directory = File(appCtx.filesDir, "health_captures").canonicalFile
+            val file = File(directory, name).canonicalFile
+            if (file.parentFile != directory || !file.isFile || file.length() > 24L * 1024 * 1024) return@executeDbOrUi
+            val verifiedSample = ImageDecodeOptimizer.decodeDownsampledFileBlocking(file, 256, 256) ?: return@executeDbOrUi
+            if (verifiedSample.isRecycled) return@executeDbOrUi
 
-        // Read sidecar metadata if present
-        val sidecar = File(directory, "${file.nameWithoutExtension}.json")
-        val meta = if (sidecar.exists()) {
-            try { JSONObject(sidecar.readText()) } catch (_: Exception) { JSONObject() }
-        } else JSONObject()
+            // Read sidecar metadata if present
+            val sidecar = File(directory, "${file.nameWithoutExtension}.json")
+            val meta = if (sidecar.exists()) {
+                try { JSONObject(sidecar.readText()) } catch (_: Exception) { JSONObject() }
+            } else JSONObject()
 
-        val sourceApp = meta.optString("source_app", "EXTERNAL_DISPLAY")
-        val uploadedCat = meta.optString("uploaded_category", "").ifBlank { meta.optString("section_category", "") }
-        val isUploaded = meta.optBoolean("uploaded", false)
-        val lifecycle = HealthCaptureUploadManager.resolveLifecycleState(meta)
-        val receiptId = meta.optString("receipt_id").ifBlank { meta.optString("backend_capture_id") }
-        val sha = meta.optString("sha256", "")
-        val uploadStatusText = buildString {
-            append("Lifecycle: ${lifecycle.name}")
-            if (uploadedCat.isNotBlank()) append(" ($uploadedCat)")
-            if (receiptId.isNotBlank()) append("\nBackend Receipt: $receiptId")
-            if (sha.isNotBlank()) append("\nSHA-256: ${sha.take(16)}…")
-        }
+            val sourceApp = meta.optString("source_app", "EXTERNAL_DISPLAY")
+            val uploadedCat = meta.optString("uploaded_category", "").ifBlank { meta.optString("section_category", "") }
+            val isUploaded = meta.optBoolean("uploaded", false)
+            val lifecycle = HealthCaptureUploadManager.resolveLifecycleState(meta)
+            val receiptId = meta.optString("receipt_id").ifBlank { meta.optString("backend_capture_id") }
+            val sha = meta.optString("sha256", "")
+            val uploadStatusText = buildString {
+                append("Lifecycle: ${lifecycle.name}")
+                if (uploadedCat.isNotBlank()) append(" ($uploadedCat)")
+                if (receiptId.isNotBlank()) append("\nBackend Receipt: $receiptId")
+                if (sha.isNotBlank()) append("\nSHA-256: ${sha.take(16)}…")
+            }
+            val capturedAtText = SimpleDateFormat("dd MMM, hh:mm:ss a", Locale.US).format(Date(file.lastModified()))
+            val fileSizeKb = file.length() / 1024
 
-        AlertDialog.Builder(activity)
-            .setTitle("Review Screen: ${sourceApp.replace("EXTERNAL_DISPLAY_", "")}")
-            .setMessage("Path: ${file.absolutePath}\nSize: ${file.length() / 1024} KB\n$uploadStatusText\nCaptured: ${SimpleDateFormat("dd MMM, hh:mm:ss a", Locale.US).format(Date(file.lastModified()))}")
-            .setPositiveButton("Upload Evidence") { _, _ ->
-                val miCats = DailyMiFitnessReportManager.CHECKLIST_CATEGORIES
-                val catNames = miCats.map { "Mi Fitness: ${it.second}" } + listOf("Sweatcoin: Daily Movement", "Sweatcoin: Verified Steps")
+            mainHandler.post {
+                if (activity.isFinishing || activity.isDestroyed) return@post
+                val previewPad = (16 * density).toInt()
+                val previewHeight = (180 * density).toInt()
+                val previewView = ImageView(activity).apply {
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, previewHeight)
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    setPadding(previewPad, previewPad / 2, previewPad, 0)
+                    setImageResource(android.R.drawable.ic_menu_gallery)
+                }
+                ImageDecodeOptimizer.loadFileIntoImageViewAsync(
+                    file = file,
+                    targetView = previewView,
+                    reqWidth = 480,
+                    reqHeight = 480
+                )
+
                 AlertDialog.Builder(activity)
-                    .setTitle("Assign & Upload Screen")
-                    .setItems(catNames.toTypedArray()) { _, which ->
-                        val (targetApp, targetCat) = if (which < miCats.size) {
-                            val c = miCats[which].first
-                            "MI_FITNESS" to (if (c == "HEART_RATE_SUMMARY") "HEART_RATE" else c)
-                        } else if (which == miCats.size) {
-                            "SWEATCOIN" to "DAILY_OVERVIEW"
-                        } else {
-                            "SWEATCOIN" to "VERIFIED_STEPS"
-                        }
-
-                        val item = HealthCaptureUploadManager.CaptureItem(
-                            file = file,
-                            jsonFile = sidecar.takeIf { it.exists() },
-                            meta = meta,
-                            sourceApp = targetApp,
-                            category = targetCat,
-                            timestamp = file.lastModified(),
-                            isUploaded = isUploaded,
-                            sha256 = meta.optString("sha256"),
-                            foregroundPackage = meta.optString("foreground_package")
-                        )
-
-                        Toast.makeText(activity, "Uploading to $targetApp ($targetCat)...", Toast.LENGTH_SHORT).show()
-                        HealthCaptureUploadManager.uploadSingleCapture(activity, db, item, targetApp, targetCat) { success, err ->
-                            mainHandler.post {
-                                if (success) {
-                                    Toast.makeText(activity, "✓ Uploaded $targetCat successfully!", Toast.LENGTH_LONG).show()
+                    .setTitle("Review Screen: ${sourceApp.replace("EXTERNAL_DISPLAY_", "")}")
+                    .setMessage("Path: ${file.absolutePath}\nSize: $fileSizeKb KB\n$uploadStatusText\nCaptured: $capturedAtText")
+                    .setView(previewView)
+                    .setPositiveButton("Upload Evidence") { _, _ ->
+                        val miCats = DailyMiFitnessReportManager.CHECKLIST_CATEGORIES
+                        val catNames = miCats.map { "Mi Fitness: ${it.second}" } + listOf("Sweatcoin: Daily Movement", "Sweatcoin: Verified Steps")
+                        AlertDialog.Builder(activity)
+                            .setTitle("Assign & Upload Screen")
+                            .setItems(catNames.toTypedArray()) { _, which ->
+                                val (targetApp, targetCat) = if (which < miCats.size) {
+                                    val c = miCats[which].first
+                                    "MI_FITNESS" to (if (c == "HEART_RATE_SUMMARY") "HEART_RATE" else c)
+                                } else if (which == miCats.size) {
+                                    "SWEATCOIN" to "DAILY_OVERVIEW"
                                 } else {
-                                    Toast.makeText(activity, "Upload failed: $err", Toast.LENGTH_LONG).show()
+                                    "SWEATCOIN" to "VERIFIED_STEPS"
+                                }
+
+                                val item = HealthCaptureUploadManager.CaptureItem(
+                                    file = file,
+                                    jsonFile = sidecar.takeIf { it.exists() },
+                                    meta = meta,
+                                    sourceApp = targetApp,
+                                    category = targetCat,
+                                    timestamp = file.lastModified(),
+                                    isUploaded = isUploaded,
+                                    sha256 = meta.optString("sha256"),
+                                    foregroundPackage = meta.optString("foreground_package")
+                                )
+
+                                Toast.makeText(activity, "Uploading to $targetApp ($targetCat)...", Toast.LENGTH_SHORT).show()
+                                HealthCaptureUploadManager.uploadSingleCapture(activity, db, item, targetApp, targetCat) { success, err ->
+                                    mainHandler.post {
+                                        if (success) {
+                                            Toast.makeText(activity, "✓ Uploaded $targetCat successfully!", Toast.LENGTH_LONG).show()
+                                        } else {
+                                            Toast.makeText(activity, "Upload failed: $err", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
                                 }
                             }
-                        }
+                            .show()
                     }
+                    .setNeutralButton("Delete") { _, _ ->
+                        ResourceAwareTaskCoordinator.executeDbOrUi(
+                            taskKey = "floating_health_delete:${file.name}",
+                            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+                        ) {
+                            file.delete()
+                            sidecar.delete()
+                        }
+                        Toast.makeText(activity, "Deleted ${file.name}", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Close", null)
                     .show()
             }
-            .setNeutralButton("Delete") { _, _ ->
-                file.delete()
-                sidecar.delete()
-                Toast.makeText(activity, "Deleted ${file.name}", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Close", null)
-            .show()
+        }
     }
 }

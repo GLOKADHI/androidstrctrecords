@@ -625,3 +625,19 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - `android/app/src/main/java/com/strictrecords/app/WakeUpVerificationActivity.kt`: Set `setTargetResolution(android.util.Size(640, 480))` on `ImageAnalysis.Builder()` so CameraX delivers 640x480 frames for face/landmark/head-pose inference instead of full-resolution bitmaps.
 - **Build & Install**:
   - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.
+
+---
+
+## 2026-12-20 13:22 IST — Firestore Rules Deployment & Performance Reengineering Checkpoint
+- **Branch / Remote**: `main` -> `cloud/main`
+- **Firestore Deployment**:
+  - Deployed `firestore.rules` to `strict-records-6d0ab` (`released rules firestore.rules to cloud.firestore`) to resolve `FIRESTORE_PERMISSION_DENIED` on the 3 Wake-Up inline evidence captures (`wk_ev_20261220_c531c7e10741.jpg`, `5bb1c4260398.jpg`, `c7d2a5c4ce3f.jpg`).
+- **On-Device Measurements (`RZCY40Q8QKB` — Samsung Galaxy A55 5G)**:
+  - **Baseline**: `TOTAL PSS: 288,699 KB`, `Java Heap: 55,584 KB`, `Native Heap: 132,280 KB`, `Graphics: 24,768 KB`, idle CPU `10–14%`, jank `31.8–42.2%`.
+  - **After team changes**: `TOTAL PSS: 311,343 KB`, `Java Heap: 47,128 KB`, `Native Heap: 67,392 KB` (halved), `Graphics: 71,517 KB`, cold start `4,189 ms`, idle CPU `0.0%` (single snapshot), janky frames `24/40 (60.0%)` (small post-launch sample; `p50: 23 ms`, `p90: 1,750 ms`, `p99: 2,750 ms`).
+- **Build & Tests**:
+  - `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest --tests "com.strictrecords.app.PerformanceAndUploadAcceptanceTest" --offline --no-daemon`: **BUILD SUCCESSFUL**.
+  - APK installed on Galaxy A55 (`RZCY40Q8QKB`) with `Success`.
+- **Remaining**:
+  - Verify the 3 Wake-Up captures upload cleanly after tapping **Retry** against the newly deployed `firestore.rules`.
+  - Continue profiling and reducing post-launch `Graphics` memory (`71.5 MB`) and main-thread jank on a longer navigation trace.

@@ -5,11 +5,9 @@ package com.strictrecords.app
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
-import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -51,10 +49,8 @@ class ImageUploadProgressPanel(
 ) : LinearLayout(context) {
 
     companion object {
-        private val thumbnailCache = object : LruCache<String, Bitmap>(24) {}
-
         /**
-         * Computes a power-of-2 `inSampleSize` so large camera photos never cause OOM.
+         * Computes a power-of-2 `inSampleSize` via [ImageDecodeOptimizer] so large camera photos never cause OOM.
          */
         @JvmStatic
         fun calculateInSampleSize(
@@ -62,20 +58,16 @@ class ImageUploadProgressPanel(
             rawHeight: Int,
             reqWidth: Int,
             reqHeight: Int
-        ): Int {
-            var inSampleSize = 1
-            if (rawHeight > reqHeight || rawWidth > reqWidth) {
-                val halfHeight = rawHeight / 2
-                val halfWidth = rawWidth / 2
-                while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
-                    inSampleSize *= 2
-                }
-            }
-            return inSampleSize.coerceAtLeast(1)
-        }
+        ): Int = ImageDecodeOptimizer.calculateInSampleSize(
+            rawWidth = rawWidth,
+            rawHeight = rawHeight,
+            reqWidth = reqWidth,
+            reqHeight = reqHeight
+        )
 
         /**
-         * Safely decodes a thumbnail from disk using two-pass `inJustDecodeBounds` + `inSampleSize`.
+         * Safely decodes a downsampled thumbnail via [ImageDecodeOptimizer], sharing the single
+         * memory-bounded, trim-aware LRU bitmap cache.
          */
         @JvmStatic
         fun decodeSampledThumbnail(
@@ -86,30 +78,12 @@ class ImageUploadProgressPanel(
             if (filePath.isBlank()) return null
             val file = File(filePath)
             if (!file.exists() || file.length() <= 0L) return null
-            val cacheKey = "${file.absolutePath}:${file.length()}:${reqWidthPx}x$reqHeightPx"
-            thumbnailCache.get(cacheKey)?.let { cached ->
-                if (!cached.isRecycled) return cached
-            }
-            return runCatching {
-                val boundsOpts = BitmapFactory.Options().apply {
-                    inJustDecodeBounds = true
-                }
-                BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
-                if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return@runCatching null
-
-                val decodeOpts = BitmapFactory.Options().apply {
-                    inSampleSize = calculateInSampleSize(
-                        rawWidth = boundsOpts.outWidth,
-                        rawHeight = boundsOpts.outHeight,
-                        reqWidth = reqWidthPx.coerceAtLeast(32),
-                        reqHeight = reqHeightPx.coerceAtLeast(32)
-                    )
-                    inPreferredConfig = Bitmap.Config.RGB_565
-                }
-                BitmapFactory.decodeFile(file.absolutePath, decodeOpts)?.also { bmp ->
-                    thumbnailCache.put(cacheKey, bmp)
-                }
-            }.getOrNull()
+            return ImageDecodeOptimizer.decodeDownsampledFileBlocking(
+                file = file,
+                reqWidth = reqWidthPx.coerceAtLeast(32),
+                reqHeight = reqHeightPx.coerceAtLeast(32),
+                preferRgb565 = true
+            )
         }
 
         private fun formatShortTimeIst(epochMs: Long): String {
@@ -499,9 +473,13 @@ class ImageUploadProgressPanel(
             background = rectangularCardDrawable(p.surfaceLow, p.border, cornerDp = 6f)
             contentDescription = item.displayName
         }
-        val bmp = decodeSampledThumbnail(item.localFilePath, dp(48), dp(48))
-        if (bmp != null) {
-            thumb.setImageBitmap(bmp)
+        if (item.localFilePath.isNotBlank()) {
+            ImageDecodeOptimizer.loadFileIntoImageViewAsync(
+                file = File(item.localFilePath),
+                targetView = thumb,
+                reqWidth = dp(48),
+                reqHeight = dp(48)
+            )
         }
         row.addView(thumb)
 

@@ -3,10 +3,12 @@
 package com.strictrecords.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Canvas
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
+import java.lang.ref.WeakReference
 import kotlin.math.min
 
 /** One lifecycle-owned clock drives both root travel and every articulated body part. */
@@ -23,6 +25,11 @@ class DisciplineBotWalkingView @JvmOverloads constructor(
     private var anchorFraction=.5f
     private var readyAction:(()->Unit)?=null
     private var pendingEntrance=false
+    @Volatile
+    private var cachedPowerConfig: StrictRecordsPowerManager.PowerProfileConfig? = null
+    @Volatile
+    private var powerConfigRefreshedAtMs: Long = 0L
+    private var powerPrefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     internal var onMotionFrame:((PremiumBotMotion)->Unit)?=null
     internal var drawCount=0L;private set
     internal var drawNanos=0L;private set
@@ -76,10 +83,43 @@ class DisciplineBotWalkingView @JvmOverloads constructor(
         val w=(width-16f*d).coerceAtLeast(10f)
         return min(presentationScale*d,min(h/102f,w/86f)).coerceAtLeast(.01f)
     }
+    private fun refreshPowerConfigAsync(force: Boolean = false) {
+        val now = SystemClock.uptimeMillis()
+        if (!force && cachedPowerConfig != null && (now - powerConfigRefreshedAtMs) < 5_000L) {
+            return
+        }
+        val appCtx = context.applicationContext ?: context
+        val weakSelf = WeakReference(this)
+        ResourceAwareTaskCoordinator.executeDbOrUi(
+            taskKey = "walking_bot_power_cfg",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
+            val cfg = runCatching { StrictRecordsPowerManager.getCurrentConfig(appCtx) }.getOrNull() ?: return@executeDbOrUi
+            val target = weakSelf.get() ?: return@executeDbOrUi
+            target.cachedPowerConfig = cfg
+            target.powerConfigRefreshedAtMs = SystemClock.uptimeMillis()
+            target.post {
+                val v = weakSelf.get() ?: return@post
+                if (!cfg.animationsAllowed) {
+                    v.stopAnimation()
+                } else if (v.isAttachedToWindow && v.isShown && v.windowVisibility == VISIBLE && !v.running) {
+                    v.startAnimation()
+                }
+            }
+        }
+    }
+    private fun shouldAnimateNow(): Boolean {
+        if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE) return false
+        if (ResourceAwareTaskCoordinator.isDeviceScreenLockedOrIdle()) return false
+        val powerCfg = cachedPowerConfig
+        if (powerCfg != null && !powerCfg.animationsAllowed) return false
+        val policy = LivingEnvironmentAnimator.evaluateCachedMotionPolicy(context)
+        return !policy.reduceMotion && !policy.powerSuspended
+    }
     private val frame=object:Runnable {
         override fun run(){
             posted=false
-            if(!running || !isShown || windowVisibility!=VISIBLE){lastFrame=0L;return}
+            if(!running || !shouldAnimateNow()){stopAnimation();return}
             beginMeasuredEntrance()
             val now=SystemClock.uptimeMillis()
             val dt=if(lastFrame==0L)0f else (now-lastFrame)/1000f
@@ -95,29 +135,54 @@ class DisciplineBotWalkingView @JvmOverloads constructor(
         }
     }
     private fun scheduleFrame(){
-        if(!running || posted || !isAttachedToWindow || !isShown || windowVisibility!=VISIBLE)return
+        if(!running || posted || !shouldAnimateNow())return
         posted=true
-        val delayMs = when {
-            !StrictRecordsPowerManager.getCurrentConfig(context).animationsAllowed -> 500L
-            motion.state == PremiumBotMotion.BotAnimState.IDLE -> 120L
-            else -> 45L
-        }
+        val delayMs = if (motion.state == PremiumBotMotion.BotAnimState.IDLE) 120L else 45L
         postDelayed(frame, delayMs)
     }
     fun startAnimation(){
+        if (!shouldAnimateNow()) { stopAnimation(); return }
         if(!running){running=true;lastFrame=0L}
         scheduleFrame()
     }
     fun stopAnimation(){running=false;posted=false;lastFrame=0L;removeCallbacks(frame)}
-    override fun onAttachedToWindow(){super.onAttachedToWindow();startAnimation()}
-    override fun onDetachedFromWindow(){stopAnimation();readyAction=null;onMotionFrame=null;super.onDetachedFromWindow()}
+    override fun onAttachedToWindow(){
+        super.onAttachedToWindow()
+        val appCtx = context.applicationContext ?: context
+        if (powerPrefsListener == null) {
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+                refreshPowerConfigAsync(force = true)
+            }
+            powerPrefsListener = listener
+            runCatching {
+                appCtx.getSharedPreferences("strict_power_state", Context.MODE_PRIVATE)
+                    .registerOnSharedPreferenceChangeListener(listener)
+            }
+        }
+        refreshPowerConfigAsync(force = true)
+        startAnimation()
+    }
+    override fun onDetachedFromWindow(){
+        stopAnimation()
+        powerPrefsListener?.let { listener ->
+            val appCtx = context.applicationContext ?: context
+            runCatching {
+                appCtx.getSharedPreferences("strict_power_state", Context.MODE_PRIVATE)
+                    .unregisterOnSharedPreferenceChangeListener(listener)
+            }
+        }
+        powerPrefsListener = null
+        readyAction=null
+        onMotionFrame=null
+        super.onDetachedFromWindow()
+    }
     override fun onVisibilityChanged(changedView:View,visibility:Int){
         super.onVisibilityChanged(changedView,visibility)
-        if(visibility==VISIBLE && isAttachedToWindow){lastFrame=0L;startAnimation()}else stopAnimation()
+        if(visibility==VISIBLE && isAttachedToWindow){refreshPowerConfigAsync(force = false);lastFrame=0L;startAnimation()}else stopAnimation()
     }
     override fun onWindowVisibilityChanged(visibility:Int){
         super.onWindowVisibilityChanged(visibility)
-        if(visibility==VISIBLE && isAttachedToWindow)startAnimation()else stopAnimation()
+        if(visibility==VISIBLE && isAttachedToWindow){refreshPowerConfigAsync(force = true);startAnimation()}else stopAnimation()
     }
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){
         super.onSizeChanged(w,h,oldw,oldh)

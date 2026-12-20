@@ -12,13 +12,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Internet transport for the existing APK-authoritative ledger. Never accepts AI balances. */
 object PointsCloudSync {
     private const val JOB = 7341
-    private val executor = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean(false)
     private val eventFields = setOf("event_id","event_type","points","date","timestamp","eligible","rule_version","evidence_id","related_task_id","idempotency_key")
     private val auditFields = setOf("action","approval_source","approved_by","activity_id","submission_id","evidence_id","related_task_id","reverses_event_id","retained_event_id")
@@ -65,21 +63,37 @@ object PointsCloudSync {
         val endpoint=db.getConfigValue("points_cloud_origin","")
         val scheduler=context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
         if(!validOrigin(endpoint)){scheduler.cancel(JOB);return}
+        if(scheduler.allPendingJobs.any { it.id == JOB }) return
         scheduler.schedule(JobInfo.Builder(JOB,ComponentName(context,PointsCloudJobService::class.java))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
             .setPeriodic(15*60*1000L).setBackoffCriteria(60_000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build())
     }
 
     fun request(context:Context,finished:(Boolean)->Unit={}) {
-        if(!busy.compareAndSet(false,true)){finished(false);return}
         val app=context.applicationContext
-        executor.execute {
+        ResourceAwareTaskCoordinator.initialize(app)
+        if(!ResourceAwareTaskCoordinator.canRunHeavyMlOrBackgroundWork()) {
+            ResourceAwareTaskCoordinator.enqueueUnique(
+                taskKey = "points_cloud_sync_deferred",
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+                persistTag = "points_sync"
+            ) {
+                request(app)
+            }
+            finished(false)
+            return
+        }
+        if(!busy.compareAndSet(false,true)){finished(false);return}
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "points_cloud_sync",
+            ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             var success=false
             try {
                 val db=StrictRecordsLocalDb.getInstance(app)
                 val origin=db.getConfigValue("points_cloud_origin","").trimEnd('/')
-                if(!validOrigin(origin))return@execute
-                val registration=db.getDeviceRegistration() ?: return@execute
+                if(!validOrigin(origin))return@executeNetworkOrUpload
+                val registration=db.getDeviceRegistration() ?: return@executeNetworkOrUpload
                 val device=registration.optString("device_id");val token=registration.optString("device_token")
                 require(device.isNotBlank() && token.isNotBlank()) { "Existing StrictRecords device registration required" }
                 val sent=minimalEnvelope(db.buildAuthoritativeLedgerSnapshot())
@@ -89,7 +103,7 @@ object PointsCloudSync {
                     conn.setRequestProperty("Content-Type","application/json")
                     conn.setRequestProperty("Authorization","Bearer $token");conn.setRequestProperty("X-Device-Id",device)
                     conn.doOutput=true;conn.outputStream.use{it.write(sent.toString().toByteArray(Charsets.UTF_8))}
-                    if(conn.responseCode in listOf(401,403)){db.setConfigValue("points_cloud_status","AUTHENTICATION_REQUIRED");return@execute}
+                    if(conn.responseCode in listOf(401,403)){db.setConfigValue("points_cloud_status","AUTHENTICATION_REQUIRED");return@executeNetworkOrUpload}
                     check(conn.responseCode==200){"Cloud backend unavailable or ledger reconciliation required"}
                     val text=conn.inputStream.use{input->val bytes=input.readBytesBounded(2_000_000);String(bytes,Charsets.UTF_8)}
                     val reply=JSONObject(text)

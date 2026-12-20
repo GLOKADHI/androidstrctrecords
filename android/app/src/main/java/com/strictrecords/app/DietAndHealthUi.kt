@@ -6,12 +6,11 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.ColorStateList
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -134,6 +133,68 @@ object DietAndHealthUi {
             tag = "diet_health_dashboard_root"
         }
 
+        private val overviewHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = matchWrap()
+            tag = "diet_health_overview_host"
+        }
+        private val hydrationCardHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = matchWrap()
+            tag = "diet_health_hydration_host"
+        }
+        private val healthCaptureHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = matchWrap()
+            tag = "diet_health_capture_host"
+        }
+        private val nutritionSummaryHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = matchWrap()
+            tag = "diet_health_nutrition_host"
+        }
+        private val mealsHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = matchWrap()
+            tag = "diet_health_meals_host"
+        }
+        private val gymHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = matchWrap()
+            tag = "diet_health_gym_host"
+        }
+        private val evidenceHistoryHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = matchWrap()
+            tag = "diet_health_history_host"
+        }
+
+        private val SECTION_OVERVIEW = 1 shl 0
+        private val SECTION_HYDRATION = 1 shl 1
+        private val SECTION_HEALTH_CAPTURE = 1 shl 2
+        private val SECTION_NUTRITION = 1 shl 3
+        private val SECTION_MEALS = 1 shl 4
+        private val SECTION_GYM = 1 shl 5
+        private val SECTION_HISTORY = 1 shl 6
+        private val ALL_SECTIONS = SECTION_OVERVIEW or SECTION_HYDRATION or SECTION_HEALTH_CAPTURE or
+            SECTION_NUTRITION or SECTION_MEALS or SECTION_GYM or SECTION_HISTORY
+
+        private val MIN_RENDER_COALESCE_MS = 220L
+        private var pendingSectionMask: Int = 0
+        private var pendingAnimateFlag: Boolean = false
+        private var lastRenderUptimeMs: Long = 0L
+        private var renderScheduled: Boolean = false
+        private val coalescedRenderRunnable = Runnable {
+            renderScheduled = false
+            val mask = pendingSectionMask
+            val animate = pendingAnimateFlag
+            pendingSectionMask = 0
+            pendingAnimateFlag = false
+            if (mask != 0 && !activity.isFinishing && !activity.isDestroyed) {
+                renderSectionsNow(mask, animate)
+            }
+        }
+
         // Backend & local state
         private var overviewData: JSONObject? = null
         private var journalData: JSONObject? = null
@@ -190,7 +251,7 @@ object DietAndHealthUi {
                 currentApp: HealthAppRegistry.SupportedHealthApp?,
                 stepDescription: String
             ) {
-                uiHandler.post { renderAll(animate = false) }
+                uiHandler.post { scheduleSectionRender(SECTION_HEALTH_CAPTURE, animate = false) }
             }
 
             override fun onPageCaptured(
@@ -220,7 +281,7 @@ object DietAndHealthUi {
                     } else {
                         miTransientFeedback = LivingSyncPulseIndicatorView.SyncVisualState.WARNING
                     }
-                    renderAll(animate = false)
+                    scheduleSectionRender(SECTION_HEALTH_CAPTURE, animate = false)
                 }
             }
 
@@ -239,12 +300,14 @@ object DietAndHealthUi {
             }
 
             override fun onSyncProgressUpdated() {
-                uiHandler.post { renderAll(animate = false) }
+                uiHandler.post { scheduleSectionRender(SECTION_HEALTH_CAPTURE, animate = false) }
             }
         }
 
         private val uploadProgressListener: (HealthCaptureUploadManager.UploadProgressSnapshot) -> Unit = {
-            uiHandler.post { renderAll(animate = false) }
+            uiHandler.post {
+                scheduleSectionRender(SECTION_HEALTH_CAPTURE or SECTION_HYDRATION, animate = false)
+            }
         }
 
         private var pipelineScope: CoroutineScope? = null
@@ -258,6 +321,9 @@ object DietAndHealthUi {
         fun detach() {
             HealthCaptureAutomationEngine.removeListener(automationListener)
             HealthCaptureUploadManager.removeProgressListener(uploadProgressListener)
+            uiHandler.removeCallbacks(coalescedRenderRunnable)
+            renderScheduled = false
+            pendingSectionMask = 0
             pipelineJob?.cancel()
             pipelineJob = null
             pipelineScope?.cancel()
@@ -356,7 +422,10 @@ object DietAndHealthUi {
                                 val hasPriorOrNonEmpty = lastPipelineRenderKey.isNotEmpty() || nextKey.isNotEmpty()
                                 lastPipelineRenderKey = nextKey
                                 if (hasPriorOrNonEmpty) {
-                                    renderAll(animate = false)
+                                    scheduleSectionRender(
+                                        SECTION_HYDRATION or SECTION_HEALTH_CAPTURE or SECTION_HISTORY,
+                                        animate = false
+                                    )
                                 }
                             }
                         }
@@ -367,6 +436,9 @@ object DietAndHealthUi {
                 override fun onViewDetachedFromWindow(v: View) {
                     HealthCaptureAutomationEngine.removeListener(automationListener)
                     HealthCaptureUploadManager.removeProgressListener(uploadProgressListener)
+                    uiHandler.removeCallbacks(coalescedRenderRunnable)
+                    renderScheduled = false
+                    pendingSectionMask = 0
                     pipelineJob?.cancel()
                     pipelineJob = null
                     pipelineScope?.cancel()
@@ -374,14 +446,26 @@ object DietAndHealthUi {
                 }
             })
 
+            ensureHostsAttached()
             // Immediately render with local cached/offline journal and health report data so UI is never blank
             val date = db.nowDate()
             journalData = DietLocalStore.mergeWithServerJournal(activity, null, date)
             loadCachedHealthReports(date)
-            renderAll(animate = false)
+            renderSectionsNow(ALL_SECTIONS, animate = false)
             refreshData()
             // Return contentContainer directly (NO nested ScrollView — MainActivity owns the single vertical ScrollView)
             return contentContainer
+        }
+
+        private fun ensureHostsAttached() {
+            if (contentContainer.childCount > 0) return
+            contentContainer.addView(overviewHost)
+            contentContainer.addView(hydrationCardHost)
+            contentContainer.addView(healthCaptureHost)
+            contentContainer.addView(nutritionSummaryHost)
+            contentContainer.addView(mealsHost)
+            contentContainer.addView(gymHost)
+            contentContainer.addView(evidenceHistoryHost)
         }
 
         private fun loadCachedHealthReports(date: String) {
@@ -477,10 +561,10 @@ object DietAndHealthUi {
             // while allowing any late response to update its own card when it arrives.
             uiHandler.postDelayed({ finishRefresh() }, 15_000L)
 
-            fun publishPartial(update: () -> Unit) {
+            fun publishPartial(sectionMask: Int = ALL_SECTIONS, update: () -> Unit) {
                 uiHandler.post {
                     update()
-                    renderAll(animate = false)
+                    scheduleSectionRender(sectionMask, animate = false)
                 }
             }
 
@@ -491,30 +575,42 @@ object DietAndHealthUi {
             }
 
             HealthMaintenanceClient.getOverview(db, date) { res ->
-                publishPartial { ov = res; if (res.optBoolean("success", false)) overviewData = res }
+                publishPartial(SECTION_OVERVIEW or SECTION_GYM or SECTION_HEALTH_CAPTURE) {
+                    ov = res
+                    if (res.optBoolean("success", false)) overviewData = res
+                }
                 onOneDone()
             }
             HealthMaintenanceClient.getJournal(db, date) { res ->
-                publishPartial {
+                publishPartial(SECTION_OVERVIEW or SECTION_NUTRITION or SECTION_MEALS or SECTION_HISTORY) {
                     jn = res
                     journalData = DietLocalStore.mergeWithServerJournal(activity, res.takeIf { it.optBoolean("success", false) }, date)
                 }
                 onOneDone()
             }
             HealthMaintenanceClient.getGymSummary(db, date) { res ->
-                publishPartial { gm = res; if (res.optBoolean("success", false) || res.has("gym")) gymData = res }
+                publishPartial(SECTION_GYM or SECTION_HISTORY) {
+                    gm = res
+                    if (res.optBoolean("success", false) || res.has("gym")) gymData = res
+                }
                 onOneDone()
             }
             HealthMaintenanceClient.getSyncStatus(db, date) { res ->
-                publishPartial { sy = res; if (res.optBoolean("success", false) || res.has("last_sync_at")) syncData = res }
+                publishPartial(SECTION_OVERVIEW) {
+                    sy = res
+                    if (res.optBoolean("success", false) || res.has("last_sync_at")) syncData = res
+                }
                 onOneDone()
             }
             HealthMaintenanceClient.evaluateActivityGoal(db, date) { res ->
-                publishPartial { gl = res; if (res.optBoolean("success", false) || res.has("completion_percentage")) goalData = res }
+                publishPartial(SECTION_OVERVIEW) {
+                    gl = res
+                    if (res.optBoolean("success", false) || res.has("completion_percentage")) goalData = res
+                }
                 onOneDone()
             }
             HealthMaintenanceClient.getMiFitnessDailyReport(db, date) { res ->
-                publishPartial {
+                publishPartial(SECTION_HEALTH_CAPTURE) {
                     report = res
                     if (res.optBoolean("success", false)) {
                         db.setConfigValue("cached_mifitness_report_$date", res.toString(), syncToCloud = false)
@@ -524,7 +620,7 @@ object DietAndHealthUi {
                 onOneDone()
             }
             HealthMaintenanceClient.getSweatcoinDailyReport(db, date) { res ->
-                publishPartial {
+                publishPartial(SECTION_HEALTH_CAPTURE) {
                     sReport = res
                     if (res.optBoolean("success", false)) {
                         db.setConfigValue("cached_sweatcoin_report_$date", res.toString(), syncToCloud = false)
@@ -535,59 +631,96 @@ object DietAndHealthUi {
             }
         }
 
+        private fun scheduleSectionRender(sectionMask: Int, animate: Boolean = false) {
+            pendingSectionMask = pendingSectionMask or sectionMask
+            if (animate) pendingAnimateFlag = true
+            val elapsed = SystemClock.uptimeMillis() - lastRenderUptimeMs
+            val delayMs = if (elapsed >= MIN_RENDER_COALESCE_MS) 16L else (MIN_RENDER_COALESCE_MS - elapsed)
+            if (!renderScheduled) {
+                renderScheduled = true
+                uiHandler.postDelayed(coalescedRenderRunnable, delayMs.coerceAtLeast(16L))
+            }
+        }
+
         private fun renderAll(animate: Boolean = false) {
+            scheduleSectionRender(ALL_SECTIONS, animate = animate)
+        }
+
+        private fun renderSectionsNow(sectionMask: Int, animate: Boolean = false) {
+            lastRenderUptimeMs = SystemClock.uptimeMillis()
+            ensureHostsAttached()
             if (animate) {
                 NavigationTransitions.animateContainerChange(contentContainer)
             }
             loadDraft()
-            contentContainer.removeAllViews()
 
             val date = db.nowDate()
-            val hydrationSummary = HydrationManager.getDailySummary(activity)
-            val nutritionSummary = DietHealthDashboardState.computeNutritionSummary(journalData)
-            val overviewState = DietHealthDashboardState.computeDashboardOverview(
-                dateIso = date,
-                goalData = goalData,
-                hydrationSummary = hydrationSummary,
-                nutritionSummary = nutritionSummary,
-                overviewData = overviewData
-            )
+            val needsHydration = (sectionMask and (SECTION_OVERVIEW or SECTION_HYDRATION)) != 0
+            val needsNutrition = (sectionMask and (SECTION_OVERVIEW or SECTION_NUTRITION or SECTION_MEALS)) != 0
+            val hydrationSummary = if (needsHydration) HydrationManager.getDailySummary(activity) else null
+            val nutritionSummary = if (needsNutrition) DietHealthDashboardState.computeNutritionSummary(journalData) else null
 
-            // C. Dashboard Overview (Heading, Date, Overall / Activity / Water Metric Cards + 70% Gate)
-            renderDashboardOverview(overviewState)
+            if ((sectionMask and SECTION_OVERVIEW) != 0 && hydrationSummary != null && nutritionSummary != null) {
+                val overviewState = DietHealthDashboardState.computeDashboardOverview(
+                    dateIso = date,
+                    goalData = goalData,
+                    hydrationSummary = hydrationSummary,
+                    nutritionSummary = nutritionSummary,
+                    overviewData = overviewData
+                )
+                overviewHost.removeAllViews()
+                renderDashboardOverview(overviewState)
+            }
 
-            // D & E. Hourly Water Intake Tracker + Compact Expandable Hourly Schedule Timeline
-            renderWaterTrackerAndTimeline(hydrationSummary)
+            if ((sectionMask and SECTION_HYDRATION) != 0 && hydrationSummary != null) {
+                hydrationCardHost.removeAllViews()
+                renderWaterTrackerAndTimeline(hydrationSummary)
+            }
 
-            // F. Daily Health Evidence (Unified Section with Mi Fitness & Sweatcoin Cards)
-            renderDailyHealthEvidenceSection()
+            if ((sectionMask and SECTION_HEALTH_CAPTURE) != 0) {
+                healthCaptureHost.removeAllViews()
+                renderDailyHealthEvidenceSection()
+            }
 
-            // G. Calorie & Nutrition Summary
-            renderCalorieAndNutritionSummary(nutritionSummary)
+            if ((sectionMask and SECTION_NUTRITION) != 0 && nutritionSummary != null) {
+                nutritionSummaryHost.removeAllViews()
+                renderCalorieAndNutritionSummary(nutritionSummary)
+            }
 
-            // H. Mandatory Daily Meals (Breakfast, Lunch, Dinner — Compact Expandable Cards)
-            renderMandatoryMealsSection(nutritionSummary)
+            if ((sectionMask and SECTION_MEALS) != 0 && nutritionSummary != null) {
+                mealsHost.removeAllViews()
+                renderMandatoryMealsSection(nutritionSummary)
+            }
 
-            // I. Gym & Workout Integration (Separate Expandable Section)
-            renderGymSection()
+            if ((sectionMask and SECTION_GYM) != 0) {
+                gymHost.removeAllViews()
+                renderGymSection()
+            }
 
-            // J. Unified Evidence History Entry Point
-            renderUnifiedEvidenceHistoryCard(date)
+            if ((sectionMask and SECTION_HISTORY) != 0) {
+                evidenceHistoryHost.removeAllViews()
+                renderUnifiedEvidenceHistoryCard(date)
+            }
 
-            // Update baseline confirmed dish memory after section renders
-            val allConfirmed = listOf(
-                nutritionSummary.breakfast,
-                nutritionSummary.lunch,
-                nutritionSummary.dinner,
-                nutritionSummary.snacks
-            ).flatMap { it.dishes }.filter { it.isConfirmed }.map { it.dishId }.toSet()
-            knownConfirmedDishIds = allConfirmed
-            isInitialDishBaselineCaptured = true
+            if (nutritionSummary != null) {
+                val allConfirmed = listOf(
+                    nutritionSummary.breakfast,
+                    nutritionSummary.lunch,
+                    nutritionSummary.dinner,
+                    nutritionSummary.snacks
+                ).flatMap { it.dishes }.filter { it.isConfirmed }.map { it.dishId }.toSet()
+                knownConfirmedDishIds = allConfirmed
+                isInitialDishBaselineCaptured = true
+            }
 
             // Consume one-shot feedback flags after rendering
-            pendingWaterVerifiedPulse = false
-            miTransientFeedback = null
-            sweatTransientFeedback = null
+            if ((sectionMask and SECTION_HYDRATION) != 0) {
+                pendingWaterVerifiedPulse = false
+            }
+            if ((sectionMask and SECTION_HEALTH_CAPTURE) != 0) {
+                miTransientFeedback = null
+                sweatTransientFeedback = null
+            }
         }
 
         // ═══════════════════════════════════════════════════════════════════════
@@ -789,7 +922,7 @@ object DietAndHealthUi {
             container.addView(gateBox)
 
             outerFrame.addView(container)
-            contentContainer.addView(outerFrame)
+            overviewHost.addView(outerFrame)
         }
 
         private fun buildOverviewMetricTile(
@@ -1146,17 +1279,18 @@ object DietAndHealthUi {
                             }
                             if (validPaths.isNotEmpty()) {
                                 validPaths.take(4).forEachIndexed { idx, pPath ->
-                                    val bmp = loadSafeThumbnailBitmap(File(pPath), 160)
-                                    if (bmp != null) {
-                                        clipRow.addView(ImageView(activity).apply {
-                                            setImageBitmap(bmp)
+                                    val clipFile = File(pPath)
+                                    if (clipFile.isFile && clipFile.length() > 0L) {
+                                        val iv = ImageView(activity).apply {
                                             scaleType = ImageView.ScaleType.CENTER_CROP
                                             background = DietHealthDashboardState.cardDrawable(density, CARD_PRIMARY, BORDER, 8)
                                             clipToOutline = true
                                             layoutParams = LinearLayout.LayoutParams(0, dp(68), 1f).apply {
                                                 if (idx < validPaths.take(4).lastIndex) rightMargin = dp(6)
                                             }
-                                        })
+                                        }
+                                        ImageDecodeOptimizer.loadFileIntoImageViewAsync(clipFile, iv, 160, 160)
+                                        clipRow.addView(iv)
                                     }
                                 }
                             } else {
@@ -1287,7 +1421,7 @@ object DietAndHealthUi {
             // E. Compact Expandable Hourly Schedule Timeline
             renderExpandableHourlyTimeline(card, summary, currentHour, draft)
 
-            contentContainer.addView(card)
+            hydrationCardHost.addView(card)
         }
 
         private fun buildWaterPhotoTile(
@@ -1319,24 +1453,21 @@ object DietAndHealthUi {
             tile.addView(tv(title, 11.5f, accentHex, bold = true))
             tile.addView(tv(subtitle, 10f, TEXT_SECONDARY).apply { setPadding(0, dp(2), 0, dp(8)) })
 
-            if (file != null) {
-                val bmp = loadSafeThumbnailBitmap(file, 220)
-                if (bmp != null) {
-                    val thumbView = ImageView(activity).apply {
-                        setImageBitmap(bmp)
-                        scaleType = ImageView.ScaleType.CENTER_CROP
-                        contentDescription = "$title preview"
-                        background = DietHealthDashboardState.cardDrawable(density, CARD_SECONDARY, BORDER, 8)
-                        clipToOutline = true
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            dp(84)
-                        ).apply { bottomMargin = dp(8) }
-                        setOnClickListener { showPhotoPreviewDialog(title, file.absolutePath) }
-                    }
-                    NavigationTransitions.animateDetailReveal(thumbView)
-                    tile.addView(thumbView)
+            if (file != null && file.isFile && file.length() > 0L) {
+                val thumbView = ImageView(activity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    contentDescription = "$title preview"
+                    background = DietHealthDashboardState.cardDrawable(density, CARD_SECONDARY, BORDER, 8)
+                    clipToOutline = true
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(84)
+                    ).apply { bottomMargin = dp(8) }
+                    setOnClickListener { showPhotoPreviewDialog(title, file.absolutePath) }
                 }
+                ImageDecodeOptimizer.loadFileIntoImageViewAsync(file, thumbView, 220, 220)
+                NavigationTransitions.animateDetailReveal(thumbView)
+                tile.addView(thumbView)
             }
 
             val btnCapture = TextView(activity).apply {
@@ -1871,7 +2002,7 @@ object DietAndHealthUi {
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 setOnClickListener {
                     isHourlyTimelineExpanded = !isHourlyTimelineExpanded
-                    renderAll(animate = true)
+                    renderSectionsNow(SECTION_HYDRATION, animate = true)
                 }
             }
             val toggleTextCol = LinearLayout(activity).apply {
@@ -2398,7 +2529,7 @@ object DietAndHealthUi {
             )
             container.addView(buildSweatcoinCard(sweatState))
 
-            contentContainer.addView(container)
+            healthCaptureHost.addView(container)
         }
 
         private fun buildMiFitnessCard(state: DietHealthDashboardState.MiFitnessCardState): View {
@@ -2552,7 +2683,7 @@ object DietAndHealthUi {
                 setPadding(dp(4), dp(4), dp(4), dp(4))
                 setOnClickListener {
                     isMiChecklistExpanded = !isMiChecklistExpanded
-                    renderAll(animate = true)
+                    renderSectionsNow(SECTION_HEALTH_CAPTURE, animate = true)
                 }
             }
             checklistToggle.addView(
@@ -2824,7 +2955,7 @@ object DietAndHealthUi {
                 setPadding(dp(4), dp(4), dp(4), dp(4))
                 setOnClickListener {
                     isSweatChecklistExpanded = !isSweatChecklistExpanded
-                    renderAll(animate = true)
+                    renderSectionsNow(SECTION_HEALTH_CAPTURE, animate = true)
                 }
             }
             checklistToggle.addView(
@@ -3245,7 +3376,7 @@ object DietAndHealthUi {
             }
             card.addView(btnNutritionHistory)
 
-            contentContainer.addView(card)
+            nutritionSummaryHost.addView(card)
         }
 
         private fun showDetailedNutritionHistoryDialog(nutrition: DietHealthDashboardState.NutritionSummaryState) {
@@ -3320,7 +3451,7 @@ object DietAndHealthUi {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
             sectionHeader.addView(tv("3 distinct meal capture methods", 10.5f, TEXT_SECONDARY))
-            contentContainer.addView(sectionHeader)
+            mealsHost.addView(sectionHeader)
 
             // Clean 3-option Food Capture Quick Strip
             val activeMealSlot = when (HydrationManager.getCurrentHourIst()) {
@@ -3364,7 +3495,7 @@ object DietAndHealthUi {
                     )
                 }
             )
-            contentContainer.addView(mealMethodsRow)
+            mealsHost.addView(mealMethodsRow)
 
             listOf(nutrition.breakfast, nutrition.lunch, nutrition.dinner).forEach { meal ->
                 renderMealCard(meal)
@@ -3381,7 +3512,7 @@ object DietAndHealthUi {
                 letterSpacing = 0.08f
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
-            contentContainer.addView(snackHeader)
+            mealsHost.addView(snackHeader)
             renderMealCard(nutrition.snacks)
         }
 
@@ -3406,7 +3537,7 @@ object DietAndHealthUi {
                 orientation = LinearLayout.VERTICAL
                 setOnClickListener {
                     if (isExpanded) expandedMeals.remove(meal.slotKey) else expandedMeals.add(meal.slotKey)
-                    renderAll(animate = true)
+                    renderSectionsNow(SECTION_MEALS, animate = true)
                 }
             }
 
@@ -3522,7 +3653,7 @@ object DietAndHealthUi {
                 card.addView(expandedWrap)
             }
 
-            contentContainer.addView(card)
+            mealsHost.addView(card)
         }
 
         private fun buildDishDetailCard(
@@ -3626,10 +3757,9 @@ object DietAndHealthUi {
                     )
 
                     if (filePath != null) {
-                        val bmp = loadSafeThumbnailBitmap(File(filePath), 150)
-                        if (bmp != null) {
+                        val photoFile = File(filePath)
+                        if (photoFile.isFile && photoFile.length() > 0L) {
                             val previewIv = ImageView(activity).apply {
-                                setImageBitmap(bmp)
                                 scaleType = ImageView.ScaleType.CENTER_CROP
                                 contentDescription = "${dish.dishName} $angleLabel photo"
                                 background = DietHealthDashboardState.cardDrawable(density, CARD_SECONDARY, BORDER, 6)
@@ -3643,6 +3773,7 @@ object DietAndHealthUi {
                                 }
                                 setOnClickListener { showPhotoPreviewDialog("${dish.dishName} · $angleLabel", filePath) }
                             }
+                            ImageDecodeOptimizer.loadFileIntoImageViewAsync(photoFile, previewIv, 150, 150)
                             NavigationTransitions.animateDetailReveal(previewIv, baseDurationMs = 220L)
                             angleTile.addView(previewIv)
                         }
@@ -3870,7 +4001,7 @@ object DietAndHealthUi {
                 minimumHeight = dp(48)
                 setOnClickListener {
                     isGymSectionExpanded = !isGymSectionExpanded
-                    renderAll(animate = true)
+                    renderSectionsNow(SECTION_GYM, animate = true)
                 }
             }
             val titleCol = LinearLayout(activity).apply {
@@ -3953,7 +4084,7 @@ object DietAndHealthUi {
                 card.addView(gymExpandedWrap)
             }
 
-            contentContainer.addView(card)
+            gymHost.addView(card)
         }
 
         // ═══════════════════════════════════════════════════════════════════════
@@ -4037,7 +4168,7 @@ object DietAndHealthUi {
             }
             card.addView(btnOpenAll)
 
-            contentContainer.addView(card)
+            evidenceHistoryHost.addView(card)
         }
 
         private fun openUnifiedEvidenceHistory(filter: DietHealthDashboardState.EvidenceCategoryFilter) {
@@ -4726,8 +4857,8 @@ object DietAndHealthUi {
         }
 
         private fun showPhotoPreviewDialog(title: String, path: String) {
-            val bmp = loadSafeThumbnailBitmap(File(path), 900)
-            if (bmp == null) {
+            val file = File(path)
+            if (!file.isFile || file.length() <= 0L) {
                 Toast.makeText(activity, "Photo file not available locally.", Toast.LENGTH_SHORT).show()
                 return
             }
@@ -4737,13 +4868,14 @@ object DietAndHealthUi {
                 setPadding(dp(12), dp(12), dp(12), dp(12))
             }
             wrap.addView(tv(title, 13.5f, TEXT_PRIMARY, bold = true).apply { setPadding(0, 0, 0, dp(8)) })
-            wrap.addView(ImageView(activity).apply {
-                setImageBitmap(bmp)
+            val previewIv = ImageView(activity).apply {
                 adjustViewBounds = true
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 contentDescription = title
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(360))
-            })
+            }
+            ImageDecodeOptimizer.loadFileIntoImageViewAsync(file, previewIv, 900, 900)
+            wrap.addView(previewIv)
             AlertDialog.Builder(activity)
                 .setView(wrap)
                 .setPositiveButton("Close", null)
@@ -4753,28 +4885,6 @@ object DietAndHealthUi {
         // ═══════════════════════════════════════════════════════════════════════
         // SHARED UI HELPERS
         // ═══════════════════════════════════════════════════════════════════════
-
-        private fun loadSafeThumbnailBitmap(file: File, targetSize: Int = 180): Bitmap? {
-            if (!file.exists() || file.length() == 0L) return null
-            return try {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, bounds)
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-                var sampleSize = 1
-                while (bounds.outWidth / (sampleSize * 2) >= targetSize &&
-                    bounds.outHeight / (sampleSize * 2) >= targetSize
-                ) {
-                    sampleSize *= 2
-                }
-                val opts = BitmapFactory.Options().apply {
-                    inSampleSize = sampleSize
-                    inPreferredConfig = Bitmap.Config.RGB_565
-                }
-                BitmapFactory.decodeFile(file.absolutePath, opts)
-            } catch (_: Throwable) {
-                null
-            }
-        }
 
         private fun miniStatBox(label: String, value: String, valueColorHex: String, rightMarginDp: Int): View {
             val isLongText = value.length > 9 || value.contains(" ")

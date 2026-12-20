@@ -26,8 +26,6 @@ import org.json.JSONObject
 import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -69,13 +67,13 @@ class StrictEnforcementService : Service() {
         fun isServiceRunning(): Boolean = isRunning.get()
     }
 
-    private var executor: ScheduledExecutorService? = null
     private var monitoringTask: ScheduledFuture<*>? = null
     private var usageTask: ScheduledFuture<*>? = null
     private var syncTask: ScheduledFuture<*>? = null
     private var bluetoothSyncTask: ScheduledFuture<*>? = null
     private var bluetoothSyncCoordinator: BluetoothAutoSyncCoordinator? = null
     private var permissionWatchTask: ScheduledFuture<*>? = null
+    @Volatile private var lastStreamReconnectLogAtMs = 0L
     private val accessibilityObserver = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
             super.onChange(selfChange)
@@ -148,9 +146,12 @@ class StrictEnforcementService : Service() {
                 val payload = JSONObject().apply {
                     if (prepId.isNotBlank()) put("preparation_id", prepId)
                 }
-                Thread({
+                ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                    "strict_session_dynamic_prepare_ack",
+                    ResourceAwareTaskCoordinator.TaskPriority.P0_CRITICAL
+                ) {
                     runCatching { handlePrepareStrictSessionCheck(payload) }
-                }, "StrictSession-DynamicPrepareAck").start()
+                }
             }
         }
     }
@@ -245,6 +246,7 @@ class StrictEnforcementService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        ResourceAwareTaskCoordinator.initialize(this)
         createNotificationChannel()
         startRoutineForeground()
         isRunning.set(true)
@@ -342,7 +344,12 @@ class StrictEnforcementService : Service() {
         val prepId = intent?.getStringExtra("preparation_id").orEmpty()
         if (prepId.isNotBlank()) {
             val payload = JSONObject().put("preparation_id", prepId)
-            Thread({ runCatching { handlePrepareStrictSessionCheck(payload) } }, "StrictSession-ColdStartAck").start()
+            ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                "strict_session_cold_start_ack",
+                ResourceAwareTaskCoordinator.TaskPriority.P0_CRITICAL
+            ) {
+                runCatching { handlePrepareStrictSessionCheck(payload) }
+            }
         }
         return START_STICKY
     }
@@ -414,15 +421,19 @@ class StrictEnforcementService : Service() {
 
     private fun startEnforcementLoop() {
         if (ExamProtectionManager.isSuspended(this) || FamilyModeManager.isFamilyModeActive(this)) { pauseForExamProtection(); return }
-        executor?.shutdownNow()
-        executor = Executors.newScheduledThreadPool(4)
+        ResourceAwareTaskCoordinator.cancelByPrefix("enforcement_")
         monitoringTask = null
         usageTask = null
         syncTask = null
         permissionWatchTask?.cancel(false)
-        permissionWatchTask = executor?.scheduleWithFixedDelay({
+        permissionWatchTask = ResourceAwareTaskCoordinator.schedulePeriodic(
+            taskKey = "enforcement_permission_watch",
+            initialDelayMs = 2_000L,
+            periodMs = 10_000L,
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             try {
-                if (!isDeviceUnlockedAndInteractive()) return@scheduleWithFixedDelay
+                if (!isDeviceUnlockedAndInteractive()) return@schedulePeriodic
                 val a11yStatus = AccessibilityGraceManager.checkAccessibilityState(this)
                 syncAccessibilityFloatingOverlay(a11yStatus)
                 val status = TargetAppMonitoringPolicy.monitoringStatus(this)
@@ -432,17 +443,23 @@ class StrictEnforcementService : Service() {
             } catch (e: Exception) {
                 Log.w(TAG, "Permission watch tick failed: ${e.message}")
             }
-        }, 2, 10, TimeUnit.SECONDS)
+        }
         resumeTargetMonitoring()
         startUsageReconciliation()
         startBackgroundSync()
         startCommandPolling()
         bluetoothSyncTask?.cancel(false)
         var btTickCount = 0
-        bluetoothSyncTask = executor?.scheduleWithFixedDelay({
+        bluetoothSyncTask = ResourceAwareTaskCoordinator.schedulePeriodic(
+            taskKey = "enforcement_bt_sync",
+            initialDelayMs = 15_000L,
+            periodMs = 30_000L,
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+            isNetworkWork = true
+        ) {
             try {
                 if (!StrictRecordsPowerManager.isBackgroundPollingAllowed(this@StrictEnforcementService)) {
-                    return@scheduleWithFixedDelay
+                    return@schedulePeriodic
                 }
                 bluetoothSyncCoordinator?.tick()
                 YouTubeRewardManager.tick(applicationContext)
@@ -451,17 +468,22 @@ class StrictEnforcementService : Service() {
                 }
             }
             catch (_: Exception) { Log.w(TAG, "Automatic Bluetooth sync will retry") }
-        }, 15, 30, TimeUnit.SECONDS)
+        }
     }
 
     @Synchronized private fun startBackgroundSync() {
         if (!isRunning.get() || !isDeviceUnlockedAndInteractive()) return
-        val scheduler = executor ?: return
-        if (scheduler.isShutdown || syncTask?.let { !it.isCancelled && !it.isDone } == true) return
-        syncTask = scheduler.scheduleWithFixedDelay({
+        if (syncTask?.let { !it.isCancelled && !it.isDone } == true) return
+        syncTask = ResourceAwareTaskCoordinator.schedulePeriodic(
+            taskKey = "enforcement_bg_sync",
+            initialDelayMs = 15_000L,
+            periodMs = 90_000L,
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+            isNetworkWork = true
+        ) {
             try {
-                if (!StrictRecordsPowerManager.isBackgroundPollingAllowed(this@StrictEnforcementService)) return@scheduleWithFixedDelay
-                if (!isDeviceUnlockedAndInteractive() || !HardwareDeviceVerifier.isNetworkOrWifiAvailable(this)) return@scheduleWithFixedDelay
+                if (!StrictRecordsPowerManager.isBackgroundPollingAllowed(this@StrictEnforcementService)) return@schedulePeriodic
+                if (!isDeviceUnlockedAndInteractive() || !HardwareDeviceVerifier.isNetworkOrWifiAvailable(this)) return@schedulePeriodic
                 if (SupabaseConfig.isCloudSyncEnabled(this) && SupabaseAuthManager.isSignedIn(this)) {
                     if (SupabaseOutboxStore.hasPendingChanges(db)) {
                         SupabaseSyncEngine.syncNowBlocking(this, "foreground_outbox")
@@ -479,7 +501,7 @@ class StrictEnforcementService : Service() {
             } catch (e: Exception) {
                 Log.w(TAG, "Background sync tick warning: ${e.message}")
             }
-        }, 15, 90, TimeUnit.SECONDS)
+        }
     }
 
     @Synchronized private fun stopInteractiveMonitoring() {
@@ -489,17 +511,24 @@ class StrictEnforcementService : Service() {
         usageTask = null
         syncTask?.cancel(false)
         syncTask = null
+        ResourceAwareTaskCoordinator.cancelByKey("enforcement_monitoring")
+        ResourceAwareTaskCoordinator.cancelByKey("enforcement_usage")
+        ResourceAwareTaskCoordinator.cancelByKey("enforcement_bg_sync")
         UsageAccessMonitor.onScreenUnavailable()
     }
 
     @Synchronized private fun startUsageReconciliation() {
         if (!isRunning.get() || !isDeviceUnlockedAndInteractive()) return
-        val scheduler = executor ?: return
-        if (scheduler.isShutdown || usageTask?.let { !it.isCancelled && !it.isDone } == true) return
-        usageTask = scheduler.scheduleWithFixedDelay({
+        if (usageTask?.let { !it.isCancelled && !it.isDone } == true) return
+        usageTask = ResourceAwareTaskCoordinator.schedulePeriodic(
+            taskKey = "enforcement_usage",
+            initialDelayMs = 0L,
+            periodMs = UsageAccessMonitor.INTERVAL_MS,
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             if (isDeviceUnlockedAndInteractive()) UsageAccessMonitor.reconcile(this)
             else UsageAccessMonitor.onScreenUnavailable()
-        }, 0, UsageAccessMonitor.INTERVAL_MS, TimeUnit.MILLISECONDS)
+        }
     }
 
     @Volatile private var examProtectionPaused = false
@@ -556,8 +585,7 @@ class StrictEnforcementService : Service() {
             suspendTargetMonitoring()
             return
         }
-        val scheduler = executor ?: return
-        if (scheduler.isShutdown || monitoringTask?.let { !it.isCancelled && !it.isDone } == true) return
+        if (monitoringTask?.let { !it.isCancelled && !it.isDone } == true) return
         // Revalidate current authoritative eligibility after the break rather than
         // reuse a pre-bank foreground, score or lock cache.
         lastTriggerPkg = null
@@ -566,13 +594,18 @@ class StrictEnforcementService : Service() {
         lastScoreCacheTime = 0L
         lastLocksCached = null
         lastLocksCacheTime = 0L
-        monitoringTask = scheduler.scheduleWithFixedDelay({
+        monitoringTask = ResourceAwareTaskCoordinator.schedulePeriodic(
+            taskKey = "enforcement_monitoring",
+            initialDelayMs = 1_000L,
+            periodMs = UsageAccessMonitor.INTERVAL_MS,
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             try {
                 enforceDisciplineTick()
             } catch (e: Exception) {
                 Log.e(TAG, "Error in enforcement loop tick: ${e.message}")
             }
-        }, 1000, UsageAccessMonitor.INTERVAL_MS, TimeUnit.MILLISECONDS)
+        }
         updateMonitoringNotification()
         Log.i("StrictRestriction", "platform=Android banking_break=monitoring_resumed")
     }
@@ -704,15 +737,23 @@ class StrictEnforcementService : Service() {
                         }
                     }
                 } catch (e: Exception) {
-                    if (updateStreamRunning.get()) Log.d(TAG, "APK update stream reconnecting: ${e.message}")
+                    val nowMs = System.currentTimeMillis()
+                    if (updateStreamRunning.get() && nowMs - lastStreamReconnectLogAtMs >= 60_000L) {
+                        lastStreamReconnectLogAtMs = nowMs
+                        Log.d(TAG, "APK update stream reconnecting: ${e.message}")
+                    }
                 } finally {
                     connection?.disconnect()
                     if (updateStreamConnection === connection) updateStreamConnection = null
                 }
 
                 if (updateStreamRunning.get()) {
-                    failures = (failures + 1).coerceAtMost(5)
-                    val fastRetryMs = (1500L * failures).coerceIn(1500L, 8000L)
+                    failures = (failures + 1).coerceAtMost(8)
+                    val fastRetryMs = if (ResourceAwareTaskCoordinator.currentThermalPressure() == ResourceAwareTaskCoordinator.ThermalPressureLevel.SEVERE_PLUS) {
+                        60_000L
+                    } else {
+                        (3_000L * failures).coerceIn(3_000L, 60_000L)
+                    }
                     try { waitForStreamRetry(fastRetryMs, networkVersion) } catch (_: InterruptedException) { break }
                 }
             }
@@ -1134,7 +1175,7 @@ class StrictEnforcementService : Service() {
         commandPollTask = null
         SupabaseRealtimeClient.disconnect("service_destroyed")
         getSharedPreferences(TargetAppMonitoringPolicy.PREFERENCES, Context.MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(monitoringPreferencesListener)
-        executor?.shutdownNow()
+        ResourceAwareTaskCoordinator.cancelByPrefix("enforcement_")
         clearTargetOverlay()
         super.onDestroy()
         Log.i(TAG, "StrictEnforcementService destroyed.")
@@ -1200,7 +1241,12 @@ class StrictEnforcementService : Service() {
                 startService(updateIntent)
             }
             "PREPARE_STRICT_SESSION_CHECK" -> {
-                Thread({ runCatching { handlePrepareStrictSessionCheck(payload) } }, "StrictSession-PrepareAck").start()
+                ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                    "strict_session_prepare_ack",
+                    ResourceAwareTaskCoordinator.TaskPriority.P0_CRITICAL
+                ) {
+                    runCatching { handlePrepareStrictSessionCheck(payload) }
+                }
             }
             "REQUEST_USAGE_SYNC" -> {
                 val syncIntent = Intent(this, AndroidStrictMonitoringService::class.java).apply {
@@ -1212,13 +1258,18 @@ class StrictEnforcementService : Service() {
     }
 
     @Synchronized internal fun startCommandPolling() {
-        val scheduler = executor ?: return
-        if (scheduler.isShutdown || commandPollTask?.let { !it.isCancelled && !it.isDone } == true) return
-        commandPollTask = scheduler.scheduleWithFixedDelay({
+        if (commandPollTask?.let { !it.isCancelled && !it.isDone } == true) return
+        commandPollTask = ResourceAwareTaskCoordinator.schedulePeriodic(
+            taskKey = "enforcement_command_poll",
+            initialDelayMs = 5_000L,
+            periodMs = 15_000L,
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+            isNetworkWork = true
+        ) {
             try {
-                if (SupabaseConfig.shouldSkipLegacyLanScan(this@StrictEnforcementService)) return@scheduleWithFixedDelay
+                if (SupabaseConfig.shouldSkipLegacyLanScan(this@StrictEnforcementService)) return@schedulePeriodic
                 if (!StrictRecordsPowerManager.isBackgroundPollingAllowed(this@StrictEnforcementService) && !db.isStrictSessionActive()) {
-                    return@scheduleWithFixedDelay
+                    return@schedulePeriodic
                 }
                 if (isRunning.get() && isDeviceUnlockedAndInteractive() && HardwareDeviceVerifier.isNetworkOrWifiAvailable(this@StrictEnforcementService)) {
                     val reg = db.getDeviceRegistration()
@@ -1230,7 +1281,7 @@ class StrictEnforcementService : Service() {
                     }
                 }
             } catch (_: Exception) {}
-        }, 5_000, 15_000, TimeUnit.MILLISECONDS)
+        }
     }
 
     internal fun pollAndExecuteAdminCommands(manager: AppUpdateManager, deviceId: String, deviceToken: String) {

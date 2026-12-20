@@ -65,10 +65,19 @@ object BatteryExecutionManager {
 
     fun setUiForeground(foreground: Boolean) {
         uiForeground.set(foreground)
+        ResourceAwareTaskCoordinator.onAppForegroundChanged(foreground)
+    }
+
+    internal fun syncUiForegroundFromCoordinator(foreground: Boolean) {
+        uiForeground.set(foreground)
     }
 
     fun setScreenLocked(locked: Boolean) {
         screenLocked.set(locked)
+        ResourceAwareTaskCoordinator.onScreenLockedChanged(locked)
+        if (!locked && uiForeground.get()) {
+            ResourceAwareTaskCoordinator.onAppForegroundChanged(true)
+        }
     }
 
     fun setStrictSessionActive(active: Boolean) {

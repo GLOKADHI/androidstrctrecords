@@ -25,6 +25,19 @@ class ScreenStateCacheManager(
     companion object {
         @JvmStatic
         val shared: ScreenStateCacheManager by lazy { ScreenStateCacheManager() }
+
+        init {
+            runCatching {
+                ResourceAwareTaskCoordinator.registerMemoryTrimListener("screen_state_cache") { level ->
+                    when (level) {
+                        ResourceAwareTaskCoordinator.MemoryPressureLevel.MODERATE -> shared.evictPayloads(0.5f)
+                        ResourceAwareTaskCoordinator.MemoryPressureLevel.LOW,
+                        ResourceAwareTaskCoordinator.MemoryPressureLevel.CRITICAL -> shared.evictPayloads(0f)
+                        ResourceAwareTaskCoordinator.MemoryPressureLevel.NORMAL -> Unit
+                    }
+                }
+            }
+        }
     }
 
     data class DestinationUiState(
@@ -147,6 +160,26 @@ class ScreenStateCacheManager(
 
     fun invalidatePayload(key: String) {
         synchronized(payloadLock) { payloadLru.remove(key) }
+    }
+
+    /**
+     * Evicts cached data payloads proportionally under OS memory trim pressure while
+     * preserving lightweight [DestinationUiState] scroll/filter metadata.
+     */
+    fun evictPayloads(keepFraction: Float = 0f) {
+        val clamped = keepFraction.coerceIn(0f, 1f)
+        synchronized(payloadLock) {
+            if (clamped <= 0f) {
+                payloadLru.clear()
+                return
+            }
+            val targetSize = (payloadLru.size * clamped).toInt().coerceAtLeast(0)
+            val iter = payloadLru.entries.iterator()
+            while (payloadLru.size > targetSize && iter.hasNext()) {
+                iter.next()
+                iter.remove()
+            }
+        }
     }
 
     /**

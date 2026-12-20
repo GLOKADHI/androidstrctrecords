@@ -246,6 +246,9 @@ object CollegeAttendanceManager {
                         res.optString("error", "Claim failed")
                     }
                     onComplete(success, msg, res)
+                } catch (e: IllegalArgumentException) {
+                    // Explicit 4xx server validation rejection — do not mask as offline save
+                    onComplete(false, e.message ?: "Attendance claim rejected by server", null)
                 } catch (_: Exception) {
                     // Offline-first persistence: preserve images & real location metadata cleanly for auto-sync
                     val app = context.applicationContext

@@ -36,7 +36,7 @@ import java.net.UnknownHostException
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
@@ -202,9 +202,7 @@ object PersistentUploadQueueManager {
         val existingFilePath: String? = null
     )
 
-    private val worker = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "StrictRecords-DurableUploadWorker").apply { isDaemon = true }
-    }
+    private val uploadConcurrencyLimiter = Semaphore(2, true)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val processingActive = AtomicBoolean(false)
     private val listeners = CopyOnWriteArrayList<(QueuedUploadRecord) -> Unit>()
@@ -262,12 +260,28 @@ object PersistentUploadQueueManager {
         val localDb = db ?: StrictRecordsLocalDb.getInstance(app)
         EvidenceProcessingManager.ensureTable(localDb)
         getSubmissionRecord(app, submissionId)?.let { existing ->
+            var latestExisting = existing
+            if (allowDerivativePreview && !existing.allowDerivativePreview && !isUploadConfirmed(existing)) {
+                val upgradeCv = ContentValues().apply {
+                    put("allow_derivative_preview", 1)
+                    if (existing.failureKind == UploadFailureKind.OVERSIZED_DOCUMENT.name) {
+                        put("failure_kind", UploadFailureKind.NONE.name)
+                        put("retry_required", 0)
+                        put("last_upload_error", "")
+                        put("state", States.QUEUED)
+                        put("next_retry_at_ms", 0L)
+                    }
+                    put("updated_at", localDb.nowIso())
+                }
+                localDb.writableDatabase.update(TABLE_NAME, upgradeCv, "submission_id = ?", arrayOf(submissionId))
+                latestExisting = getSubmissionRecord(app, submissionId) ?: existing
+            }
             EvidencePipelineRepository.initSevenStages(localDb, submissionId)
             if (scheduleNow) {
                 EvidenceProcessingManager.enqueueWorkManagerJob(app, submissionId, replaceExisting = false)
             }
             EvidencePipelineRepository.refreshFromDb(app)
-            return existing
+            return latestExisting
         }
 
         val durableDir = File(app.filesDir, "durable_proofs").apply { mkdirs() }
@@ -404,6 +418,7 @@ object PersistentUploadQueueManager {
         return record
     }
 
+    @JvmOverloads
     @Synchronized
     fun enqueueBatchSubmissions(
         context: Context,
@@ -414,7 +429,8 @@ object PersistentUploadQueueManager {
         category: String,
         description: String,
         images: List<BatchImageInput>,
-        db: StrictRecordsLocalDb? = null
+        db: StrictRecordsLocalDb? = null,
+        allowDerivativePreview: Boolean = false
     ): List<QueuedUploadRecord> {
         if (images.isEmpty()) return emptyList()
         val total = images.size
@@ -434,7 +450,8 @@ object PersistentUploadQueueManager {
                 batchId = batchId,
                 evidenceId = img.evidenceId.ifBlank { "ev_${img.submissionId}" },
                 imageIndex = idx + 1,
-                totalImages = total
+                totalImages = total,
+                allowDerivativePreview = allowDerivativePreview
             )
         }
     }
@@ -808,7 +825,10 @@ object PersistentUploadQueueManager {
 
     fun triggerQueueProcessingAsync(context: Context, onComplete: (() -> Unit)? = null) {
         val app = context.applicationContext
-        worker.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            taskKey = "durable_upload_queue_process",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             try {
                 processPendingQueueBlocking(app)
             } finally {
@@ -817,10 +837,109 @@ object PersistentUploadQueueManager {
         }
     }
 
+    /**
+     * Repairs contradictory queue rows (e.g., `state=QUEUED` with `failure_kind=FIRESTORE_PERMISSION_DENIED`)
+     * and recovers stuck `hydration_submissions` rows whose local files are missing out of infinite `UPLOADING`.
+     */
+    @Synchronized
+    fun reconcileContradictoryAndStuckRows(context: Context): Int {
+        val app = context.applicationContext
+        val db = StrictRecordsLocalDb.getInstance(app)
+        ensureTable(db)
+        val wdb = db.writableDatabase
+        val nowIso = db.nowIso()
+        val nowMs = System.currentTimeMillis()
+        var repaired = 0
+
+        runCatching {
+            val clearPermDeniedCv = ContentValues().apply {
+                put("state", States.QUEUED)
+                put("failure_kind", UploadFailureKind.NONE.name)
+                put("last_upload_error", "")
+                put("retry_required", 0)
+                put("next_retry_at_ms", 0L)
+                put("updated_at", nowIso)
+            }
+            repaired += wdb.update(
+                TABLE_NAME,
+                clearPermDeniedCv,
+                "state IN ('CREATED', 'QUEUED', 'UPLOADING') AND failure_kind = ? AND TRIM(server_acknowledgement) = ''",
+                arrayOf(UploadFailureKind.FIRESTORE_PERMISSION_DENIED.name)
+            )
+        }
+
+        runCatching {
+            val permFailureKinds = listOf(
+                UploadFailureKind.INVALID_EVIDENCE.name,
+                UploadFailureKind.MISSING_LOCAL_FILE.name,
+                UploadFailureKind.CHECKSUM_MISMATCH.name,
+                UploadFailureKind.AUTH_ERROR.name,
+                UploadFailureKind.OVERSIZED_DOCUMENT.name
+            )
+            val placeholders = permFailureKinds.joinToString(",") { "?" }
+            val fixPermCv = ContentValues().apply {
+                put("state", States.UPLOAD_RETRY_PENDING)
+                put("retry_required", 1)
+                put("next_retry_at_ms", 0L)
+                put("updated_at", nowIso)
+            }
+            repaired += wdb.update(
+                TABLE_NAME,
+                fixPermCv,
+                "state IN ('CREATED', 'QUEUED', 'UPLOADING') AND failure_kind IN ($placeholders) AND TRIM(server_acknowledgement) = ''",
+                permFailureKinds.toTypedArray()
+            )
+        }
+
+        runCatching {
+            val hasHydrationTable = db.readableDatabase.rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hydration_submissions' LIMIT 1",
+                null
+            ).use { it.moveToFirst() }
+            if (hasHydrationTable) {
+                val stuckIds = mutableListOf<String>()
+                db.readableDatabase.rawQuery(
+                    "SELECT submission_id, before_photo_path, after_photo_path FROM hydration_submissions WHERE upload_status = 'UPLOADING'",
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val subId = c.getString(0).orEmpty()
+                        val beforePath = c.getString(1).orEmpty()
+                        val afterPath = c.getString(2).orEmpty()
+                        val beforeOk = beforePath.isNotBlank() && File(beforePath).let { it.isFile && it.length() > 0L }
+                        val afterOk = afterPath.isBlank() || File(afterPath).let { it.isFile && it.length() > 0L }
+                        if (subId.isNotBlank() && (!beforeOk || !afterOk)) {
+                            stuckIds.add(subId)
+                        }
+                    }
+                }
+                for (subId in stuckIds) {
+                    val hydCv = ContentValues().apply {
+                        put("upload_status", UploadFailureKind.MISSING_LOCAL_FILE.name)
+                        put("status", "NEEDS_REVIEW")
+                        put("updated_at", nowMs.toString())
+                    }
+                    repaired += wdb.update("hydration_submissions", hydCv, "submission_id = ?", arrayOf(subId))
+                    val qCv = ContentValues().apply {
+                        put("state", States.UPLOAD_RETRY_PENDING)
+                        put("failure_kind", UploadFailureKind.MISSING_LOCAL_FILE.name)
+                        put("last_upload_error", "FAILED: ${ImageUploadTelemetry.MSG_MISSING_LOCAL_FILE}")
+                        put("retry_required", 1)
+                        put("next_retry_at_ms", 0L)
+                        put("updated_at", nowIso)
+                    }
+                    wdb.update(TABLE_NAME, qCv, "submission_id = ? AND TRIM(server_acknowledgement) = ''", arrayOf(subId))
+                }
+            }
+        }
+        return repaired
+    }
+
     fun processPendingQueueBlocking(context: Context) {
         if (!processingActive.compareAndSet(false, true)) return
         val app = context.applicationContext
         try {
+            reconcileContradictoryAndStuckRows(app)
             checkAndMarkStalledTransfers(app)
             val pending = getPendingRecords(app)
             if (pending.isEmpty()) return
@@ -858,7 +977,13 @@ object PersistentUploadQueueManager {
         val latest = getSubmissionRecord(app, submissionId) ?: return false
         if (isUploadConfirmed(latest)) return true
         if (latest.state !in States.NEEDS_UPLOAD_STATES) return false
-        return executeResumableUploadForRecord(app, latest)
+        if (latest.retryRequired || !shouldAutoRetryInBackground(latest)) return false
+        uploadConcurrencyLimiter.acquire()
+        return try {
+            executeResumableUploadForRecord(app, latest)
+        } finally {
+            uploadConcurrencyLimiter.release()
+        }
     }
 
     private fun resolveActiveProvider(context: Context, record: QueuedUploadRecord, overrideProvider: UploadProvider?): UploadProvider {
@@ -1041,9 +1166,14 @@ object PersistentUploadQueueManager {
                 EvidencePipelineRepository.transitionStage(context, record.submissionId, PipelineStage.SAVING_RESULTS_AND_SYNCING, StageStatus.COMPLETED)
                 return true
             }
-            val failKind = ImageUploadTelemetry.classifyUploadError(outcome.error.orEmpty())
-            recordTransientFailure(context, record, failKind, outcome.error ?: "Health upload retry pending", PipelineStage.UPLOADING_WRITING_EVIDENCE)
-            return false
+            val cloudFallbackEligible = FirebaseConfig.isCloudSyncEnabled(context) &&
+                FirebaseAuthManager.isSignedIn(context)
+            if (!cloudFallbackEligible) {
+                val failKind = ImageUploadTelemetry.classifyUploadError(outcome.error.orEmpty())
+                recordTransientFailure(context, record, failKind, outcome.error ?: "Health upload retry pending", PipelineStage.UPLOADING_WRITING_EVIDENCE)
+                return false
+            }
+            // Fall through to Cloud Storage -> Firestore Inline upload so HEALTH captures reconcile even when LAN PC is offline
         }
 
         // Network check
@@ -1131,7 +1261,8 @@ object PersistentUploadQueueManager {
                 // If a previous pass already routed to FIRESTORE_INLINE, skip redundant Cloud Storage retries.
                 var fallbackAttemptedInPass = false
                 val priorInlineOnly = record.uploadProvider == UploadProvider.FIRESTORE_INLINE.name
-                val bucketConfigured = FirebaseConfig.getStorageBucket(context).isNotBlank() && !priorInlineOnly
+                val bucketCircuitOpen = FirebaseStorageClient.isStorageBucketCircuitOpen(context)
+                val bucketConfigured = FirebaseConfig.getStorageBucket(context).isNotBlank() && !priorInlineOnly && !bucketCircuitOpen
                 if (bucketConfigured) {
                     EvidencePipelineRepository.transitionStage(context, record.submissionId, PipelineStage.UPLOADING_WRITING_EVIDENCE, StageStatus.IN_PROGRESS)
                     EvidencePipelineRepository.updateTransportProgress(
@@ -1151,6 +1282,8 @@ object PersistentUploadQueueManager {
                         lastError = "CONNECTING: Connecting to secure evidence storage",
                         lastProgressAtMs = System.currentTimeMillis(),
                         analysisStage = AnalysisStage.UPLOADING_IMAGES.name,
+                        failureKind = UploadFailureKind.NONE,
+                        retryRequired = false,
                         pipelineStage = PipelineStage.UPLOADING_WRITING_EVIDENCE
                     )
 
@@ -1223,11 +1356,15 @@ object PersistentUploadQueueManager {
                     val eligibleForInlineFallback = !fallbackAttemptedInPass && (
                         failureKind == UploadFailureKind.STORAGE_BUCKET_UNAVAILABLE ||
                             ((failureKind == UploadFailureKind.SERVER_UNREACHABLE || failureKind == UploadFailureKind.TRANSFER_ERROR) &&
-                                (storageRes.error.contains("404") || storageRes.error.contains("bucket", ignoreCase = true) || storageRes.error.contains("spark", ignoreCase = true)))
+                                (storageRes.error.contains("404") ||
+                                    storageRes.error.contains("bucket", ignoreCase = true) ||
+                                    storageRes.error.contains("spark", ignoreCase = true) ||
+                                    storageRes.error.contains("object does not exist", ignoreCase = true)))
                         )
 
                     if (eligibleForInlineFallback) {
                         fallbackAttemptedInPass = true
+                        FirebaseStorageClient.markStorageBucketUnavailable(context, storageRes.error)
                         return tryFirestoreInlineFallback(context, record, file, computedSha)
                     }
 
@@ -1406,20 +1543,28 @@ object PersistentUploadQueueManager {
             firestoreDocRef = ackRes.docPath,
             storagePath = storageRes.storagePath
         )
+        val isHealthTask = record.taskType.equals("HEALTH", ignoreCase = true)
         updateRecordFields(
             context = context,
             submissionId = record.submissionId,
-            state = States.AI_VALIDATION_PENDING,
+            state = if (isHealthTask) States.COMPLETED else States.AI_VALIDATION_PENDING,
             uploadOffset = file.length(),
             serverAck = ackStr,
-            aiValidationStatus = "AI_VALIDATION_PENDING",
+            aiValidationStatus = if (isHealthTask) "UPLOADED" else "AI_VALIDATION_PENDING",
+            pointsTxStatus = if (isHealthTask) "ZERO_POINTS_COMMITTED" else record.pointsTransactionStatus,
             lastError = "",
             lastProgressAtMs = System.currentTimeMillis(),
-            analysisStage = AnalysisStage.GEMMA_GEMINI_ANALYSIS.name,
+            analysisStage = if (isHealthTask) AnalysisStage.COMPLETED.name else AnalysisStage.GEMMA_GEMINI_ANALYSIS.name,
             failureKind = UploadFailureKind.NONE,
             retryRequired = false,
-            pipelineStage = PipelineStage.QUEUEING_AI_ANALYSIS
+            pipelineStage = if (isHealthTask) PipelineStage.SAVING_RESULTS_AND_SYNCING else PipelineStage.QUEUEING_AI_ANALYSIS
         )
+        if (isHealthTask) {
+            EvidencePipelineRepository.transitionStage(context, record.submissionId, PipelineStage.QUEUEING_AI_ANALYSIS, StageStatus.SKIPPED)
+            EvidencePipelineRepository.transitionStage(context, record.submissionId, PipelineStage.RUNNING_AI_ANALYSIS, StageStatus.SKIPPED)
+            EvidencePipelineRepository.transitionStage(context, record.submissionId, PipelineStage.SAVING_RESULTS_AND_SYNCING, StageStatus.COMPLETED)
+            runCatching { HealthCaptureUploadManager.markHealthSidecarSyncedFromQueue(context, record, ackStr) }
+        }
         EvidenceProcessingManager.notifyProgress(
             record.submissionId,
             EvidenceProcessingManager.Stages.STAGE_4_START_AI_VALIDATION,
@@ -1605,20 +1750,28 @@ object PersistentUploadQueueManager {
             syncFidelity = encoded.syncFidelity,
             firestoreDocRef = ackRes.docPath
         )
+        val isHealthTask = record.taskType.equals("HEALTH", ignoreCase = true)
         updateRecordFields(
             context = context,
             submissionId = record.submissionId,
-            state = States.AI_VALIDATION_PENDING,
+            state = if (isHealthTask) States.COMPLETED else States.AI_VALIDATION_PENDING,
             uploadOffset = committedOffset,
             serverAck = ackStr,
-            aiValidationStatus = "AI_VALIDATION_PENDING",
+            aiValidationStatus = if (isHealthTask) "UPLOADED" else "AI_VALIDATION_PENDING",
+            pointsTxStatus = if (isHealthTask) "ZERO_POINTS_COMMITTED" else record.pointsTransactionStatus,
             lastError = "",
             lastProgressAtMs = System.currentTimeMillis(),
-            analysisStage = AnalysisStage.GEMMA_GEMINI_ANALYSIS.name,
+            analysisStage = if (isHealthTask) AnalysisStage.COMPLETED.name else AnalysisStage.GEMMA_GEMINI_ANALYSIS.name,
             failureKind = UploadFailureKind.NONE,
             retryRequired = false,
-            pipelineStage = PipelineStage.QUEUEING_AI_ANALYSIS
+            pipelineStage = if (isHealthTask) PipelineStage.SAVING_RESULTS_AND_SYNCING else PipelineStage.QUEUEING_AI_ANALYSIS
         )
+        if (isHealthTask) {
+            EvidencePipelineRepository.transitionStage(context, record.submissionId, PipelineStage.QUEUEING_AI_ANALYSIS, StageStatus.SKIPPED)
+            EvidencePipelineRepository.transitionStage(context, record.submissionId, PipelineStage.RUNNING_AI_ANALYSIS, StageStatus.SKIPPED)
+            EvidencePipelineRepository.transitionStage(context, record.submissionId, PipelineStage.SAVING_RESULTS_AND_SYNCING, StageStatus.COMPLETED)
+            runCatching { HealthCaptureUploadManager.markHealthSidecarSyncedFromQueue(context, record, ackStr) }
+        }
         EvidenceProcessingManager.notifyProgress(
             record.submissionId,
             EvidenceProcessingManager.Stages.STAGE_4_START_AI_VALIDATION,
@@ -2025,7 +2178,7 @@ object PersistentUploadQueueManager {
                     }
                 )
             }
-            val notifId = NOTIFICATION_ID_BASE + (submissionId.hashCode() and 0x0fff)
+            val notifId = NOTIFICATION_ID_BASE
             val intent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }

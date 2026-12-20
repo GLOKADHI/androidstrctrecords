@@ -34,6 +34,22 @@ object OnDeviceAiFallback {
     @Volatile private var cachedVisionBackendMode: String = "GPU"
     private val idleReleaseRunnable = Runnable { releaseCachedEngine() }
 
+    init {
+        ResourceAwareTaskCoordinator.registerMemoryTrimListener("on_device_ai_fallback") { level ->
+            if (level == ResourceAwareTaskCoordinator.MemoryPressureLevel.LOW ||
+                level == ResourceAwareTaskCoordinator.MemoryPressureLevel.CRITICAL
+            ) {
+                if (inferenceLock.tryLock()) {
+                    try {
+                        releaseCachedEngine()
+                    } finally {
+                        inferenceLock.unlock()
+                    }
+                }
+            }
+        }
+    }
+
     fun releaseCachedEngine() {
         synchronized(engineLock) {
             runCatching { cachedEngine?.close() }
@@ -199,7 +215,7 @@ object OnDeviceAiFallback {
                 "\nReturn JSON only: submission_id, integer score 0..8, category_match, description_match, evidence_match " +
                 "(booleans), evidence_quality (HIGH/MEDIUM/LOW/INSUFFICIENT), reason, warnings. " +
                 "Blank or unrelated proof scores 0. If uncertain, return score 0 with validator_status REVIEW_REQUIRED."
-            val raw = infer(context, prompt, images)
+            val raw = infer(context, prompt, images, priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED)
             val json = LocalAiFallbackPolicy.validateResponse(primary.submissionId, raw)
             val parsed = TaufaAiValidator.parseAndValidateResponse(
                 expectedSubmissionId = primary.submissionId, responseJson = json.toString(),
@@ -250,7 +266,7 @@ object OnDeviceAiFallback {
                 "3. Fitness wearable/app workout summaries (Mi Fitness, Xiaomi Wear, Samsung Health, Apple Fitness, Strava). " +
                 "Score from 0 to 8: 5-8 for authentic gym evidence, 0-4 if blank, black screen, selfie without gym context, or unrelated. " +
                 "Return JSON ONLY: {\"submission_id\":\"$submissionId\",\"score\":8,\"category_match\":true,\"description_match\":true,\"evidence_match\":true,\"evidence_quality\":\"HIGH\",\"validator_status\":\"SUCCESS\",\"reason\":\"Authentic gym workout evidence verified\",\"warnings\":[]}"
-            val raw = infer(context, prompt, listOf(photoBytes))
+            val raw = infer(context, prompt, listOf(photoBytes), priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED)
             val json = LocalAiFallbackPolicy.validateResponse(submissionId, raw)
             val score = json.optInt("score", 0)
             val catMatch = json.optBoolean("category_match", false)
@@ -289,7 +305,8 @@ object OnDeviceAiFallback {
                     "Do not identify people, infer sensitive traits, invent text, timestamps, task completion or points. " +
                     "Return JSON only with summary (short string), observations (array of short strings), " +
                     "visible_text (array of strings, empty if unreadable), uncertainty (array of strings). " +
-                    "For a solid-color image describe its actual color and explain that it contains no activity evidence.", listOf(image))
+                    "For a solid-color image describe its actual color and explain that it contains no activity evidence.", listOf(image),
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE)
             val json = parseDemoAnalysis(raw)
             recordRuntime(context, true, "Inference succeeded on this phone")
             json.put("status", "COMPLETED").put("provider", LocalAiFallbackPolicy.PROVIDER)
@@ -339,7 +356,7 @@ object OnDeviceAiFallback {
         Canvas(bitmap).drawColor(Color.RED)
         val bytes = ByteArrayOutputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out); out.toByteArray() }
         bitmap.recycle()
-        val response = JSONObject(infer(context, "Inspect the attached image. Return JSON only: {\"color\":\"red|blue|green\"}. What is the dominant color?", listOf(bytes)).trim().removePrefix("```json").removeSuffix("```").trim())
+        val response = JSONObject(infer(context, "Inspect the attached image. Return JSON only: {\"color\":\"red|blue|green\"}. What is the dominant color?", listOf(bytes), priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE).trim().removePrefix("```json").removeSuffix("```").trim())
         require(response.optString("color").equals("red", true)) { "Vision test failed; do not rely on offline validation" }
         val message = "PASS · real image inference on this phone · no PC, network or score changes"
         recordRuntime(context, true, message)
@@ -381,64 +398,117 @@ object OnDeviceAiFallback {
         }
     }
 
-    private fun checkThermalAndMemory(context: Context, minMemoryMb: Long = 1024L) {
-        val memory = ActivityManager.MemoryInfo()
-        (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.getMemoryInfo(memory)
-        check(!memory.lowMemory && memory.availMem > minMemoryMb * 1024 * 1024) {
-            "InsufficientMemory: Not enough free RAM (${memory.availMem / 1024 / 1024}MB); keep proof pending as PENDING_MODEL."
-        }
+    private fun checkThermalAndMemory(
+        context: Context,
+        priority: ResourceAwareTaskCoordinator.TaskPriority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+    ) {
+        val memLevel = ResourceAwareTaskCoordinator.currentMemoryPressure()
+        val thermalLevel = ResourceAwareTaskCoordinator.currentThermalPressure()
+
+        val isUrgentInteractive = priority == ResourceAwareTaskCoordinator.TaskPriority.P0_CRITICAL ||
+            priority == ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
             val thermal = pm?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
-            check(thermal < PowerManager.THERMAL_STATUS_SEVERE) {
-                "ThermalThrottling: Device thermal status $thermal too high; deferring inference as PENDING_MODEL."
+            if (!isUrgentInteractive) {
+                check(thermalLevel != ResourceAwareTaskCoordinator.ThermalPressureLevel.SEVERE_PLUS &&
+                    thermal < PowerManager.THERMAL_STATUS_SEVERE) {
+                    "ThermalThrottling: Device thermal status $thermal too high; deferring non-urgent inference as PENDING_MODEL."
+                }
+            } else {
+                check(thermal < PowerManager.THERMAL_STATUS_EMERGENCY) {
+                    "ThermalThrottling: Device thermal emergency ($thermal); deferring inference as PENDING_MODEL."
+                }
+            }
+        } else if (!isUrgentInteractive) {
+            check(thermalLevel != ResourceAwareTaskCoordinator.ThermalPressureLevel.SEVERE_PLUS) {
+                "ThermalThrottling: Coordinator thermal status SEVERE_PLUS; deferring non-urgent inference as PENDING_MODEL."
+            }
+        }
+
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        if (am != null) {
+            val memory = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(memory)
+            val availMb = memory.availMem / (1024L * 1024L)
+            when (memLevel) {
+                ResourceAwareTaskCoordinator.MemoryPressureLevel.CRITICAL -> {
+                    check(!memory.lowMemory && availMb >= 384L) {
+                        "InsufficientMemory: Critical trim pressure (${availMb}MB free); keep proof pending as PENDING_MODEL."
+                    }
+                }
+                ResourceAwareTaskCoordinator.MemoryPressureLevel.LOW -> {
+                    check(!memory.lowMemory && availMb >= 512L) {
+                        "InsufficientMemory: Low memory trim pressure (${availMb}MB free); keep proof pending as PENDING_MODEL."
+                    }
+                }
+                ResourceAwareTaskCoordinator.MemoryPressureLevel.NORMAL,
+                ResourceAwareTaskCoordinator.MemoryPressureLevel.MODERATE -> {
+                    // On 1–2 GB constrained devices, do NOT false-reject at 1024 MB when MemoryPressureLevel is NORMAL/MODERATE.
+                    check(!memory.lowMemory && (availMb == 0L || availMb >= 256L)) {
+                        "InsufficientMemory: OS lowMemory active (${availMb}MB free); keep proof pending as PENDING_MODEL."
+                    }
+                }
             }
         }
     }
 
-    private fun infer(context: Context, prompt: String, images: List<ByteArray>): String {
+    private fun infer(
+        context: Context,
+        prompt: String,
+        images: List<ByteArray>,
+        priority: ResourceAwareTaskCoordinator.TaskPriority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+    ): String {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Model inference must run off the UI thread" }
         check(OnDeviceModelStore.isReady(context)) { "PENDING_MODEL: Install and verify the offline Gemma model first" }
         val preparedImages = validateAndPrepareImages(images)
         check(inferenceLock.tryLock(2, TimeUnit.SECONDS)) { "Another offline evaluation is running" }
         try {
-            checkThermalAndMemory(context, minMemoryMb = 1024L)
-            val engine = try {
-                getOrCreateEngine(context, preparedImages.size)
-            } catch (error: Throwable) {
-                releaseCachedEngine()
-                throw error
-            }
-            try {
-                val config = ConversationConfig(
-                    samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
-                    maxOutputToken = 700, thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
-                )
-                engine.createConversation(config).use { conversation ->
-                    val content = mutableListOf<Content>()
-                    preparedImages.forEach { content.add(Content.ImageBytes(it)) }
-                    content.add(Content.Text(prompt))
-                    val finished = CountDownLatch(1)
-                    val failure = AtomicReference<Throwable?>()
-                    val output = StringBuilder()
-                    conversation.sendMessageAsync(Contents.of(content), object : MessageCallback {
-                        override fun onMessage(message: Message) { synchronized(output) { output.append(message.toString()) } }
-                        override fun onDone() { finished.countDown() }
-                        override fun onError(throwable: Throwable) { failure.set(throwable); finished.countDown() }
-                    })
-                    if (!finished.await(120, TimeUnit.SECONDS)) {
-                        conversation.cancelProcess()
-                        throw TimeoutException("Offline model timed out after 120s")
-                    }
-                    failure.get()?.let { throw IllegalStateException("Offline inference failed: ${it.message}", it) }
-                    return synchronized(output) { output.toString() }.also { check(it.isNotBlank()) { "Empty model output" } }
+            checkThermalAndMemory(context, priority)
+            var inferError: Throwable? = null
+            val result = ResourceAwareTaskCoordinator.runWithCpuHeavyPermit(priority, 30_000L) {
+                val engine = try {
+                    getOrCreateEngine(context, preparedImages.size)
+                } catch (error: Throwable) {
+                    releaseCachedEngine()
+                    inferError = error
+                    return@runWithCpuHeavyPermit null
                 }
-            } catch (error: Throwable) {
-                releaseCachedEngine()
-                throw error
-            } finally {
-                scheduleIdleEngineRelease()
+                try {
+                    val config = ConversationConfig(
+                        samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
+                        maxOutputToken = 700, thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
+                    )
+                    engine.createConversation(config).use { conversation ->
+                        val content = mutableListOf<Content>()
+                        preparedImages.forEach { content.add(Content.ImageBytes(it)) }
+                        content.add(Content.Text(prompt))
+                        val finished = CountDownLatch(1)
+                        val failure = AtomicReference<Throwable?>()
+                        val output = StringBuilder()
+                        conversation.sendMessageAsync(Contents.of(content), object : MessageCallback {
+                            override fun onMessage(message: Message) { synchronized(output) { output.append(message.toString()) } }
+                            override fun onDone() { finished.countDown() }
+                            override fun onError(throwable: Throwable) { failure.set(throwable); finished.countDown() }
+                        })
+                        if (!finished.await(120, TimeUnit.SECONDS)) {
+                            conversation.cancelProcess()
+                            throw TimeoutException("Offline model timed out after 120s")
+                        }
+                        failure.get()?.let { throw IllegalStateException("Offline inference failed: ${it.message}", it) }
+                        synchronized(output) { output.toString() }.also { check(it.isNotBlank()) { "Empty model output" } }
+                    }
+                } catch (error: Throwable) {
+                    releaseCachedEngine()
+                    inferError = error
+                    null
+                } finally {
+                    scheduleIdleEngineRelease()
+                }
             }
+            inferError?.let { throw it }
+            return result ?: throw IllegalStateException("Another CPU-heavy operation is in progress")
         } finally { inferenceLock.unlock() }
     }
 
@@ -446,13 +516,14 @@ object OnDeviceAiFallback {
         context: Context,
         prompt: String,
         images: List<ByteArray>,
-        maxAttempts: Int = 2
+        maxAttempts: Int = 2,
+        priority: ResourceAwareTaskCoordinator.TaskPriority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
     ): JSONObject {
         var lastRaw = ""
         var lastErr: Throwable? = null
         for (attempt in 1..maxAttempts) {
             val effectivePrompt = if (attempt == 1) prompt else "$prompt\nIMPORTANT: Your previous response was malformed. Respond with ONE valid JSON object ONLY."
-            val raw = infer(context, effectivePrompt, images)
+            val raw = infer(context, effectivePrompt, images, priority)
             lastRaw = raw
             try {
                 return extractFirstJsonObject(raw)
@@ -557,10 +628,10 @@ object OnDeviceAiFallback {
         val locked = inferenceLock.tryLock(5, TimeUnit.SECONDS)
         if (!locked) return null
         return try {
-            val memory = ActivityManager.MemoryInfo()
-            (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
-            if (memory.lowMemory || memory.availMem <= 900L * 1024 * 1024) {
-                recordRuntime(app, false, "Unavailable: InsufficientMemory")
+            try {
+                checkThermalAndMemory(app, ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE)
+            } catch (t: Throwable) {
+                recordRuntime(app, false, t.message ?: "Unavailable: Resource constrained", retryable = true)
                 return null
             }
 
@@ -579,61 +650,66 @@ object OnDeviceAiFallback {
                 append("{\"challenge_direction\":\"${req.requestedDirection.name}\",\"face_detected\":true,\"both_eyes_visible\":true,\"image_quality\":\"HIGH\",\"eye_region_visibility\":\"CLEAR\",\"directional_visual_consistency\":true,\"duplicate_frame\":false,\"verdict\":\"APPROVED\",\"confidence\":0.9,\"explanation\":\"Brief explanation\"}")
             }
 
-            val engine = try {
-                getOrCreateEngine(app, maxImages = 2)
-            } catch (error: Throwable) {
-                releaseCachedEngine()
-                recordRuntime(app, false, "WakeUp init error: ${error.javaClass.simpleName}")
-                return null
-            }
-
-            try {
-                val config = ConversationConfig(
-                    samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
-                    maxOutputToken = 320,
-                    thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
-                )
-                engine.createConversation(config).use { conversation ->
-                    val contents = Contents.of(
-                        listOf(
-                            Content.ImageBytes(refBytes),
-                            Content.ImageBytes(chBytes),
-                            Content.Text(prompt)
-                        )
-                    )
-                    val finished = CountDownLatch(1)
-                    val failure = AtomicReference<Throwable?>()
-                    val output = StringBuilder()
-                    conversation.sendMessageAsync(contents, object : MessageCallback {
-                        override fun onMessage(message: Message) {
-                            synchronized(output) { output.append(message.toString()) }
-                        }
-                        override fun onDone() { finished.countDown() }
-                        override fun onError(throwable: Throwable) {
-                            failure.set(throwable)
-                            finished.countDown()
-                        }
-                    })
-                    if (!finished.await(90, TimeUnit.SECONDS)) {
-                        conversation.cancelProcess()
-                        recordRuntime(app, false, "WakeUp Gemma timeout")
-                        return null
-                    }
-                    failure.get()?.let {
-                        recordRuntime(app, false, "WakeUp Gemma error: ${it.javaClass.simpleName}")
-                        return null
-                    }
-                    val rawText = synchronized(output) { output.toString() }
-                    val json = extractFirstJsonObject(rawText)
-                    recordRuntime(app, true, "Inference succeeded on this phone")
-                    WakeUpGeminiVisionClient.parseResponse(json, storagePath, uploaded = true)
+            ResourceAwareTaskCoordinator.runWithCpuHeavyPermit(
+                ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE,
+                30_000L
+            ) {
+                val engine = try {
+                    getOrCreateEngine(app, maxImages = 2)
+                } catch (error: Throwable) {
+                    releaseCachedEngine()
+                    recordRuntime(app, false, "WakeUp init error: ${error.javaClass.simpleName}")
+                    return@runWithCpuHeavyPermit null
                 }
-            } catch (error: Throwable) {
-                releaseCachedEngine()
-                recordRuntime(app, false, "WakeUp inference error: ${error.javaClass.simpleName}")
-                null
-            } finally {
-                scheduleIdleEngineRelease()
+
+                try {
+                    val config = ConversationConfig(
+                        samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
+                        maxOutputToken = 320,
+                        thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
+                    )
+                    engine.createConversation(config).use { conversation ->
+                        val contents = Contents.of(
+                            listOf(
+                                Content.ImageBytes(refBytes),
+                                Content.ImageBytes(chBytes),
+                                Content.Text(prompt)
+                            )
+                        )
+                        val finished = CountDownLatch(1)
+                        val failure = AtomicReference<Throwable?>()
+                        val output = StringBuilder()
+                        conversation.sendMessageAsync(contents, object : MessageCallback {
+                            override fun onMessage(message: Message) {
+                                synchronized(output) { output.append(message.toString()) }
+                            }
+                            override fun onDone() { finished.countDown() }
+                            override fun onError(throwable: Throwable) {
+                                failure.set(throwable)
+                                finished.countDown()
+                            }
+                        })
+                        if (!finished.await(90, TimeUnit.SECONDS)) {
+                            conversation.cancelProcess()
+                            recordRuntime(app, false, "WakeUp Gemma timeout")
+                            return@runWithCpuHeavyPermit null
+                        }
+                        failure.get()?.let {
+                            recordRuntime(app, false, "WakeUp Gemma error: ${it.javaClass.simpleName}")
+                            return@runWithCpuHeavyPermit null
+                        }
+                        val rawText = synchronized(output) { output.toString() }
+                        val json = extractFirstJsonObject(rawText)
+                        recordRuntime(app, true, "Inference succeeded on this phone")
+                        WakeUpGeminiVisionClient.parseResponse(json, storagePath, uploaded = true)
+                    }
+                } catch (error: Throwable) {
+                    releaseCachedEngine()
+                    recordRuntime(app, false, "WakeUp inference error: ${error.javaClass.simpleName}")
+                    null
+                } finally {
+                    scheduleIdleEngineRelease()
+                }
             }
         } finally {
             inferenceLock.unlock()
@@ -660,7 +736,7 @@ object OnDeviceAiFallback {
             return null
         }
         return try {
-            checkThermalAndMemory(app, minMemoryMb = 900L)
+            checkThermalAndMemory(app, ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE)
 
             val imgObj = payload.optJSONObject("image_attachment")
             val b64 = if (payload.optBoolean("user_image_consent_granted", false) && imgObj != null) {
@@ -678,75 +754,80 @@ object OnDeviceAiFallback {
             } else null
 
             val prompt = buildAssistantChatPrompt(payload)
-            val engine = try {
-                getOrCreateEngine(app, maxImages = if (imageBytes != null) 2 else 1)
-            } catch (error: Throwable) {
-                releaseCachedEngine()
-                recordRuntime(app, false, "Engine init failed: ${error.javaClass.simpleName}")
-                return null
-            }
-
-            try {
-                val config = ConversationConfig(
-                    samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.25),
-                    maxOutputToken = 550,
-                    thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
-                )
-                engine.createConversation(config).use { conversation ->
-                    val content = mutableListOf<Content>()
-                    if (imageBytes != null && imageBytes.isNotEmpty()) {
-                        content.add(Content.ImageBytes(imageBytes))
-                    }
-                    content.add(Content.Text(prompt))
-
-                    val finished = CountDownLatch(1)
-                    val failure = AtomicReference<Throwable?>()
-                    val output = StringBuilder()
-                    conversation.sendMessageAsync(Contents.of(content), object : MessageCallback {
-                        override fun onMessage(message: Message) {
-                            val chunk = message.toString()
-                            if (chunk.isNotEmpty()) {
-                                val current = synchronized(output) {
-                                    output.append(chunk)
-                                    output.toString()
-                                }
-                                onStreamDelta(current)
-                            }
-                        }
-
-                        override fun onDone() {
-                            finished.countDown()
-                        }
-
-                        override fun onError(throwable: Throwable) {
-                            failure.set(throwable)
-                            finished.countDown()
-                        }
-                    })
-                    if (!finished.await(90, TimeUnit.SECONDS)) {
-                        conversation.cancelProcess()
-                        throw TimeoutException("Local Gemma timed out")
-                    }
-                    failure.get()?.let { throw IllegalStateException("Local Gemma chat error", it) }
-                    val replyText = synchronized(output) { output.toString() }.trim()
-                    if (replyText.isBlank()) {
-                        recordRuntime(app, false, "Local Gemma returned empty chat output")
-                        return null
-                    }
-                    recordRuntime(app, true, "Inference succeeded on this phone")
-                    AssistantGemmaReply(
-                        replyText = GeminiHelpChatStore.sanitizeAssistantOutput(replyText),
-                        provider = "on_device_gemma_4_e2b",
-                        model = "gemma-4-E2B-it (Local)",
-                        responseTimestampMs = System.currentTimeMillis()
-                    )
+            ResourceAwareTaskCoordinator.runWithCpuHeavyPermit(
+                ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE,
+                30_000L
+            ) {
+                val engine = try {
+                    getOrCreateEngine(app, maxImages = if (imageBytes != null) 2 else 1)
+                } catch (error: Throwable) {
+                    releaseCachedEngine()
+                    recordRuntime(app, false, "Engine init failed: ${error.javaClass.simpleName}")
+                    return@runWithCpuHeavyPermit null
                 }
-            } catch (error: Throwable) {
-                releaseCachedEngine()
-                recordRuntime(app, false, "Chat error: ${error.javaClass.simpleName}: ${error.message}", retryable = isRetryableThrowable(error))
-                null
-            } finally {
-                scheduleIdleEngineRelease()
+
+                try {
+                    val config = ConversationConfig(
+                        samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.25),
+                        maxOutputToken = 550,
+                        thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
+                    )
+                    engine.createConversation(config).use { conversation ->
+                        val content = mutableListOf<Content>()
+                        if (imageBytes != null && imageBytes.isNotEmpty()) {
+                            content.add(Content.ImageBytes(imageBytes))
+                        }
+                        content.add(Content.Text(prompt))
+
+                        val finished = CountDownLatch(1)
+                        val failure = AtomicReference<Throwable?>()
+                        val output = StringBuilder()
+                        conversation.sendMessageAsync(Contents.of(content), object : MessageCallback {
+                            override fun onMessage(message: Message) {
+                                val chunk = message.toString()
+                                if (chunk.isNotEmpty()) {
+                                    val current = synchronized(output) {
+                                        output.append(chunk)
+                                        output.toString()
+                                    }
+                                    onStreamDelta(current)
+                                }
+                            }
+
+                            override fun onDone() {
+                                finished.countDown()
+                            }
+
+                            override fun onError(throwable: Throwable) {
+                                failure.set(throwable)
+                                finished.countDown()
+                            }
+                        })
+                        if (!finished.await(90, TimeUnit.SECONDS)) {
+                            conversation.cancelProcess()
+                            throw TimeoutException("Local Gemma timed out")
+                        }
+                        failure.get()?.let { throw IllegalStateException("Local Gemma chat error", it) }
+                        val replyText = synchronized(output) { output.toString() }.trim()
+                        if (replyText.isBlank()) {
+                            recordRuntime(app, false, "Local Gemma returned empty chat output")
+                            return@runWithCpuHeavyPermit null
+                        }
+                        recordRuntime(app, true, "Inference succeeded on this phone")
+                        AssistantGemmaReply(
+                            replyText = GeminiHelpChatStore.sanitizeAssistantOutput(replyText),
+                            provider = "on_device_gemma_4_e2b",
+                            model = "gemma-4-E2B-it (Local)",
+                            responseTimestampMs = System.currentTimeMillis()
+                        )
+                    }
+                } catch (error: Throwable) {
+                    releaseCachedEngine()
+                    recordRuntime(app, false, "Chat error: ${error.javaClass.simpleName}: ${error.message}", retryable = isRetryableThrowable(error))
+                    null
+                } finally {
+                    scheduleIdleEngineRelease()
+                }
             }
         } finally {
             inferenceLock.unlock()

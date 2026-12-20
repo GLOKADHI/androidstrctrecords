@@ -211,6 +211,7 @@ object FirebaseConfig {
             .putBoolean(KEY_LEGACY_FALLBACK, legacyFallbackEnabled)
             .apply()
         lastInitializedSignature = ""
+        FirebaseStorageClient.resetStorageBucketCircuitBreaker(context)
     }
 
     fun clearConfiguration(context: Context) {
@@ -223,6 +224,7 @@ object FirebaseConfig {
             .putBoolean(KEY_CLOUD_ENABLED, false)
             .apply()
         lastInitializedSignature = ""
+        FirebaseStorageClient.resetStorageBucketCircuitBreaker(context)
     }
 
     /**

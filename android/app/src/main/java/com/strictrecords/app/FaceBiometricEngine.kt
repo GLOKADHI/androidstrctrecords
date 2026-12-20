@@ -512,6 +512,11 @@ object FaceBiometricEngine {
         )
     }
 
+    /** Idempotently warms the shared ML Kit FaceDetector on feature entry (never during Stage 1 startup). */
+    fun ensureInitialized() {
+        detector
+    }
+
     object FaceQualityCalibration {
         const val MIN_FRAME_LUMA = 34.0
         const val MAX_FRAME_LUMA = 238.0
@@ -679,12 +684,6 @@ object FaceBiometricEngine {
 
         fun absentResult(verdict: FaceQualityCalibration.QualityVerdict, count: Int): Pair<FrameBiometricSample, IntArray?> {
             if (scaled !== source) scaled.recycle()
-            runCatching {
-                android.util.Log.d(
-                    "StrictFaceCalib",
-                    "ts=$timestampMs frame=$frameId code=${verdict.rejectionCode} faces=$count luma=${meanLuma.roundToInt()} fullVar=${fullFrameVar.roundToInt()}"
-                )
-            }
             val obs = PresentationAttackRules.FrameObservation(
                 frameId = frameId,
                 timestampMs = timestampMs,
@@ -824,15 +823,6 @@ object FaceBiometricEngine {
             pitchDeg = face.headEulerAngleX,
             rollDeg = face.headEulerAngleZ
         )
-
-        if (!verdict.ready) {
-            runCatching {
-                android.util.Log.d(
-                    "StrictFaceCalib",
-                    "ts=$timestampMs frame=$frameId code=${verdict.rejectionCode} w=${width}x$height boxW=${(boxNorm.width() * 100).roundToInt()}% faceLuma=${faceLuma.roundToInt()} lapVar=${faceLapVar.roundToInt()} tenengrad=${faceTenengrad.roundToInt()} yaw=${face.headEulerAngleY.roundToInt()} pitch=${face.headEulerAngleX.roundToInt()}"
-                )
-            }
-        }
 
         val embedding = if (extractEmbedding && !occluded && leftEye != null && rightEye != null) {
             computeEmbeddingFromFace(scaled, face, leftEye, rightEye, width, height)

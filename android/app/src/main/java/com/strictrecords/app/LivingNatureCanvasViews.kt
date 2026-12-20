@@ -126,7 +126,8 @@ class LivingAtmosphereBackdropView @JvmOverloads constructor(
     }
 
     private fun updateSubscription() {
-        if (isAttachedToWindow && windowVisibleFlag && visibility == VISIBLE) {
+        val policy = LivingEnvironmentAnimator.evaluateCachedMotionPolicy(context)
+        if (isAttachedToWindow && windowVisibleFlag && visibility == VISIBLE && policy.isAmbientEnabled) {
             if (!isSubscribed) {
                 isSubscribed = true
                 LivingEnvironmentAnimator.sharedAmbientTicker.subscribe(context, this)
@@ -145,8 +146,8 @@ class LivingAtmosphereBackdropView @JvmOverloads constructor(
 
     override fun onAmbientTick(elapsedSec: Float, deltaSec: Float) {
         val policy = LivingEnvironmentAnimator.evaluateCachedMotionPolicy(context)
-        if (!policy.isAmbientEnabled) {
-            invalidate()
+        if (!policy.isAmbientEnabled || !isAttachedToWindow || !windowVisibleFlag || visibility != VISIBLE) {
+            unsubscribe()
             return
         }
         val dt = if (deltaSec > 0f) deltaSec else 0.016f
@@ -407,6 +408,14 @@ class LivingActivityRingView @JvmOverloads constructor(
     fun getDisplayedPct(): Float = displayedPct
     fun getTargetPct(): Int = targetPct
 
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) {
+            ringAnimator?.cancel()
+            pulseAnimator?.cancel()
+        }
+    }
+
     override fun onDetachedFromWindow() {
         ringAnimator?.cancel()
         pulseAnimator?.cancel()
@@ -540,11 +549,19 @@ class LivingSyncPulseIndicatorView @JvmOverloads constructor(
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         windowVisibleFlag = (visibility == VISIBLE)
-        if (windowVisibleFlag) updateTicker() else unsubscribe()
+        if (windowVisibleFlag) {
+            updateTicker()
+        } else {
+            oneShotAnimator?.cancel()
+            unsubscribe()
+        }
     }
 
     private fun updateTicker() {
-        if (isAttachedToWindow && windowVisibleFlag && visibility == VISIBLE && state == SyncVisualState.SYNCING) {
+        val policy = LivingEnvironmentAnimator.evaluateCachedMotionPolicy(context)
+        if (isAttachedToWindow && windowVisibleFlag && visibility == VISIBLE &&
+            state == SyncVisualState.SYNCING && policy.isAmbientEnabled
+        ) {
             if (!isSubscribed) {
                 isSubscribed = true
                 LivingEnvironmentAnimator.sharedAmbientTicker.subscribe(context, this)
@@ -563,8 +580,10 @@ class LivingSyncPulseIndicatorView @JvmOverloads constructor(
 
     override fun onAmbientTick(elapsedSec: Float, deltaSec: Float) {
         val policy = LivingEnvironmentAnimator.evaluateCachedMotionPolicy(context)
-        if (!policy.isAmbientEnabled) {
-            invalidate()
+        if (!policy.isAmbientEnabled || !isAttachedToWindow || !windowVisibleFlag ||
+            visibility != VISIBLE || state != SyncVisualState.SYNCING
+        ) {
+            unsubscribe()
             return
         }
         val dt = if (deltaSec > 0f) deltaSec else 0.016f

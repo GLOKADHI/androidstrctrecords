@@ -86,8 +86,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import android.os.SystemClock
 import android.util.Base64
 import kotlinx.coroutines.CoroutineScope
@@ -246,11 +247,19 @@ class MainActivity : Activity() {
     private var heartbeatRunnable: Runnable? = null
     private var lastPromptedNightlySummaryDate: String? = null
     internal var screenResumed = false
-    internal val liveStateWorker = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "StrictRecords-Visible-State").apply { priority = Thread.NORM_PRIORITY - 1 }
+    internal val liveStateWorker: Executor = Executor { task ->
+        ResourceAwareTaskCoordinator.executeDbOrUi(
+            taskKey = "main_live_state_${liveStateSeq.incrementAndGet()}",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
+            task.run()
+        }
     }
+    private val liveStateSeq = AtomicLong(0L)
     private val heartbeatInFlight = AtomicBoolean(false)
     private val resumeWorkInFlight = AtomicBoolean(false)
+    private var lastResumeReconcileAtMs = 0L
+    private var lastResumeEvidenceReconcileAtMs = 0L
     private var liveSnapshotInFlight = false
     private var liveSnapshotAt = 0L
     private var liveSnapshotGeneration = 0L
@@ -265,6 +274,75 @@ class MainActivity : Activity() {
     private var cachedAuditExportName = ""
     private var refreshRequested = false
     private var refreshPosted = false
+    private val activeTabRenderGeneration = AtomicLong(0L)
+    private val firstInteractiveFrameMarked = AtomicBoolean(false)
+    private var lastRefreshExecutedAtMs = 0L
+    private var lastRenderedContentSignature = ""
+    private var forceNextTabRebuild = false
+    private val coalescedRefreshRunnable = Runnable {
+        refreshPosted = false
+        if (!screenResumed || isFinishing || isDestroyed || !refreshRequested) return@Runnable
+        refreshRequested = false
+        val force = forceNextTabRebuild
+        forceNextTabRebuild = false
+        try {
+            renderCurrentUi(forceRebuild = force)
+        } catch (t: Throwable) {
+            Log.e("MainActivity", "Error in renderCurrentUi: ${t.message}", t)
+        }
+    }
+
+    private data class TabRenderSnapshot(
+        val tab: String,
+        val date: String,
+        val isDevMode: Boolean,
+        val isAdminMode: Boolean,
+        val dayState: JSONObject,
+        val score: Int,
+        val signature: String,
+        val allActivities: List<DisciplineScoringRules.ScheduledActivityItem> = emptyList(),
+        val countdown: DisciplineScoringRules.CountdownState? = null,
+        val hydrationSummary: DailyHydrationSummary? = null,
+        val homePipelineRecords: List<EvidencePipelineRecord> = emptyList(),
+        val savedPlaces: List<VerifiedPlacesManager.VerifiedPlace> = emptyList(),
+        val hasLocPerm: Boolean = false,
+        val pendingPlacesSync: Int = 0,
+        val lastVerObj: JSONObject? = null,
+        val collegePass: CollegeMusicPassManager.DailyCollegeMusicPass? = null,
+        val collegeMusicUi: CollegeMusicPassManager.CollegeMusicPassUiState? = null,
+        val collegeCheckpointSnap: CollegeCheckpointManager.CollegeSessionUiSnapshot? = null,
+        val remoteLocks: JSONObject? = null,
+        val earlySleepReward: JSONObject? = null,
+        val lastSyncTime: String = "",
+        val pendingCloudQueue: Int = 0,
+        val pendingProofsList: List<JSONObject> = emptyList(),
+        val lastSyncError: String? = null,
+        val isRegistered: Boolean = false,
+        val reg: JSONObject? = null,
+        val pairingStatus: String = "OFFLINE",
+        val iosDeviceName: String = "",
+        val iosStatus: String = "",
+        val hasUsage: Boolean = false,
+        val isFamActive: Boolean = false,
+        val famRemMs: Long = 0L,
+        val gymRoutineObj: JSONObject? = null,
+        val offSnap: AccessibilityOffCounter.Snapshot? = null,
+        val accReminderDecision: AccessibilityReminderDecision? = null,
+        val accStatus: AccessibilityGraceManager.AccessibilityStatus? = null,
+        val cachedOverview: JSONObject? = null,
+        val wakeWindowOpenNow: Boolean = false,
+        val heroWindowStatus: HomeDashboardUi.HeroWindowStatus? = null,
+        val timezone: String = "Asia/Kolkata",
+        val authoritativeNowMs: Long = 0L,
+        val scheduleSnapshot: ScheduleTasksState.Snapshot? = null,
+        val rewardsSnapshot: RewardsDashboardUi.Snapshot? = null,
+        val devicesSnapshot: DevicesPairingUi.Snapshot? = null,
+        val settingsSnapshot: SettingsHubUi.Snapshot? = null,
+        val strictActive: Boolean = false,
+        val familyActive: Boolean = false,
+        val appMonitorStatus: String = "",
+        val scoreEvents: JSONArray? = null
+    )
     private var updateListener: AppUpdateManager.UpdateListener? = null
     private var proofEvaluationListener: ((ProofSubmissionRules.EvaluationEvent) -> Unit)? = null
     private var accessibilityReminderListener: AccessibilityPermissionReminderManager.StateChangeListener? = null
@@ -677,15 +755,27 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        StartupStageCoordinator.markStage1Started(this)
         db = StrictRecordsLocalDb.getInstance(this)
-        if (db.getConfigValue("one_time_full_stats_reset_20261209_v1", "") != "done") {
-            val rProd = db.executeAtomicFullPointsReset(maxOf(db.getLocalLedgerGeneration(false) + 1, 3), false, "User-requested full reset to 0 points history")
-            val rDev = db.executeAtomicFullPointsReset(maxOf(db.getLocalLedgerGeneration(true) + 1, 3), true, "User-requested dev reset to 0 points history")
-            if (rProd.optBoolean("success", false) && rDev.optBoolean("success", false)) {
-                db.setConfigValue("one_time_full_stats_reset_20261209_v1", "done", syncToCloud = false)
+        val startupPrefs = getSharedPreferences("strictrecords_startup_flags_v1", Context.MODE_PRIVATE)
+        if (startupPrefs.getString("one_time_full_stats_reset_20261209_v1", "") != "done") {
+            ResourceAwareTaskCoordinator.executeDbOrUi(
+                taskKey = "startup_one_time_reset_check",
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+            ) {
+                if (db.getConfigValue("one_time_full_stats_reset_20261209_v1", "") != "done") {
+                    val rProd = db.executeAtomicFullPointsReset(maxOf(db.getLocalLedgerGeneration(false) + 1, 3), false, "User-requested full reset to 0 points history")
+                    val rDev = db.executeAtomicFullPointsReset(maxOf(db.getLocalLedgerGeneration(true) + 1, 3), true, "User-requested dev reset to 0 points history")
+                    if (rProd.optBoolean("success", false) && rDev.optBoolean("success", false)) {
+                        db.setConfigValue("one_time_full_stats_reset_20261209_v1", "done", syncToCloud = false)
+                        startupPrefs.edit().putString("one_time_full_stats_reset_20261209_v1", "done").apply()
+                    }
+                } else {
+                    startupPrefs.edit().putString("one_time_full_stats_reset_20261209_v1", "done").apply()
+                }
             }
         }
-        EverydayTropicalTheme.ensureInitialized(this, db)
+        EverydayTropicalTheme.ensureInitialized(this, db = null)
         TropicalDesignComponents.TropicalBackdropView.prewarmDefaultSceneAsync(this)
         applySystemBarTheme()
         try {
@@ -741,11 +831,12 @@ class MainActivity : Activity() {
         clockHourLabel = TextView(this)
         clockMinLabel = TextView(this)
         clockAmPmLabel = TextView(this)
-        uiHandler.postDelayed({
-            StrictEnforcementService.start(applicationContext)
-            val app = applicationContext
-            Thread { WakeUpAlarmReceiver.scheduleDefaultDailyRoutine(app) }.start()
-        }, 2000L)
+        StartupStageCoordinator.scheduleStage4("start_strict_enforcement_and_alarm") {
+            uiHandler.post {
+                if (!isDestroyed) StrictEnforcementService.start(applicationContext)
+            }
+            WakeUpAlarmReceiver.scheduleDefaultDailyRoutine(applicationContext)
+        }
         strictBotChat = StrictBotChatController(
             activity = this,
             db = db,
@@ -761,8 +852,9 @@ class MainActivity : Activity() {
         buildShell()
         handleIncomingIntent(intent)
         appOwnerRegistered = AdminOwnerBootstrapManager.isOwnerRegisteredLocally(this)
-        refreshUi()
-        checkAdminOwnerRegistration(showPrompt = false)
+        StartupStageCoordinator.markStage2VisibleDataStarted()
+        renderStage2ShellOrCached()
+        markFirstInteractiveFrameRenderedOnce()
         initialCreateRenderedAtMs = SystemClock.uptimeMillis()
         // Setup remains accessible manually from Settings / Device Setup instead of auto-blocking app launch.
         splashOverlay.visibility = View.GONE
@@ -830,18 +922,44 @@ class MainActivity : Activity() {
         }
         accessibilityReminderListener?.let { AccessibilityPermissionReminderManager.addListener(it) }
         val appCtx = applicationContext
-        Thread({
+        StartupStageCoordinator.scheduleStage3("startup_exam_family_a11y") {
             runCatching { ExamProtectionManager.reconcile(appCtx, "activity_recreated") }
             runCatching { FamilyModeManager.reconcile(appCtx, "activity_created") }
+            runCatching { AccessibilityLifecycleCoordinator.onAppStartAsync(appCtx) }
+            runCatching {
+                val themePrefs = appCtx.getSharedPreferences("strict_records_tropical_theme", Context.MODE_PRIVATE)
+                if (!themePrefs.contains("theme_mode")) {
+                    val dbMode = db.getConfigValue("appearance_mode", "DARK")
+                    val target = if (dbMode.equals("LIGHT", ignoreCase = true)) {
+                        EverydayTropicalTheme.ThemeMode.LIGHT_SUMMER_DAY
+                    } else {
+                        EverydayTropicalTheme.ThemeMode.DARK_TROPICAL_MONSOON
+                    }
+                    if (target != EverydayTropicalTheme.getMode(appCtx)) {
+                        uiHandler.post { if (!isFinishing && !isDestroyed) applyThemeModeLive(target) }
+                    }
+                }
+            }
+        }
+        StartupStageCoordinator.scheduleStage4(
+            "startup_auth_and_reconcile",
+            ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
+            runCatching { FirebaseAuthManager.restoreSessionOnStartup(appCtx) }
             runCatching { db.reconcileDuplicateProofAwards(db.nowDate()) }
             runCatching { ProofEvaluationManager.resumePendingEvaluations(appCtx, db) }
-            runCatching { AiServiceHealthManager.initializeAndSchedulePeriodicCheck(appCtx) }
             runCatching { PersistentUploadQueueManager.triggerQueueProcessingAsync(appCtx) }
             runCatching { EvidenceProcessingManager.reconcilePending(appCtx) }
+        }
+        StartupStageCoordinator.scheduleStage4("startup_health_and_reminders") {
+            runCatching { AiServiceHealthManager.initializeAndSchedulePeriodicCheck(appCtx) }
             runCatching { DailyMiFitnessReportManager.scheduleDaily830PmReminder(appCtx) }
-            runCatching { AccessibilityLifecycleCoordinator.onAppStartAsync(appCtx) }
-            runCatching { FirebaseAuthManager.restoreSessionOnStartup(appCtx) }
-        }, "StrictStartupWorker").start()
+            runCatching {
+                uiHandler.post {
+                    if (!isFinishing && !isDestroyed) checkAdminOwnerRegistration(showPrompt = false)
+                }
+            }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -866,51 +984,45 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (ev != null && (ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_MOVE)) {
+            LivingEnvironmentAnimator.notifyUserInteraction(this)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onResume() {
         super.onResume()
+        LivingEnvironmentAnimator.invalidatePolicyCache()
+        LivingEnvironmentAnimator.notifyUserInteraction(this)
         if (!FirebaseAuthManager.isSignedIn(this)) {
             GoogleSignInCoordinator.checkPendingAuthResult(this) { ok, _ ->
                 if (ok) refreshUi()
             }
         }
-        LivingEnvironmentAnimator.invalidatePolicyCache()
         appOwnerRegistered = AdminOwnerBootstrapManager.isOwnerRegisteredLocally(this)
         tropicalBackdrop?.onHostResume()
         StrictAccessibilityService.activeInstance?.onOwnActivityResumed()
-        try {
-            HydrationReminderManager.scheduleTodayReminders(this)
-        } catch (_: Exception) {}
-        val deadlineStatus = ScheduleDeadlineManager.evaluateScheduleStatus(this, db)
-        if (deadlineStatus == ScheduleDeadlineRules.ScheduleDeadlineState.OVERDUE_UNCONFIRMED ||
-            deadlineStatus == ScheduleDeadlineRules.ScheduleDeadlineState.COMPLETION_REQUIRED) {
-            isSchedulePendingRestricted = true
-            currentScheduleDeadlineState = ScheduleDeadlineRules.ScheduleDeadlineState.COMPLETION_REQUIRED
-        } else if (deadlineStatus == ScheduleDeadlineRules.ScheduleDeadlineState.CONFIRMED_AND_RELEASED ||
-                   deadlineStatus == ScheduleDeadlineRules.ScheduleDeadlineState.ON_TIME_CONFIRMED) {
-            if (isSchedulePendingRestricted) {
-                isSchedulePendingRestricted = false
-                currentScheduleDeadlineState = deadlineStatus
-                ScheduleDeadlineManager.cancelDeadlineNotification(this)
-            }
-        }
         screenResumed = true
         FloatingAccessibilityFlashCardOverlay.hide()
         FloatingAccessibilityCountdownOverlay.onAppReturnedToForeground(applicationContext)
         FirebaseRealtimeSyncClient.setForegroundActive(this, true)
-        FirebaseRecoverySyncWorker.schedulePeriodicRecovery(this)
-        FirebaseFirestoreSyncEngine.triggerDebouncedSync(this, "activity_resume", delayMs = 500L)
-        if (db.isWakeUpVerificationCompleted(db.nowDate())) {
-            activeWakeUpPrerequisiteDialog?.dismiss()
-            activeWakeUpPrerequisiteDialog = null
+        StartupStageCoordinator.scheduleStage4("resume_schedule_sync_and_reminders") {
+            runCatching { HydrationReminderManager.scheduleTodayReminders(applicationContext) }
+            runCatching { FirebaseRecoverySyncWorker.schedulePeriodicRecovery(applicationContext) }
+            runCatching { StrictWidgetUpdates.request(applicationContext) }
         }
-        if (!StrictEnforcementService.isServiceRunning()) {
+        FirebaseFirestoreSyncEngine.triggerDebouncedSync(this, "activity_resume", delayMs = 500L)
+        if (StartupStageCoordinator.isStageAtLeast(StartupStageCoordinator.Stage.STAGE_4_BACKGROUND_SYNC) &&
+            !StrictEnforcementService.isServiceRunning()
+        ) {
             uiHandler.post {
-                StrictEnforcementService.start(applicationContext)
+                if (!isFinishing && !isDestroyed && !StrictEnforcementService.isServiceRunning()) {
+                    StrictEnforcementService.start(applicationContext)
+                }
             }
         }
         TargetAppMonitoringPolicy.invalidateInstalledPackages()
-        // Optional Usage Access revocation pauses target monitoring. Returning
-        // to the app refreshes the real state without a repair dialog or redirect.
         val skipInitialDuplicateRender = (SystemClock.uptimeMillis() - initialCreateRenderedAtMs) in 0L..450L
         var refreshedInResume = false
         DisciplinePermissionManager.handleResumeCheck(this) {
@@ -920,31 +1032,96 @@ class MainActivity : Activity() {
             }
         }
         StrictAccessibilityService.activeInstance?.refreshPackageFilter()
-        checkForegroundRestriction()
         startHeartbeatLoop()
-        AppUpdateManager.getInstance(this).checkForUpdates()
+        StartupStageCoordinator.scheduleStage4("resume_app_update_check") {
+            runCatching { AppUpdateManager.getInstance(applicationContext).checkForUpdates() }
+        }
         if (::strictBotChat.isInitialized) strictBotChat.recheckPermissions()
         liveSnapshotAt = 0L
-        StrictWidgetUpdates.request(applicationContext)
         startLiveClock()
         startBotBreath()
-        if (resumeWorkInFlight.compareAndSet(false, true)) Thread {
-            try {
-                StrictRecordsPowerManager.onDeviceUnlocked(applicationContext)
-                AiServiceHealthManager.synchronizeConfigWithBackend(applicationContext, force = false)
-                AccessibilityGraceManager.checkAccessibilityState(applicationContext, forceRescheduleAlarm = true)
-                UsageAccessMonitor.reconcile(applicationContext)
-                runCatching { CollegeCheckpointManager.reconcile(applicationContext, triggerNotifications = true, evaluateGps = true) }
-                runCatching { CollegeCheckpointManager.syncPendingSessionsAsync(applicationContext) }
-                runCatching { db.reconcileValidatedSubmissions(db.nowDate()) }
-                runCatching { EvidencePipelineRepository.reconcileOnStartup(applicationContext) }
-                PersistentUploadQueueManager.triggerQueueProcessingAsync(applicationContext)
-                runCatching { WakeUpSubmissionCoordinator.retryPendingEvidenceUploads(applicationContext) }
-                AiServiceHealthManager.refreshIfStaleAsync(applicationContext, "activity_on_resume")
-            } catch (error: Exception) {
-                Log.w("StrictRecords", "Resume reconciliation: ${error.javaClass.simpleName}")
-            } finally { resumeWorkInFlight.set(false) }
-        }.start()
+
+        val appCtx = applicationContext
+        ResourceAwareTaskCoordinator.executeDbOrUi(
+            taskKey = "resume_deadline_and_wakeup_check",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
+            val deadlineStatus = ScheduleDeadlineManager.evaluateScheduleStatus(appCtx, db)
+            val wakeDone = runCatching { db.isWakeUpVerificationCompleted(db.nowDate()) }.getOrDefault(false)
+            runCatching { checkForegroundRestriction() }
+            uiHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                var changed = false
+                if (deadlineStatus == ScheduleDeadlineRules.ScheduleDeadlineState.OVERDUE_UNCONFIRMED ||
+                    deadlineStatus == ScheduleDeadlineRules.ScheduleDeadlineState.COMPLETION_REQUIRED
+                ) {
+                    if (!isSchedulePendingRestricted) changed = true
+                    isSchedulePendingRestricted = true
+                    currentScheduleDeadlineState = ScheduleDeadlineRules.ScheduleDeadlineState.COMPLETION_REQUIRED
+                } else if (deadlineStatus == ScheduleDeadlineRules.ScheduleDeadlineState.CONFIRMED_AND_RELEASED ||
+                    deadlineStatus == ScheduleDeadlineRules.ScheduleDeadlineState.ON_TIME_CONFIRMED
+                ) {
+                    if (isSchedulePendingRestricted) {
+                        isSchedulePendingRestricted = false
+                        currentScheduleDeadlineState = deadlineStatus
+                        ScheduleDeadlineManager.cancelDeadlineNotification(this@MainActivity)
+                        changed = true
+                    }
+                }
+                if (wakeDone) {
+                    activeWakeUpPrerequisiteDialog?.dismiss()
+                    activeWakeUpPrerequisiteDialog = null
+                }
+                if (changed) refreshUi()
+            }
+        }
+
+        val nowElapsed = SystemClock.uptimeMillis()
+        if (nowElapsed - lastResumeReconcileAtMs >= 5_000L && resumeWorkInFlight.compareAndSet(false, true)) {
+            lastResumeReconcileAtMs = nowElapsed
+            ResourceAwareTaskCoordinator.executeDbOrUi(
+                taskKey = "resume_foreground_checks",
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+            ) {
+                try {
+                    StrictRecordsPowerManager.onDeviceUnlocked(appCtx)
+                    AccessibilityGraceManager.checkAccessibilityState(appCtx, forceRescheduleAlarm = true)
+                    UsageAccessMonitor.reconcile(appCtx)
+                    runCatching { CollegeCheckpointManager.reconcile(appCtx, triggerNotifications = true, evaluateGps = true) }
+                    runCatching { CollegeCheckpointManager.syncPendingSessionsAsync(appCtx) }
+                    runCatching { db.reconcileValidatedSubmissions(db.nowDate()) }
+                } catch (error: Exception) {
+                    Log.w("StrictRecords", "Resume reconciliation: ${error.javaClass.simpleName}")
+                } finally {
+                    resumeWorkInFlight.set(false)
+                }
+            }
+        }
+
+        val runEvidenceReconcile: () -> Unit = {
+            runCatching { EvidencePipelineRepository.reconcileOnStartup(appCtx) }
+            runCatching { WakeUpSubmissionCoordinator.retryPendingEvidenceUploads(appCtx) }
+        }
+        if (!StartupStageCoordinator.isStageAtLeast(StartupStageCoordinator.Stage.STAGE_4_BACKGROUND_SYNC)) {
+            StartupStageCoordinator.scheduleStage4(
+                taskKey = "resume_evidence_reconcile",
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+                block = runEvidenceReconcile
+            )
+        } else if (nowElapsed - lastResumeEvidenceReconcileAtMs >= 8_000L) {
+            lastResumeEvidenceReconcileAtMs = nowElapsed
+            ResourceAwareTaskCoordinator.enqueueUnique(
+                taskKey = "resume_evidence_reconcile",
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+                isCpuHeavy = false,
+                persistTag = null,
+                block = runEvidenceReconcile
+            )
+        }
+        StartupStageCoordinator.scheduleStage4("resume_ai_health") {
+            runCatching { AiServiceHealthManager.synchronizeConfigWithBackend(appCtx, force = false) }
+            runCatching { AiServiceHealthManager.refreshIfStaleAsync(appCtx, "activity_on_resume") }
+        }
         AccessibilityLifecycleCoordinator.onAppResumeRecheckAsync(this) {
             if (!isFinishing && !isDestroyed) refreshUi()
         }
@@ -975,10 +1152,13 @@ class MainActivity : Activity() {
     private fun checkAutoPromptOnLaunch() {
         if (!screenResumed || isFinishing || isDestroyed) return
         if (isSchedulePendingRestricted) return
-        Thread {
+        ResourceAwareTaskCoordinator.executeDbOrUi(
+            taskKey = "auto_prompt_launch_check",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             try {
-                if (!screenResumed || isFinishing || isDestroyed) return@Thread
-                if (isSchedulePendingRestricted) return@Thread
+                if (!screenResumed || isFinishing || isDestroyed) return@executeDbOrUi
+                if (isSchedulePendingRestricted) return@executeDbOrUi
                 val today = db.nowDate()
                 val countdown = db.getCurrentCountdownState(today)
                 val isWakeUp = countdown.title?.contains("Wake", ignoreCase = true) == true
@@ -1005,14 +1185,14 @@ class MainActivity : Activity() {
                             if (!screenResumed || isFinishing || isDestroyed) return@post
                             showWakeUpVerificationDialog()
                         }
-                        return@Thread
+                        return@executeDbOrUi
                     } else if (!isConfirmed && !isBathPopupShowing) {
                         bathPopupShownDate = today
                         window?.decorView?.post {
                             if (!screenResumed || isFinishing || isDestroyed) return@post
                             showBathScheduleConfirmationDialog(isEditing = false)
                         }
-                        return@Thread
+                        return@executeDbOrUi
                     }
                 }
 
@@ -1034,12 +1214,12 @@ class MainActivity : Activity() {
                         if (!screenResumed || isFinishing || isDestroyed) return@post
                         showWakeUpVerificationDialog()
                     }
-                    return@Thread
+                    return@executeDbOrUi
                 }
 
                 if (triggerResult.shouldQueue) {
                     isBathPopupQueued = true
-                    return@Thread
+                    return@executeDbOrUi
                 }
 
                 if (triggerResult.shouldShow && !isBathPopupShowing && !isMorningCompleted) {
@@ -1051,7 +1231,7 @@ class MainActivity : Activity() {
                             if (!screenResumed || isFinishing || isDestroyed) return@post
                             showBathScheduleConfirmationDialog(isEditing = false)
                         }
-                        return@Thread
+                        return@executeDbOrUi
                     }
                 }
 
@@ -1067,7 +1247,7 @@ class MainActivity : Activity() {
             } catch (t: Throwable) {
                 Log.w("MainActivity", "checkAutoPromptOnLaunch background check error: ${t.message}")
             }
-        }.start()
+        }
     }
 
     private fun checkQueuedBathPopup() {
@@ -1089,7 +1269,11 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         screenResumed = false
+        activeTabRenderGeneration.incrementAndGet()
+        uiHandler.removeCallbacks(coalescedRefreshRunnable)
+        refreshPosted = false
         tropicalBackdrop?.onHostPause()
+        LivingEnvironmentAnimator.sharedAmbientTicker.stop()
         FirebaseRealtimeSyncClient.setForegroundActive(this, false)
         val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
         val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
@@ -1099,6 +1283,8 @@ class MainActivity : Activity() {
         dismissActiveDialogsOnExit()
         clockRunnable?.let { uiHandler.removeCallbacks(it) }
         botBreathRunnable?.let { uiHandler.removeCallbacks(it) }
+        youtubeCountdownRunnable?.let { uiHandler.removeCallbacks(it) }
+        gymModeCountdownRunnable?.let { uiHandler.removeCallbacks(it) }
         if (::floatingBotOrb.isInitialized) {
             floatingBotOrb.animate().cancel()
             floatingBotOrb.scaleX = 1f
@@ -1155,70 +1341,75 @@ class MainActivity : Activity() {
             override fun run() {
                 if (!screenResumed) return
                 if (heartbeatInFlight.compareAndSet(false, true)) {
-                    Thread {
+                    ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                        taskKey = "main_heartbeat_sync",
+                        priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+                    ) {
                         try {
-                        val useFirebaseCloud = FirebaseConfig.isCloudSyncEnabled(this@MainActivity) &&
-                            FirebaseAuthManager.isSignedIn(this@MainActivity)
-                        val skipLan = FirebaseConfig.shouldSkipLegacyLanScan(this@MainActivity)
-                        var ok = false
-                        var status = ""
-                        if (useFirebaseCloud) {
-                            ok = FirebaseFirestoreSyncEngine.syncNowBlocking(this@MainActivity, "ui_refresh")
-                            status = if (ok) "ONLINE" else "OFFLINE"
-                        }
-                        if (!skipLan && db.isDeviceRegistered()) {
-                            val res = db.sendHeartbeat(this@MainActivity)
-                            ok = ok || res.first
-                            status = if (res.first) res.second else status.ifBlank { res.second }
-                            if (res.first) {
-                                db.flushSyncEventsQueue(this@MainActivity)
+                            val useFirebaseCloud = FirebaseConfig.isCloudSyncEnabled(this@MainActivity) &&
+                                FirebaseAuthManager.isSignedIn(this@MainActivity)
+                            val skipLan = FirebaseConfig.shouldSkipLegacyLanScan(this@MainActivity)
+                            var ok = false
+                            var status = ""
+                            if (useFirebaseCloud) {
+                                ok = FirebaseFirestoreSyncEngine.syncNowBlocking(this@MainActivity, "ui_refresh")
+                                status = if (ok) "ONLINE" else "OFFLINE"
                             }
-                        } else if (!useFirebaseCloud && !db.isDeviceRegistered()) {
-                            return@Thread
-                        }
-                        val today = db.nowDate()
-                        val routineGate = db.getDailyRoutineGate(today)
-                        val activitiesForPreflight = db.getDailyActivities(today)
-                        val nowMs = System.currentTimeMillis()
-                        for (act in activitiesForPreflight) {
-                            try {
-                                val startMs = ProofWindowPreflightManager.parseIsoToMs(act.windowStart)
-                                if (startMs >= nowMs - ProofWindowPreflightManager.PREFLIGHT_LEAD_TIME_MS &&
-                                    act.status.uppercase(java.util.Locale.US) in setOf("SCHEDULED", "UPCOMING", "NOTIFIED") &&
-                                    act.windowStart.isNotBlank() && !act.detailsJson.contains("\"excused\":true")) {
-                                    ProofWindowPreflightManager.schedulePreflightForWindow(
-                                        this@MainActivity,
-                                        act.activityId,
-                                        act.windowStart,
-                                        act.scheduleVersion
-                                    )
+                            if (!skipLan && db.isDeviceRegistered()) {
+                                val res = db.sendHeartbeat(this@MainActivity)
+                                ok = ok || res.first
+                                status = if (res.first) res.second else status.ifBlank { res.second }
+                                if (res.first) {
+                                    db.flushSyncEventsQueue(this@MainActivity)
                                 }
-                            } catch (t: Throwable) {
-                                Log.w("StrictRecords", "Preflight loop exception: ${t.message}")
+                            } else if (!useFirebaseCloud && !db.isDeviceRegistered()) {
+                                return@executeNetworkOrUpload
                             }
-                        }
-                        val activityState = activitiesForPreflight.joinToString("|") { "${it.activityId}:${it.status}:${it.scheduleVersion}" }
-                        val newHash = "${db.getScore(today, isDevMode)}_${db.getRemoteAppLocks()}_${routineGate}_${activityState}_$ok"
-                        runOnUiThread {
-                            if (isFinishing || isDestroyed || !screenResumed) return@runOnUiThread
-                            if (::headerSyncDot.isInitialized) {
-                                headerSyncDot.background = surfaceBg(if (ok) CLR_GREEN else CLR_AMBER, 99)
+                            val today = db.nowDate()
+                            val routineGate = db.getDailyRoutineGate(today)
+                            val activitiesForPreflight = db.getDailyActivities(today)
+                            val nowMs = System.currentTimeMillis()
+                            for (act in activitiesForPreflight) {
+                                try {
+                                    val startMs = ProofWindowPreflightManager.parseIsoToMs(act.windowStart)
+                                    if (startMs >= nowMs - ProofWindowPreflightManager.PREFLIGHT_LEAD_TIME_MS &&
+                                        act.status.uppercase(java.util.Locale.US) in setOf("SCHEDULED", "UPCOMING", "NOTIFIED") &&
+                                        act.windowStart.isNotBlank() && !act.detailsJson.contains("\"excused\":true")) {
+                                        ProofWindowPreflightManager.schedulePreflightForWindow(
+                                            this@MainActivity,
+                                            act.activityId,
+                                            act.windowStart,
+                                            act.scheduleVersion
+                                        )
+                                    }
+                                } catch (t: Throwable) {
+                                    Log.w("StrictRecords", "Preflight loop exception: ${t.message}")
+                                }
                             }
-                            if (status == "NOT_REGISTERED" || status == "REVOKED" || newHash != lastSyncedHash) {
-                                lastSyncedHash = newHash
-                                refreshUi()
+                            val activityState = activitiesForPreflight.joinToString("|") { "${it.activityId}:${it.status}:${it.scheduleVersion}" }
+                            val newHash = "${db.getScore(today, isDevMode)}_${db.getRemoteAppLocks()}_${routineGate}_${activityState}_$ok"
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed || !screenResumed) return@runOnUiThread
+                                if (::headerSyncDot.isInitialized) {
+                                    headerSyncDot.background = surfaceBg(if (ok) CLR_GREEN else CLR_AMBER, 99)
+                                }
+                                if (status == "NOT_REGISTERED" || status == "REVOKED" || newHash != lastSyncedHash) {
+                                    lastSyncedHash = newHash
+                                    refreshUi()
+                                }
                             }
-                        }
                         } catch (error: Throwable) {
                             Log.w("StrictRecords", "Visible sync error: ${error.javaClass.simpleName}: ${error.message}")
                         } finally { heartbeatInFlight.set(false) }
-                    }.start()
+                    }
                 }
-                val tzIst = db.scheduleTimezone()
+                val tzIst = liveTimezone.ifBlank { "Asia/Kolkata" }
                 val calNow = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone(tzIst))
                 val curH = calNow.get(java.util.Calendar.HOUR_OF_DAY)
                 val curM = calNow.get(java.util.Calendar.MINUTE)
-                val todayStr = db.nowDate()
+                val todayStr = if (lastObservedDate.isNotBlank()) lastObservedDate else SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone(tzIst)
+                }.format(Date())
                 if (curH == 21 && curM >= 40 && lastPromptedNightlySummaryDate != todayStr) {
                     lastPromptedNightlySummaryDate = todayStr
                     runOnUiThread {
@@ -1339,7 +1530,9 @@ class MainActivity : Activity() {
         dismissActiveDialogsOnExit()
         screenResumed = false
         liveSnapshotGeneration++
-        liveStateWorker.shutdownNow()
+        activeTabRenderGeneration.incrementAndGet()
+        uiHandler.removeCallbacks(coalescedRefreshRunnable)
+        ResourceAwareTaskCoordinator.cancelByPrefix("ui_tab:")
         updateListener?.let { AppUpdateManager.getInstance(this).removeListener(it) }
         updateListener = null
         proofEvaluationListener?.let { ProofEvaluationManager.removeListener(it) }
@@ -2377,8 +2570,8 @@ class MainActivity : Activity() {
         headerThemeBtn = themeTogglePill
         primaryRow.addView(themeTogglePill)
 
-        // Compact live tabular digital clock (tapping syncs)
-        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone(db.scheduleTimezone())).apply { timeInMillis = db.authoritativeNowMs() }
+        // Compact live tabular digital clock (tapping syncs) — zero SQLite in Stage 1 buildShell()
+        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone(liveTimezone))
         val h24 = cal.get(Calendar.HOUR_OF_DAY)
         val m = cal.get(Calendar.MINUTE)
         val initialTime12 = String.format(Locale.US, "%d:%02d %s", if (h24 % 12 == 0) 12 else h24 % 12, m, if (h24 < 12) "AM" else "PM")
@@ -2776,14 +2969,23 @@ class MainActivity : Activity() {
     }
 
     fun applyThemeModeLive(mode: EverydayTropicalTheme.ThemeMode) {
-        EverydayTropicalTheme.setMode(this, mode, db)
+        EverydayTropicalTheme.setMode(this, mode, db = null)
+        ResourceAwareTaskCoordinator.executeDbOrUi("theme_persist_db", ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED) {
+            runCatching {
+                db.setConfigValue("appearance_mode", mode.storageKey)
+                val today = db.nowDate()
+                db.setAppearanceMode(today, false, mode.storageKey)
+                db.setAppearanceMode(today, true, mode.storageKey)
+            }
+        }
         FirebaseFirestoreSyncEngine.pushThemePreferenceAsync(this, mode)
         applySystemBarTheme()
         tropicalBackdrop?.applyScene(sceneForActiveTab(), force = true)
         refreshHeaderThemeColors()
         updateNavStyle()
         DisciplinePermissionManager.refreshActiveSetupUi()
-        renderCurrentUi()
+        lastRenderedContentSignature = ""
+        renderCurrentUi(forceRebuild = true)
         Toast.makeText(
             this,
             "Theme switched to ${mode.displayLabel}",
@@ -3029,8 +3231,9 @@ class MainActivity : Activity() {
     private var lastAccCheckMs = 0L
 
     private fun updateClockViews() {
+        if (!StartupStageCoordinator.isStageAtLeast(StartupStageCoordinator.Stage.STAGE_2_VISIBLE_DATA)) return
         requestLiveSnapshot()
-        val nowMs = db.authoritativeNowMs()
+        val nowMs = if (lastObservedDate.isNotBlank()) db.authoritativeNowMs() else System.currentTimeMillis()
         clockCalendar.timeInMillis = nowMs
         val h12 = clockCalendar.get(Calendar.HOUR).let { if (it == 0) 12 else it }
         val m = clockCalendar.get(Calendar.MINUTE)
@@ -3121,9 +3324,10 @@ class MainActivity : Activity() {
                     }
                 }
             } else {
+                accInterruptionCountdownTv = null
                 refreshUi()
             }
-        } else if (activeTab == "HOME" && nowMs - lastAccCheckMs >= 2000L) {
+        } else if (activeTab == "HOME" && nowMs - lastAccCheckMs >= 5000L) {
             lastAccCheckMs = nowMs
             liveStateWorker.execute {
                 val uiStatus = AccessibilityGraceManager.checkAccessibilityState(this@MainActivity)
@@ -3505,20 +3709,21 @@ class MainActivity : Activity() {
 
     private fun startBotBreath() {
         botBreathRunnable?.let { uiHandler.removeCallbacks(it) }
-        if (!screenResumed) return
+        if (!screenResumed || isReducedMotionEnabled() || ResourceAwareTaskCoordinator.isDeviceScreenLockedOrIdle()) return
+        if (!::floatingBotOrb.isInitialized || floatingBotOrb.visibility != View.VISIBLE) return
         botBreathRunnable = object : Runnable {
             override fun run() {
-                if (!screenResumed || isDestroyed) return
+                if (!screenResumed || isDestroyed || isReducedMotionEnabled() || ResourceAwareTaskCoordinator.isDeviceScreenLockedOrIdle()) return
                 if (::floatingBotOrb.isInitialized && floatingBotOrb.visibility == View.VISIBLE && floatingBotOrb.isAttachedToWindow) {
                     floatingBotOrb.animate().scaleX(1.08f).scaleY(1.08f)
                         .setDuration(1100L).withEndAction {
-                            if (screenResumed && !isDestroyed && ::floatingBotOrb.isInitialized && floatingBotOrb.isAttachedToWindow) {
+                            if (screenResumed && !isDestroyed && ::floatingBotOrb.isInitialized && floatingBotOrb.isAttachedToWindow && floatingBotOrb.visibility == View.VISIBLE) {
                                 floatingBotOrb.animate().scaleX(1f).scaleY(1f)
                                     .setDuration(1100L).start()
                             }
                         }.start()
+                    uiHandler.postDelayed(this, 3500L)
                 }
-                uiHandler.postDelayed(this, 3500L)
             }
         }
         uiHandler.postDelayed(botBreathRunnable!!, 2000L)
@@ -3581,79 +3786,127 @@ class MainActivity : Activity() {
         refreshRequested = true
         liveSnapshotGeneration++
         liveSnapshotAt = 0L
-        if (!screenResumed || refreshPosted || isDestroyed) return
-        refreshPosted = true
-        uiHandler.post {
+        if (!screenResumed || isDestroyed) return
+        val tabChanged = lastRenderedTab.isNotEmpty() && lastRenderedTab != activeTab
+        val elapsed = SystemClock.uptimeMillis() - lastRefreshExecutedAtMs
+        val targetDelayMs = when {
+            tabChanged -> 0L
+            elapsed >= 100L -> 16L
+            else -> (100L - elapsed).coerceIn(16L, 100L)
+        }
+        if (tabChanged) {
+            uiHandler.removeCallbacks(coalescedRefreshRunnable)
             refreshPosted = false
-            if (!screenResumed || isDestroyed || !refreshRequested) return@post
-            refreshRequested = false
-            try {
-                renderCurrentUi()
-            } catch (t: Throwable) {
-                Log.e("MainActivity", "Error in renderCurrentUi: ${t.message}", t)
+        }
+        if (!refreshPosted) {
+            refreshPosted = true
+            if (targetDelayMs == 0L) {
+                uiHandler.post(coalescedRefreshRunnable)
+            } else {
+                uiHandler.postDelayed(coalescedRefreshRunnable, targetDelayMs)
             }
         }
     }
 
-    private fun renderCurrentUi() {
-        val date = db.nowDate()
-        val st = db.getDayState(date, isDevMode)
-        val score = st.optInt("score", 0)
-        val prevScore = lastScore
+    private fun markFirstInteractiveFrameRenderedOnce() {
+        if (!firstInteractiveFrameMarked.compareAndSet(false, true)) return
+        val targetView = window?.decorView ?: rootFrame
+        targetView.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (targetView.viewTreeObserver.isAlive) {
+                    targetView.viewTreeObserver.removeOnPreDrawListener(this)
+                }
+                StartupStageCoordinator.markFirstInteractiveFrameRendered(this@MainActivity)
+                return true
+            }
+        })
+        targetView.post {
+            StartupStageCoordinator.markFirstInteractiveFrameRendered(this@MainActivity)
+        }
+    }
+
+    private fun renderStage2ShellOrCached() {
+        if (activeTab == "FOCUS" || activeTab == "FOCUS_SESSION") {
+            activeTab = "HOME"
+        }
+        val targetTab = activeTab
         val prevRenderedTab = lastRenderedTab
-        val isSameTab = (prevRenderedTab == activeTab)
+        lastRenderedTab = targetTab
+        updateHeaderAndChrome(targetTab, synced = null, score = lastScore.coerceAtLeast(0))
+        contentContainer.removeAllViews()
+        val sidePadDp = getResponsiveSidePaddingDp()
+        contentContainer.setPadding(dp(sidePadDp), dp(6), dp(sidePadDp), dp(112))
+
+        val cacheKey = "tab_snap:$targetTab:$isDevMode:$isAdminMode"
+        val cachedSnap = ScreenStateCacheManager.shared.getCachedPayload<TabRenderSnapshot>(cacheKey)?.payload
+        if (cachedSnap != null) {
+            bindTabSnapshot(cachedSnap, prevRenderedTab = prevRenderedTab, isSameTab = false, savedScrollY = 0)
+        } else {
+            contentContainer.addView(
+                MainActivityNavBudgetHooks.buildLoadingSkeletonView(
+                    context = this,
+                    sectionTitle = "Loading ${tabDisplayTitle(targetTab)}…",
+                    placeholderRowCount = 3
+                )
+            )
+            applyFrontendTypography(contentContainer)
+        }
+        hydrateTabSnapshotAsync(targetTab, prevRenderedTab = prevRenderedTab, isSameTab = false, savedScrollY = 0, forceRebuild = false)
+    }
+
+    private fun tabDisplayTitle(tab: String): String = when (tab) {
+        "HOME" -> "Overview"
+        "CHALLENGES", "TIMELINE" -> "Tasks & Routine"
+        "HEALTH", "DIET" -> "Diet & Health"
+        "REWARDS" -> "Rewards"
+        "TRANSACTIONS", "HISTORY" -> "Points & History"
+        "PROFILE", "SETTINGS", "DEVICES", "ADMIN" -> "Settings"
+        else -> "Overview"
+    }
+
+    private fun updateHeaderAndChrome(targetTab: String, synced: Boolean?, score: Int) {
+        headerScoreCapsule.text = "⚡ $score / 100"
+        headerScoreCapsule.setTextColor(Color.parseColor(scoreColor(score)))
+        if (synced != null && ::headerSyncDot.isInitialized) {
+            headerSyncDot.background = surfaceBg(if (synced) CLR_GREEN else CLR_AMBER, 99)
+        }
+        headerTitleLabel?.text = tabDisplayTitle(targetTab)
+        headerSubLabel?.text = if (isAdminMode) "ADMIN ACTIVE" else if (isDevMode) "DEV ACTIVE" else "STRICT ACTIVE"
+        tropicalBackdrop?.applyScene(sceneForActiveTab())
+        refreshHeaderThemeColors()
+        updateNavStyle()
+        rootFrame.setBackgroundColor(Color.parseColor(CLR_BG))
+    }
+
+    private fun renderCurrentUi(forceRebuild: Boolean = false) {
+        lastRefreshExecutedAtMs = SystemClock.uptimeMillis()
+        if (activeTab == "FOCUS" || activeTab == "FOCUS_SESSION") {
+            activeTab = "HOME"
+        }
+        val targetTab = activeTab
+        val prevRenderedTab = lastRenderedTab
+        val isSameTab = (prevRenderedTab == targetTab)
         val savedScrollY = if (::contentScroll.isInitialized) contentScroll.scrollY else 0
-        lastRenderedTab = activeTab
-        lastScore = score
+        lastRenderedTab = targetTab
+
         MainActivityNavBudgetHooks.onBeforeTabSwitch(
             context = this,
             fromTab = prevRenderedTab,
-            toTab = activeTab,
+            toTab = targetTab,
             scrollView = if (::contentScroll.isInitialized) contentScroll else null,
             hasCachedData = true,
             onRetry = { refreshUi() }
         )
 
-        // Update floating score capsule
-        headerScoreCapsule.text = "⚡ $score / 100"
-        headerScoreCapsule.setTextColor(Color.parseColor(scoreColor(score)))
-
-        // Sync dot color
-        val synced = st.optString("sync_status", "").contains("SYNCED")
-        if (::headerSyncDot.isInitialized) {
-            headerSyncDot.background = surfaceBg(if (synced) CLR_GREEN else CLR_AMBER, 99)
-        }
-
-        if (activeTab == "FOCUS" || activeTab == "FOCUS_SESSION") {
-            activeTab = "HOME"
-        }
-
-        // Update top header title, subtitle, and live streak pill
-        headerTitleLabel?.text = when (activeTab) {
-            "HOME" -> "Overview"
-            "CHALLENGES", "TIMELINE" -> "Tasks & Routine"
-            "HEALTH", "DIET" -> "Diet & Health"
-            "REWARDS" -> "Rewards"
-            "TRANSACTIONS", "HISTORY" -> "Points & History"
-            "PROFILE", "SETTINGS", "DEVICES", "ADMIN" -> "Settings"
-            else -> "Overview"
-        }
-        headerSubLabel?.text = if (isAdminMode) "ADMIN ACTIVE" else if (isDevMode) "DEV ACTIVE" else "STRICT ACTIVE"
-
-        tropicalBackdrop?.applyScene(sceneForActiveTab())
-        refreshHeaderThemeColors()
-        updateNavStyle()
-        rootFrame.setBackgroundColor(Color.parseColor(CLR_BG))
-        accInterruptionCountdownTv = null
-        accInterruptionSubtitleTv = null
-        accInterruptionTelemetryTv = null
-        cachedHomeActivities = null
-        contentContainer.removeAllViews()
+        updateHeaderAndChrome(targetTab, synced = null, score = lastScore.coerceAtLeast(0))
 
         val sidePadDp = getResponsiveSidePaddingDp()
         contentContainer.setPadding(dp(sidePadDp), dp(6), dp(sidePadDp), dp(112))
 
         if (isSchedulePendingRestricted) {
+            activeTabRenderGeneration.incrementAndGet()
+            lastRenderedContentSignature = ""
+            contentContainer.removeAllViews()
             headerTitleLabel?.text = "SCHEDULE PENDING"
             headerSubLabel?.text = "DEADLINE OVERDUE"
             renderTodaySchedulePendingScreen()
@@ -3663,33 +3916,208 @@ class MainActivity : Activity() {
             return
         }
 
+        if (targetTab == "HEALTH" || targetTab == "DIET") {
+            activeTabRenderGeneration.incrementAndGet()
+            val alreadyAttached = isSameTab && !forceRebuild &&
+                contentContainer.findViewWithTag<View>("diet_health_dashboard_root") != null
+            if (!alreadyAttached) {
+                lastRenderedContentSignature = ""
+                contentContainer.removeAllViews()
+                buildPrimarySectionSubNav()?.let { contentContainer.addView(it) }
+                renderHealthTab()
+                MainActivityNavBudgetHooks.attachLiveBudgetBanner(
+                    context = this,
+                    container = contentContainer,
+                    destination = targetTab,
+                    onRetry = { refreshUi() }
+                )
+                MainActivityNavBudgetHooks.onAfterTabRendered(
+                    destination = targetTab,
+                    isSameTab = isSameTab,
+                    savedSameTabScrollY = savedScrollY,
+                    scrollView = if (::contentScroll.isInitialized) contentScroll else null,
+                    markLocalRenderComplete = true
+                )
+                applyFrontendTypography(contentContainer)
+            }
+            updateGeminiHelpOverlayState()
+            geminiFloatingHelpButton?.bringToFront()
+            if (!isSameTab) {
+                contentScroll.scrollTo(0, 0)
+                NavigationTransitions.animateTabSwap(
+                    container = contentContainer,
+                    previousTab = prevRenderedTab,
+                    nextTab = targetTab,
+                    density = resources.displayMetrics.density
+                )
+            }
+            return
+        }
+
+        val cacheKey = "tab_snap:$targetTab:$isDevMode:$isAdminMode"
+        val cachedSnap = ScreenStateCacheManager.shared.getCachedPayload<TabRenderSnapshot>(cacheKey)?.payload
+        if (!isSameTab || forceRebuild) {
+            lastRenderedContentSignature = ""
+            contentContainer.removeAllViews()
+            if (cachedSnap != null) {
+                bindTabSnapshot(cachedSnap, prevRenderedTab = prevRenderedTab, isSameTab = isSameTab, savedScrollY = savedScrollY)
+            } else {
+                contentContainer.addView(
+                    MainActivityNavBudgetHooks.buildLoadingSkeletonView(
+                        context = this,
+                        sectionTitle = "Loading ${tabDisplayTitle(targetTab)}…",
+                        placeholderRowCount = 3
+                    )
+                )
+                applyFrontendTypography(contentContainer)
+            }
+        }
+
+        hydrateTabSnapshotAsync(
+            targetTab = targetTab,
+            prevRenderedTab = prevRenderedTab,
+            isSameTab = isSameTab,
+            savedScrollY = savedScrollY,
+            forceRebuild = forceRebuild
+        )
+    }
+
+    private fun hydrateTabSnapshotAsync(
+        targetTab: String,
+        prevRenderedTab: String,
+        isSameTab: Boolean,
+        savedScrollY: Int,
+        forceRebuild: Boolean
+    ) {
+        val gen = activeTabRenderGeneration.incrementAndGet()
+        val devSnap = isDevMode
+        val adminSnap = isAdminMode
+        val filterSnap = dailyReportFilter
+        val appCtx = applicationContext
+
+        ResourceAwareTaskCoordinator.executeDbOrUi(
+            taskKey = "ui_tab:$targetTab:$gen",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
+            val freshSnap = runCatching {
+                captureTabSnapshot(appCtx, targetTab, devSnap, adminSnap, filterSnap)
+            }.getOrNull() ?: return@executeDbOrUi
+
+            uiHandler.post {
+                if (isFinishing || isDestroyed || gen != activeTabRenderGeneration.get() || activeTab != targetTab) {
+                    return@post
+                }
+                if (isSchedulePendingRestricted) return@post
+
+                val cacheKey = "tab_snap:$targetTab:$devSnap:$adminSnap"
+                ScreenStateCacheManager.shared.putCachedPayload(cacheKey, freshSnap)
+
+                val prevScore = lastScore
+                lastScore = freshSnap.score
+                val synced = freshSnap.dayState.optString("sync_status", "").contains("SYNCED", ignoreCase = true)
+                updateHeaderAndChrome(targetTab, synced = synced, score = freshSnap.score)
+
+                val hasSkeleton = contentContainer.findViewWithTag<View>("sr_loading_skeleton") != null
+                val needsBodyRebuild = forceRebuild || hasSkeleton ||
+                    freshSnap.signature != lastRenderedContentSignature ||
+                    contentContainer.childCount == 0
+
+                if (needsBodyRebuild) {
+                    val effectiveSavedScroll = if (isSameTab && ::contentScroll.isInitialized) contentScroll.scrollY else savedScrollY
+                    bindTabSnapshot(
+                        snap = freshSnap,
+                        prevRenderedTab = prevRenderedTab,
+                        isSameTab = isSameTab || !hasSkeleton,
+                        savedScrollY = effectiveSavedScroll
+                    )
+                } else {
+                    MainActivityNavBudgetHooks.onAfterTabRendered(
+                        destination = targetTab,
+                        isSameTab = true,
+                        savedSameTabScrollY = if (::contentScroll.isInitialized) contentScroll.scrollY else savedScrollY,
+                        scrollView = if (::contentScroll.isInitialized) contentScroll else null,
+                        markLocalRenderComplete = true
+                    )
+                }
+                applyScoreEffectsAndStrictBot(freshSnap, prevScore)
+                markFirstInteractiveFrameRenderedOnce()
+            }
+        }
+    }
+
+    private fun applyScoreEffectsAndStrictBot(snap: TabRenderSnapshot, prevScore: Int) {
+        val score = snap.score
+        if (prevScore >= 0 && score != prevScore) {
+            val delta = score - prevScore
+            val crossed80 = prevScore < 80 && score >= 80
+            showFloatingPoints(delta)
+            if (::scoreArcView.isInitialized) {
+                scoreArcView.animateTo(score.toFloat()) {
+                    if (crossed80) triggerRewardUnlockAnimation()
+                }
+                animateScoreLabelTo(prevScore, score)
+            }
+            haptic(if (delta > 0) 1 else 3)
+        } else if (::scoreArcView.isInitialized) {
+            scoreArcView.animProgress = score.toFloat()
+            scoreArcView.targetProgress = score.toFloat()
+            scoreArcView.invalidate()
+        }
+        if (::strictBotChat.isInitialized) {
+            val wake = db.getWakeUpFlowStatus(snap.date, false)
+            strictBotChat.onApplicationStateChanged(
+                "${snap.date}:$score:${snap.dayState.optString("sync_status")}:${wake.optString("status")}:${wake.optBoolean("all_completed")}:${snap.lastSyncTime}"
+            )
+        }
+    }
+
+    private fun bindTabSnapshot(
+        snap: TabRenderSnapshot,
+        prevRenderedTab: String,
+        isSameTab: Boolean,
+        savedScrollY: Int
+    ) {
+        accInterruptionCountdownTv = null
+        accInterruptionSubtitleTv = null
+        accInterruptionTelemetryTv = null
+        cachedHomeActivities = null
+        contentContainer.removeAllViews()
+
+        lastObservedDate = snap.date
+        if (snap.timezone.isNotBlank()) {
+            liveTimezone = snap.timezone
+            runCatching { clockCalendar.timeZone = java.util.TimeZone.getTimeZone(snap.timezone) }
+        }
+
         buildPrimarySectionSubNav()?.let { contentContainer.addView(it) }
 
-        when (activeTab) {
-            "HOME"                -> renderHomeTab(st, score)
-            "CHALLENGES"          -> renderScheduleTasksTab(st, score)
-            "HEALTH", "DIET"      -> renderHealthTab()
-            "TIMELINE"            -> renderTimelineTab(st, score)
-            "REWARDS"             -> renderRewardsTab(st, score)
-            "PROFILE", "SETTINGS", "DEVICES", "ADMIN" -> renderUnifiedSettingsTab(st, score)
-            "TRANSACTIONS", "HISTORY" -> renderTransactionsTab(st, score)
-            else                  -> renderHomeTab(st, score)
+        when (snap.tab) {
+            "HOME" -> renderHomeTab(snap.dayState, snap.score, snap)
+            "CHALLENGES" -> renderScheduleTasksTab(snap.dayState, snap.score, snap)
+            "HEALTH", "DIET" -> renderHealthTab()
+            "TIMELINE" -> renderTimelineTab(snap.dayState, snap.score, snap)
+            "REWARDS" -> renderRewardsTab(snap.dayState, snap.score, snap)
+            "PROFILE", "SETTINGS", "DEVICES", "ADMIN" -> renderUnifiedSettingsTab(snap.dayState, snap.score, snap)
+            "TRANSACTIONS", "HISTORY" -> renderTransactionsTab(snap.dayState, snap.score)
+            else -> renderHomeTab(snap.dayState, snap.score, snap)
         }
+        lastRenderedContentSignature = snap.signature
+
         MainActivityNavBudgetHooks.attachLiveBudgetBanner(
             context = this,
             container = contentContainer,
-            destination = activeTab,
+            destination = snap.tab,
             onRetry = { refreshUi() }
         )
         MainActivityNavBudgetHooks.onAfterTabRendered(
-            destination = activeTab,
+            destination = snap.tab,
             isSameTab = isSameTab,
             savedSameTabScrollY = savedScrollY,
             scrollView = if (::contentScroll.isInitialized) contentScroll else null,
             markLocalRenderComplete = true
         )
         updateGeminiHelpOverlayState()
-        if (activeTab == "HOME") {
+        if (snap.tab == "HOME") {
             val tp = EverydayTropicalTheme.palette(this)
             val dashboardBugRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -3714,26 +4142,7 @@ class MainActivity : Activity() {
         updateGeminiHelpOverlayState()
         geminiFloatingHelpButton?.bringToFront()
 
-        // Detect score change for animations after views are attached
-        if (prevScore >= 0 && score != prevScore) {
-            val delta = score - prevScore
-            val crossed80 = prevScore < 80 && score >= 80
-            showFloatingPoints(delta)
-            if (::scoreArcView.isInitialized) {
-                scoreArcView.animateTo(score.toFloat()) {
-                    if (crossed80) triggerRewardUnlockAnimation()
-                }
-                animateScoreLabelTo(prevScore, score)
-            }
-            haptic(if (delta > 0) 1 else 3)
-        } else if (::scoreArcView.isInitialized) {
-            scoreArcView.animProgress = score.toFloat()
-            scoreArcView.targetProgress = score.toFloat()
-            scoreArcView.invalidate()
-        }
-
         if (isSameTab) {
-            // Seamless in-place update: preserve scroll position and never flash alpha to 0
             contentContainer.alpha = 1f
             contentContainer.translationX = 0f
             contentContainer.translationY = 0f
@@ -3744,13 +4153,236 @@ class MainActivity : Activity() {
             NavigationTransitions.animateTabSwap(
                 container = contentContainer,
                 previousTab = prevRenderedTab,
-                nextTab = activeTab,
+                nextTab = snap.tab,
                 density = resources.displayMetrics.density
             )
         }
-        if (::strictBotChat.isInitialized) {
-            val wake = db.getWakeUpFlowStatus(date, false)
-            strictBotChat.onApplicationStateChanged("$date:$score:${st.optString("sync_status")}:${wake.optString("status")}:${wake.optBoolean("all_completed")}:${db.getDailyRoutineGate(date)}:${db.getConfigValue("last_sync_time", "")}")
+    }
+
+    private fun captureTabSnapshot(
+        appCtx: Context,
+        targetTab: String,
+        devModeSnap: Boolean,
+        adminModeSnap: Boolean,
+        filterKey: String
+    ): TabRenderSnapshot {
+        val date = db.nowDate()
+        val timezone = db.scheduleTimezone()
+        val nowMs = db.authoritativeNowMs()
+        val st = db.getDayState(date, devModeSnap)
+        val score = st.optInt("score", 0)
+        val lastSyncTime = db.getConfigValue("last_sync_time", "").ifBlank { "Not synced yet" }
+
+        return when (targetTab) {
+            "HOME" -> {
+                val hasUsage = StrictSessionUsageMonitor.hasUsagePermission(appCtx)
+                val reg = db.getDeviceRegistration()
+                val isRegistered = db.isDeviceRegistered()
+                val pairingStatus = db.getConfigValue("pairing_status", if (isRegistered) "REGISTERED" else "OFFLINE")
+                val iosDeviceName = db.getConfigValue("ios_device_name", "").trim()
+                val iosStatus = db.getConfigValue("ios_media_status", "").trim()
+                    .ifBlank { db.getConfigValue("ios_status", "").trim() }
+                val homePipelineRecords = runCatching { EvidencePipelineRepository.getAllRecords(appCtx) }.getOrDefault(emptyList())
+                val wakeWindowOpenNow = db.isWakeUpWindowOpen()
+                val heroWindowStatus = computeHeroWindowStatus(date, nowMs)
+                val offSnap = runCatching { AccessibilityOffCounter.getSnapshot(appCtx) }.getOrNull()
+                val accReminderDecision = AccessibilityPermissionReminderManager.getCurrentDecision(appCtx)
+                val accStatus = AccessibilityGraceManager.getUiStatus(appCtx)
+                val cachedOverview = CoinsMarketplaceManager.getCachedOverview(appCtx)
+                val savedPlaces = VerifiedPlacesManager.getSavedPlaces(appCtx)
+                val hasLocPerm = VerifiedPlacesManager.hasLocationPermission(appCtx)
+                val pendingPlacesSync = VerifiedPlacesManager.pendingSyncCount(appCtx)
+                val lastVerObj = VerifiedPlacesManager.getLastVerificationSummary(appCtx)
+                val nowElapsedForPass = SystemClock.elapsedRealtime()
+                val nowWallForPass = System.currentTimeMillis()
+                val collegePass = CollegeMusicPassManager.getOrRolloverTodayPass(
+                    context = appCtx,
+                    nowWallMs = nowWallForPass,
+                    nowElapsedMs = nowElapsedForPass
+                )
+                val collegeMusicUi = runCatching {
+                    CollegeMusicPassManager.getUiState(appCtx, nowWallForPass, nowElapsedForPass)
+                }.getOrNull()
+                val collegeCheckpointSnap = runCatching {
+                    CollegeCheckpointManager.getStatusSnapshot(appCtx, date, nowMs)
+                }.getOrNull()
+                val allActivities = db.getDailyActivities(date)
+                val countdown = db.getCurrentCountdownState(date, setOf("HOURLY"))
+                val hydrationSummary = HydrationManager.getDailySummary(appCtx)
+                val isFamActive = FamilyModeManager.isFamilyModeActive(appCtx)
+                val famSession = FamilyModeManager.getCurrentSession(appCtx)
+                val famRemMs = if (famSession != null) FamilyModeRules.remainingMs(famSession, nowWallForPass) else 0L
+                val gymRoutineObj = runCatching { GymRoutineClient.routine(db) }.getOrNull()
+                val remoteLocks = db.getRemoteAppLocks()
+                val earlySleepReward = db.evaluateAndSyncEarlySleepReward(date, devModeSnap)
+                val pendingCloudQueue = runCatching { db.getPendingCloudSyncQueue(50).size }.getOrDefault(0)
+                val pendingProofsList = runCatching { db.getPendingProofs() }.getOrDefault(emptyList())
+                val lastSyncError = db.getConfigValue("last_sync_error", "").trim().takeIf { it.isNotBlank() }
+
+                val sig = buildString {
+                    append("HOME|").append(date).append('|').append(score).append('|').append(devModeSnap).append('|')
+                    append(adminModeSnap).append('|').append(st.optString("sync_status")).append('|')
+                    append(st.optInt("wakeup_camera")).append(st.optInt("wakeup_bt")).append(st.optInt("wakeup_track")).append('|')
+                    append(st.optString("bath_status")).append('|').append(st.optString("gym_status")).append('|')
+                    append(st.optInt("hourly_completed")).append('|').append(allActivities.size).append(':')
+                    allActivities.forEach { append(it.activityId).append(':').append(it.status).append(':').append(it.scheduleVersion).append(',') }
+                    append('|').append(countdown.activityId).append(':').append(countdown.state).append(':').append(countdown.hasActiveWindow)
+                    append('|').append(homePipelineRecords.size).append(':').append(homePipelineRecords.count { it.hasActiveWork })
+                    append('|').append(accReminderDecision.state.name).append(':').append(accStatus.isInterrupted)
+                    append('|').append(offSnap?.disabledToday).append(':').append(offSnap?.isActive)
+                    append('|').append(hydrationSummary.acceptedChecks).append(':').append(hydrationSummary.pointsEarnedToday)
+                    append('|').append(pendingCloudQueue).append(':').append(pendingProofsList.size).append('|').append(lastSyncTime)
+                    append('|').append(cachedOverview.optJSONObject("wallet")?.optInt("available_coins", -1))
+                    append('|').append(collegeMusicUi?.pass?.state?.name).append('|').append(savedPlaces.size).append(':').append(pendingPlacesSync)
+                    append('|').append(homeLocationChecking).append(':').append(collegeLocationChecking).append(':').append(collegePlaceSyncRetrying)
+                    append('|').append(homeLastLocationFix?.status?.name).append(':').append(collegeLastLocationFix?.status?.name)
+                    append('|').append(AndroidStrictMonitoringService.isServiceRunning).append(':').append(AndroidStrictMonitoringService.currentMonitoringState)
+                    append('|').append(isFamActive).append('|').append(earlySleepReward.optString("status"))
+                }
+                TabRenderSnapshot(
+                    tab = targetTab,
+                    date = date,
+                    isDevMode = devModeSnap,
+                    isAdminMode = adminModeSnap,
+                    dayState = st,
+                    score = score,
+                    signature = sig,
+                    allActivities = allActivities,
+                    countdown = countdown,
+                    hydrationSummary = hydrationSummary,
+                    homePipelineRecords = homePipelineRecords,
+                    savedPlaces = savedPlaces,
+                    hasLocPerm = hasLocPerm,
+                    pendingPlacesSync = pendingPlacesSync,
+                    lastVerObj = lastVerObj,
+                    collegePass = collegePass,
+                    collegeMusicUi = collegeMusicUi,
+                    collegeCheckpointSnap = collegeCheckpointSnap,
+                    remoteLocks = remoteLocks,
+                    earlySleepReward = earlySleepReward,
+                    lastSyncTime = lastSyncTime,
+                    pendingCloudQueue = pendingCloudQueue,
+                    pendingProofsList = pendingProofsList,
+                    lastSyncError = lastSyncError,
+                    isRegistered = isRegistered,
+                    reg = reg,
+                    pairingStatus = pairingStatus,
+                    iosDeviceName = iosDeviceName,
+                    iosStatus = iosStatus,
+                    hasUsage = hasUsage,
+                    isFamActive = isFamActive,
+                    famRemMs = famRemMs,
+                    gymRoutineObj = gymRoutineObj,
+                    offSnap = offSnap,
+                    accReminderDecision = accReminderDecision,
+                    accStatus = accStatus,
+                    cachedOverview = cachedOverview,
+                    wakeWindowOpenNow = wakeWindowOpenNow,
+                    heroWindowStatus = heroWindowStatus,
+                    timezone = timezone,
+                    authoritativeNowMs = nowMs
+                )
+            }
+            "CHALLENGES" -> {
+                val schedSnap = ScheduleTasksUi.captureSnapshot(
+                    context = this,
+                    db = db,
+                    st = st,
+                    score = score,
+                    isDevMode = devModeSnap,
+                    currentFilterKey = filterKey,
+                    windowClock24h = { iso -> windowClock(iso) },
+                    windowClock12h = { iso -> windowClock12h(iso) }
+                )
+                val sig = "CHALLENGES|$date|$score|$devModeSnap|$filterKey|${schedSnap.timeline.size}:${schedSnap.timeline.joinToString(",") { "${it.activityId}:${it.status}" }}|$lastSyncTime"
+                TabRenderSnapshot(
+                    tab = targetTab,
+                    date = date,
+                    isDevMode = devModeSnap,
+                    isAdminMode = adminModeSnap,
+                    dayState = st,
+                    score = score,
+                    signature = sig,
+                    lastSyncTime = lastSyncTime,
+                    timezone = timezone,
+                    authoritativeNowMs = nowMs,
+                    scheduleSnapshot = schedSnap
+                )
+            }
+            "REWARDS" -> {
+                val rewSnap = RewardsDashboardUi.captureSnapshot(this, db, st, score, adminModeSnap, devModeSnap)
+                val sig = "REWARDS|$date|$score|$devModeSnap|$adminModeSnap|${rewSnap.coinsHero.availableCoins}|${rewSnap.gymMode.heartsRemaining}|${rewSnap.rewardEligibility.statusBadge}|${rewSnap.purchases.size}|$lastSyncTime"
+                TabRenderSnapshot(
+                    tab = targetTab,
+                    date = date,
+                    isDevMode = devModeSnap,
+                    isAdminMode = adminModeSnap,
+                    dayState = st,
+                    score = score,
+                    signature = sig,
+                    lastSyncTime = lastSyncTime,
+                    timezone = timezone,
+                    authoritativeNowMs = nowMs,
+                    rewardsSnapshot = rewSnap
+                )
+            }
+            "TIMELINE" -> {
+                val events = db.getScoreEvents(date, devModeSnap)
+                val sig = "TIMELINE|$date|$score|$devModeSnap|${events.length()}|$lastSyncTime"
+                TabRenderSnapshot(
+                    tab = targetTab,
+                    date = date,
+                    isDevMode = devModeSnap,
+                    isAdminMode = adminModeSnap,
+                    dayState = st,
+                    score = score,
+                    signature = sig,
+                    lastSyncTime = lastSyncTime,
+                    timezone = timezone,
+                    authoritativeNowMs = nowMs,
+                    scoreEvents = events
+                )
+            }
+            "PROFILE", "SETTINGS", "DEVICES", "ADMIN" -> {
+                val devPairingSnap = DevicesPairingUi.captureSnapshot(this, db, st)
+                val strictActive = AndroidStrictMonitoringService.isServiceRunning || db.isStrictSessionActive()
+                val familyActive = runCatching { FamilyModeManager.isFamilyModeActive(appCtx) }.getOrDefault(false)
+                val appMonitorStatus = TargetAppMonitoringPolicy.monitoringStatus(appCtx)
+                val settingsSnap = buildSettingsHubSnapshot(st, score, date, devModeSnap, adminModeSnap)
+                val sig = "SETTINGS|$targetTab|$date|$score|$devModeSnap|$adminModeSnap|$strictActive|$familyActive|$appMonitorStatus|${devPairingSnap.overview.connectionStatus}|${settingsSnap.permissionsGranted}/${settingsSnap.permissionsTotal}|$lastSyncTime"
+                TabRenderSnapshot(
+                    tab = targetTab,
+                    date = date,
+                    isDevMode = devModeSnap,
+                    isAdminMode = adminModeSnap,
+                    dayState = st,
+                    score = score,
+                    signature = sig,
+                    lastSyncTime = lastSyncTime,
+                    timezone = timezone,
+                    authoritativeNowMs = nowMs,
+                    devicesSnapshot = devPairingSnap,
+                    settingsSnapshot = settingsSnap,
+                    strictActive = strictActive,
+                    familyActive = familyActive,
+                    appMonitorStatus = appMonitorStatus
+                )
+            }
+            else -> {
+                val sig = "$targetTab|$date|$score|$devModeSnap|$adminModeSnap|${st.optString("sync_status")}|$lastSyncTime"
+                TabRenderSnapshot(
+                    tab = targetTab,
+                    date = date,
+                    isDevMode = devModeSnap,
+                    isAdminMode = adminModeSnap,
+                    dayState = st,
+                    score = score,
+                    signature = sig,
+                    lastSyncTime = lastSyncTime,
+                    timezone = timezone,
+                    authoritativeNowMs = nowMs
+                )
+            }
         }
     }
 
@@ -4618,7 +5250,7 @@ class MainActivity : Activity() {
         return String.format(Locale.US, "%02d:%02d:%02d", hrs, mins, secs)
     }
 
-    private fun renderHomeTab(st: org.json.JSONObject, score: Int) {
+    private fun renderHomeTab(st: org.json.JSONObject, score: Int, snap: TabRenderSnapshot? = null) {
         // Clear stale view references from prior renders
         telemetryTimeLabel = null
         telemetry24hLabel = null
@@ -4629,7 +5261,7 @@ class MainActivity : Activity() {
         accInterruptionTelemetryTv = null
 
         val p = EverydayTropicalTheme.palette(this)
-        val todayDateStr = db.nowDate()
+        val todayDateStr = snap?.date ?: db.nowDate()
         val isTablet = isWideLayout()
 
         val camOk   = st.optInt("wakeup_camera") == 1
@@ -4643,8 +5275,8 @@ class MainActivity : Activity() {
         val syncStatusStr = st.optString("sync_status", "PENDING SYNC")
         val isSynced = syncStatusStr.contains("SYNCED", ignoreCase = true)
 
-        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone(db.scheduleTimezone())).apply {
-            timeInMillis = db.authoritativeNowMs()
+        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone(snap?.timezone ?: db.scheduleTimezone())).apply {
+            timeInMillis = snap?.authoritativeNowMs ?: db.authoritativeNowMs()
         }
         val greetHour = cal.get(Calendar.HOUR_OF_DAY)
         val greeting = when {
@@ -4668,21 +5300,21 @@ class MainActivity : Activity() {
             "○ IDLE", "", "OFF"
         )
         val sessionId = AndroidStrictMonitoringService.currentSessionId
-        val hasUsage = StrictSessionUsageMonitor.hasUsagePermission(this)
-        val reg = db.getDeviceRegistration()
-        val isRegistered = db.isDeviceRegistered()
-        val pairingStatus = db.getConfigValue("pairing_status", if (isRegistered) "REGISTERED" else "OFFLINE")
+        val hasUsage = snap?.hasUsage ?: StrictSessionUsageMonitor.hasUsagePermission(this)
+        val reg = snap?.reg ?: db.getDeviceRegistration()
+        val isRegistered = snap?.isRegistered ?: db.isDeviceRegistered()
+        val pairingStatus = snap?.pairingStatus ?: db.getConfigValue("pairing_status", if (isRegistered) "REGISTERED" else "OFFLINE")
         val isLanOn = HardwareDeviceVerifier.isNetworkOrWifiAvailable(this)
         val windowsOnline = isRegistered && (pairingStatus.equals("ONLINE", ignoreCase = true) || isLanOn || isDevMode)
         val windowsPcName = reg?.optString("paired_pc_name")?.takeIf { it.isNotBlank() } ?: "Windows PC"
-        val iosDeviceName = db.getConfigValue("ios_device_name", "").trim()
-        val iosStatus = db.getConfigValue("ios_media_status", "").trim()
+        val iosDeviceName = snap?.iosDeviceName ?: db.getConfigValue("ios_device_name", "").trim()
+        val iosStatus = snap?.iosStatus ?: db.getConfigValue("ios_media_status", "").trim()
             .ifBlank { db.getConfigValue("ios_status", "").trim() }
 
         // ════════════════════════════════════════════════════════
         // 1. HERO SECTION — TROPICAL ENTRANCE
         // ════════════════════════════════════════════════════════
-        val homePipelineRecords = runCatching { EvidencePipelineRepository.getAllRecords(this) }.getOrDefault(emptyList())
+        val homePipelineRecords = snap?.homePipelineRecords ?: runCatching { EvidencePipelineRepository.getAllRecords(this) }.getOrDefault(emptyList())
         val homeActivePipeline = homePipelineRecords.filter { it.hasActiveWork }
         val homeFailedPipeline = homeActivePipeline.filter {
             it.retryRequired || it.failureKind != UploadFailureKind.NONE ||
@@ -4695,10 +5327,10 @@ class MainActivity : Activity() {
                     it.submissionId.startsWith("wk_sub_")
                 )
         }
-        val wakeWindowOpenNow = db.isWakeUpWindowOpen()
+        val wakeWindowOpenNow = snap?.wakeWindowOpenNow ?: db.isWakeUpWindowOpen()
         val (routineStatusLabel, routineStatusTone) = when {
             isStrictSessionActive -> "Strict Active" to TropicalDesignComponents.BadgeTone.GOLD
-            FamilyModeManager.isFamilyModeActive(this) -> "Family Time" to TropicalDesignComponents.BadgeTone.SUCCESS
+            (snap?.isFamActive ?: FamilyModeManager.isFamilyModeActive(this)) -> "Family Time" to TropicalDesignComponents.BadgeTone.SUCCESS
             homeWakePipeline != null && !camOk -> {
                 val isWakeFail = homeWakePipeline.retryRequired || homeWakePipeline.failureKind != UploadFailureKind.NONE
                 if (isWakeFail) {
@@ -4713,7 +5345,7 @@ class MainActivity : Activity() {
             else -> "Routine Active" to TropicalDesignComponents.BadgeTone.SUCCESS
         }
 
-        val heroWindowStatus = computeHeroWindowStatus(todayDateStr, db.authoritativeNowMs())
+        val heroWindowStatus = snap?.heroWindowStatus ?: computeHeroWindowStatus(todayDateStr, db.authoritativeNowMs())
 
         val heroHandles = HomeDashboardUi.buildHeroSection(
             context = this,
@@ -4742,7 +5374,7 @@ class MainActivity : Activity() {
 
         // 1B. ACCESSIBILITY OFF COUNTER CARD (POSITIVE-ONLY, ZERO PENALTIES)
         runCatching {
-            val offSnap = AccessibilityOffCounter.getSnapshot(this)
+            val offSnap = snap?.offSnap ?: AccessibilityOffCounter.getSnapshot(this)
             val offCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 val pad = dp(14)
@@ -4922,7 +5554,7 @@ class MainActivity : Activity() {
         homeStrictSessionTimerTv = strictHandles.timerTv
         contentContainer.addView(strictHandles.view)
 
-        val accReminderDecision = AccessibilityPermissionReminderManager.getCurrentDecision(this)
+        val accReminderDecision = snap?.accReminderDecision ?: AccessibilityPermissionReminderManager.getCurrentDecision(this)
         contentContainer.addView(
             AccessibilityPermissionFlashCardUi.buildDashboardStatusCard(
                 context = this,
@@ -4954,7 +5586,7 @@ class MainActivity : Activity() {
         }
 
         // Preserved Accessibility Interruption Countdown Banner (only when interrupted)
-        val accStatus = AccessibilityGraceManager.getUiStatus(this)
+        val accStatus = snap?.accStatus ?: AccessibilityGraceManager.getUiStatus(this)
         if (accStatus.isInterrupted) {
             val bannerCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -5060,7 +5692,7 @@ class MainActivity : Activity() {
         // ════════════════════════════════════════════════════════
         // 3. DAILY PROGRESS OVERVIEW — POINTS TODAY & AVAILABLE COINS
         // ════════════════════════════════════════════════════════
-        val cachedOverview = CoinsMarketplaceManager.getCachedOverview(this)
+        val cachedOverview = snap?.cachedOverview ?: CoinsMarketplaceManager.getCachedOverview(this)
         val hasCachedWallet = cachedOverview.optJSONObject("wallet") != null
         val cachedWallet = CoinsMarketplaceManager.CoinWallet.fromJson(cachedOverview.optJSONObject("wallet"))
         // Quiet non-blocking marketplace wallet refresh at most once per 60 seconds
@@ -5072,7 +5704,7 @@ class MainActivity : Activity() {
                 if (freshWallet.availableCoins != cachedWallet.availableCoins || !hasCachedWallet) {
                     uiHandler.post {
                         if (!isFinishing && !isDestroyed && activeTab == "HOME") {
-                            renderCurrentUi()
+                            refreshUi()
                         }
                     }
                 }
@@ -5123,10 +5755,10 @@ class MainActivity : Activity() {
         // ════════════════════════════════════════════════════════
         // 3A. COLLEGE ATTENDANCE & MUSIC PASS QUICK VERIFICATION
         // ════════════════════════════════════════════════════════
-        val savedPlaces = VerifiedPlacesManager.getSavedPlaces(this)
-        val hasLocPerm = VerifiedPlacesManager.hasLocationPermission(this)
-        val pendingPlacesSync = VerifiedPlacesManager.pendingSyncCount(this)
-        val lastVerObj = VerifiedPlacesManager.getLastVerificationSummary(this)
+        val savedPlaces = snap?.savedPlaces ?: VerifiedPlacesManager.getSavedPlaces(this)
+        val hasLocPerm = snap?.hasLocPerm ?: VerifiedPlacesManager.hasLocationPermission(this)
+        val pendingPlacesSync = snap?.pendingPlacesSync ?: VerifiedPlacesManager.pendingSyncCount(this)
+        val lastVerObj = snap?.lastVerObj ?: VerifiedPlacesManager.getLastVerificationSummary(this)
         val curFix = homeLastLocationFix
         val curCollegeFix = collegeLastLocationFix
         val registeredCollege = savedPlaces.firstOrNull {
@@ -5134,16 +5766,16 @@ class MainActivity : Activity() {
         }
         val nowElapsedForPass = android.os.SystemClock.elapsedRealtime()
         val nowWallForPass = System.currentTimeMillis()
-        val collegePass = CollegeMusicPassManager.getOrRolloverTodayPass(
+        val collegePass = snap?.collegePass ?: CollegeMusicPassManager.getOrRolloverTodayPass(
             context = this,
             nowWallMs = nowWallForPass,
             nowElapsedMs = nowElapsedForPass
         )
-        val collegeMusicUi = runCatching {
+        val collegeMusicUi = snap?.collegeMusicUi ?: runCatching {
             CollegeMusicPassManager.getUiState(this, nowWallForPass, nowElapsedForPass)
         }.getOrNull()
-        val collegeCheckpointSnap = runCatching {
-            CollegeCheckpointManager.getStatusSnapshot(this, todayDateStr, db.authoritativeNowMs())
+        val collegeCheckpointSnap = snap?.collegeCheckpointSnap ?: runCatching {
+            CollegeCheckpointManager.getStatusSnapshot(this, todayDateStr, snap?.authoritativeNowMs ?: db.authoritativeNowMs())
         }.getOrNull()
 
         contentContainer.addView(
@@ -5461,12 +6093,12 @@ class MainActivity : Activity() {
         // ════════════════════════════════════════════════════════
         // 4. TODAY'S SCHEDULE (FILTERED TO NON-COMPLETED UPCOMING TASKS)
         // ════════════════════════════════════════════════════════
-        val allActivities = db.getDailyActivities(todayDateStr)
+        val allActivities = snap?.allActivities ?: db.getDailyActivities(todayDateStr)
         cachedHomeActivities = allActivities
         val completedStatuses = setOf("VERIFIED", "APPROVED", "COMPLETED", "SKIPPED")
-        val nowMs = db.authoritativeNowMs()
+        val nowMs = snap?.authoritativeNowMs ?: db.authoritativeNowMs()
 
-        val countdown = db.getCurrentCountdownState(todayDateStr, setOf("HOURLY"))
+        val countdown = snap?.countdown ?: db.getCurrentCountdownState(todayDateStr, setOf("HOURLY"))
         val isWakeUpCountdown = countdown.type.equals("WAKE_UP", ignoreCase = true) ||
             countdown.activityId?.contains("WAKEUP", ignoreCase = true) == true
         val windowStartLabel = countdown.windowStart?.let { windowClock12h(it) }
@@ -5579,11 +6211,13 @@ class MainActivity : Activity() {
         // ════════════════════════════════════════════════════════
         // 5. QUICK ACTIONS (COMPACT GRID FOR 6 CORE DESTINATIONS)
         // ════════════════════════════════════════════════════════
-        val hydrationSummary = HydrationManager.getDailySummary(this)
-        val isFamActive = FamilyModeManager.isFamilyModeActive(this)
-        val famSession = FamilyModeManager.getCurrentSession(this)
-        val famRemMs = if (famSession != null) FamilyModeRules.remainingMs(famSession, System.currentTimeMillis()) else 0L
-        val gymRoutineObj = runCatching { GymRoutineClient.routine(db) }.getOrNull()
+        val hydrationSummary = snap?.hydrationSummary ?: HydrationManager.getDailySummary(this)
+        val isFamActive = snap?.isFamActive ?: FamilyModeManager.isFamilyModeActive(this)
+        val famRemMs = snap?.famRemMs ?: run {
+            val famSession = FamilyModeManager.getCurrentSession(this)
+            if (famSession != null) FamilyModeRules.remainingMs(famSession, System.currentTimeMillis()) else 0L
+        }
+        val gymRoutineObj = snap?.gymRoutineObj ?: runCatching { GymRoutineClient.routine(db) }.getOrNull()
         val gymTodayStatus = when {
             gymOk -> "Completed today"
             gymRoutineObj?.optString("status") == "PAUSED" -> "Routine paused"
@@ -5638,7 +6272,7 @@ class MainActivity : Activity() {
         // ════════════════════════════════════════════════════════
         // 6. ACTIVE RESTRICTIONS & REWARDS (EXPANDABLE)
         // ════════════════════════════════════════════════════════
-        val remoteLocks = db.getRemoteAppLocks()
+        val remoteLocks = snap?.remoteLocks ?: db.getRemoteAppLocks()
         val ytDecision = DisciplineScoringRules.evaluateRestrictionDecision(
             score, "YouTube", appLocks = remoteLocks,
             isEducationalUnlockActive = db.isEducationalUnlockActive(), context = this, db = db
@@ -5683,7 +6317,7 @@ class MainActivity : Activity() {
             else -> "$ptsNeeded pts needed for YouTube & Instagram (80 pts) · Spotify unlocks at 60 pts."
         }
 
-        val earlySleepReward = db.evaluateAndSyncEarlySleepReward(todayDateStr, isDevMode)
+        val earlySleepReward = snap?.earlySleepReward ?: db.evaluateAndSyncEarlySleepReward(todayDateStr, isDevMode)
         val esStatus = earlySleepReward.optString("status", "SLEEP_DATA_PENDING")
         val esOnset = earlySleepReward.optString("sleep_onset", "--").ifBlank { "--" }
         val esWake = earlySleepReward.optString("wake_up", "--").ifBlank { "--" }
@@ -5745,13 +6379,13 @@ class MainActivity : Activity() {
         // ════════════════════════════════════════════════════════
         // 7. CONNECTED DEVICES (COMPACT SYNC PANEL)
         // ════════════════════════════════════════════════════════
-        val lastSyncTime = db.getConfigValue("last_sync_time", "").ifBlank { "Not synced yet" }
-        val pendingCloudQueue = runCatching { db.getPendingCloudSyncQueue(50).size }.getOrDefault(0)
-        val pendingProofsList = runCatching { db.getPendingProofs() }.getOrDefault(emptyList())
+        val lastSyncTime = snap?.lastSyncTime ?: db.getConfigValue("last_sync_time", "").ifBlank { "Not synced yet" }
+        val pendingCloudQueue = snap?.pendingCloudQueue ?: runCatching { db.getPendingCloudSyncQueue(50).size }.getOrDefault(0)
+        val pendingProofsList = snap?.pendingProofsList ?: runCatching { db.getPendingProofs() }.getOrDefault(emptyList())
         val pendingProofIds = pendingProofsList.mapNotNull { it.optString("submission_id").takeIf { id -> id.isNotBlank() } }.toSet()
         val extraActivePipelineCount = homeActivePipeline.count { it.submissionId !in pendingProofIds }
         val pendingSyncTotal = pendingCloudQueue + pendingProofsList.size + extraActivePipelineCount
-        val lastSyncError = db.getConfigValue("last_sync_error", "").trim().takeIf { it.isNotBlank() }
+        val lastSyncError = (snap?.lastSyncError ?: db.getConfigValue("last_sync_error", "").trim().takeIf { it.isNotBlank() })
             ?: if (isRegistered && !windowsOnline) "Windows host unreachable — changes stay queued locally." else null
 
         val winTone = when {
@@ -6298,7 +6932,7 @@ class MainActivity : Activity() {
     // SCHEDULE & TASKS TAB — Redesigned tropical daily planner
     // ════════════════════════════════════════════════════════
 
-    private fun renderScheduleTasksTab(st: org.json.JSONObject, score: Int) {
+    private fun renderScheduleTasksTab(st: org.json.JSONObject, score: Int, snap: TabRenderSnapshot? = null) {
         // Detach stale legacy handles before binding redesigned live views
         windowStatusBadge = null
         windowTitleLabel = null
@@ -6307,8 +6941,8 @@ class MainActivity : Activity() {
         hourlyAttachmentButton = null
         trackProgressBar = null
 
-        val reportDate = db.nowDate()
-        val snapshot = ScheduleTasksUi.captureSnapshot(
+        val reportDate = snap?.date ?: db.nowDate()
+        val snapshot = snap?.scheduleSnapshot ?: ScheduleTasksUi.captureSnapshot(
             context = this,
             db = db,
             st = st,
@@ -9018,7 +9652,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderUnifiedSettingsTab(st: org.json.JSONObject, score: Int) {
+    private fun renderUnifiedSettingsTab(st: org.json.JSONObject, score: Int, snap: TabRenderSnapshot? = null) {
         val prefsHeader = StrictRecordsDesignSystem.srSectionHeader(this, "Preferences & Lock")
         settingsPrefsAnchor = prefsHeader
         contentContainer.addView(prefsHeader)
@@ -9037,9 +9671,9 @@ class MainActivity : Activity() {
             }
         )
 
-        val strictActive = AndroidStrictMonitoringService.isServiceRunning || db.isStrictSessionActive()
-        val familyActive = runCatching { FamilyModeManager.isFamilyModeActive(this) }.getOrDefault(false)
-        val appMonitorStatus = TargetAppMonitoringPolicy.monitoringStatus(this)
+        val strictActive = snap?.strictActive ?: (AndroidStrictMonitoringService.isServiceRunning || db.isStrictSessionActive())
+        val familyActive = snap?.familyActive ?: runCatching { FamilyModeManager.isFamilyModeActive(this) }.getOrDefault(false)
+        val appMonitorStatus = snap?.appMonitorStatus ?: TargetAppMonitoringPolicy.monitoringStatus(this)
 
         contentContainer.addView(
             StrictRecordsDesignSystem.srSettingsGroup(
@@ -9090,13 +9724,13 @@ class MainActivity : Activity() {
             }
         )
 
-        renderProfileTab(st, score)
+        renderProfileTab(st, score, snap)
 
         contentContainer.addView(DevicesPairingComponents.hairlineDivider(this, 18f, 6f))
         val devicesHeader = StrictRecordsDesignSystem.srSectionHeader(this, "Connected Devices")
         settingsDevicesAnchor = devicesHeader
         contentContainer.addView(devicesHeader)
-        renderDevicesTab(st, score, showPageHeader = false)
+        renderDevicesTab(st, score, showPageHeader = false, snap = snap)
 
         contentContainer.addView(DevicesPairingComponents.hairlineDivider(this, 18f, 6f))
         val adminHeader = StrictRecordsDesignSystem.srSectionHeader(this, "Admin Portal")
@@ -9109,8 +9743,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderDevicesTab(st: org.json.JSONObject, score: Int, showPageHeader: Boolean = true) {
-        val snapshot = DevicesPairingUi.captureSnapshot(this, db, st)
+    private fun renderDevicesTab(
+        st: org.json.JSONObject,
+        score: Int,
+        showPageHeader: Boolean = true,
+        snap: TabRenderSnapshot? = null
+    ) {
+        val snapshot = snap?.devicesSnapshot ?: DevicesPairingUi.captureSnapshot(this, db, st)
         val devicesView = DevicesPairingUi.createView(
             context = this,
             initialSnapshot = snapshot,
@@ -9514,8 +10153,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderTimelineTab(st: org.json.JSONObject, score: Int) {
-        contentContainer.addView(sectionHeading("TIMELINE", db.nowDate()))
+    private fun renderTimelineTab(st: org.json.JSONObject, score: Int, snap: TabRenderSnapshot? = null) {
+        contentContainer.addView(sectionHeading("TIMELINE", snap?.date ?: db.nowDate()))
 
         // Summary hero
         val summaryHero = LinearLayout(this).apply {
@@ -9554,7 +10193,7 @@ class MainActivity : Activity() {
 
         // Score breakdown animated rows
         contentContainer.addView(sectionHeading("SCORE BREAKDOWN"))
-        val events = db.getScoreEvents(db.nowDate(), isDevMode)
+        val events = snap?.scoreEvents ?: db.getScoreEvents(snap?.date ?: db.nowDate(), isDevMode)
         if (events.length() == 0) {
             contentContainer.addView(buildEmptyState("📜", "No events yet",
                 "Complete tasks to populate your daily timeline."))
@@ -9619,18 +10258,11 @@ class MainActivity : Activity() {
     // REWARDS TAB
     // ════════════════════════════════════════════════════════
 
-    private fun renderRewardsTab(st: org.json.JSONObject, score: Int) {
+    private fun renderRewardsTab(st: org.json.JSONObject, score: Int, snap: TabRenderSnapshot? = null) {
         gymModeCountdownRunnable?.let { uiHandler.removeCallbacks(it) }
         gymModeCountdownRunnable = null
 
-        val rewardsView = RewardsDashboardUi.createLiveView(
-            context = this,
-            db = db,
-            st = st,
-            score = score,
-            isAdminMode = isAdminMode,
-            isDevMode = isDevMode,
-            callbacks = RewardsDashboardUi.Callbacks(
+        val rawCallbacks = RewardsDashboardUi.Callbacks(
                 onOpenNotifications = {
                     HeaderNotificationsAndProfileUi.showNotificationsDialog(this@MainActivity) {
                         refreshHeaderNotificationBadge()
@@ -9685,6 +10317,11 @@ class MainActivity : Activity() {
                     refreshUi()
                 }
             )
+        val rewardsSnap = snap?.rewardsSnapshot ?: RewardsDashboardUi.captureSnapshot(this, db, st, score, isAdminMode, isDevMode)
+        val rewardsView = RewardsDashboardUi.createView(
+            context = this,
+            initialSnapshot = rewardsSnap,
+            callbacks = RewardsDashboardUi.bindLiveCallbacks(this, db, rawCallbacks)
         )
         contentContainer.addView(rewardsView)
     }
@@ -9782,12 +10419,17 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderProfileTab(st: org.json.JSONObject, score: Int) {
+    private fun buildSettingsHubSnapshot(
+        st: org.json.JSONObject,
+        score: Int,
+        todayDate: String = db.nowDate(),
+        devModeSnap: Boolean = isDevMode,
+        adminModeSnap: Boolean = isAdminMode
+    ): SettingsHubUi.Snapshot {
         val levelTitle = DisciplineScoringRules.evaluateDisciplineLevel(score * 3)
         val nextDayState = db.getNextDayScheduleState()
         val nextDateStr = nextDayState.optString("schedule_date", db.getNextCalendarDate())
         val isNextDayLocked = nextDayState.optBoolean("is_locked", false)
-        val todayDate = db.nowDate()
         val isBathPlanConfirmed = db.isBathScheduleConfirmed(todayDate)
         val bathPlan = if (isBathPlanConfirmed) db.getDailyBathPlan(todayDate) else null
         val committedBathTimesDisplay = bathPlan?.optJSONArray("selected_bath_times")?.let { arr ->
@@ -9853,11 +10495,9 @@ class MainActivity : Activity() {
         val totalGrantedCount = auditItems.count { it.state == VerificationBadgeState.VERIFIED }
         val missingCapSummary = DisciplinePermissionManager.getMissingCapabilitySummary(this, db)
         if (cachedAuditExportName.isBlank()) {
-            cachedAuditExportName = "DailyRecord_${db.nowDate()}_audit.json"
-            val exportDate = db.nowDate()
-            val devSnapshot = isDevMode
+            cachedAuditExportName = "DailyRecord_${todayDate}_audit.json"
             liveStateWorker.execute {
-                val exported = runCatching { db.exportLocalEvidencePackage(exportDate, devSnapshot).name }.getOrNull()
+                val exported = runCatching { db.exportLocalEvidencePackage(todayDate, devModeSnap).name }.getOrNull()
                 if (!exported.isNullOrBlank()) cachedAuditExportName = exported
             }
         }
@@ -9869,12 +10509,12 @@ class MainActivity : Activity() {
             "ai_demo" to db.getConfigValue("last_tested_ai_demo", "")
         ).filterValues { it.isNotBlank() }
 
-        val snapshot = SettingsHubUi.Snapshot(
+        return SettingsHubUi.Snapshot(
             displayName = db.getUserDisplayName(),
             levelTitle = levelTitle,
             score = score,
             hoursCompleted = st.optInt("hourly_completed", 0),
-            isAdminMode = isAdminMode,
+            isAdminMode = adminModeSnap,
             isDeviceRegistered = db.isDeviceRegistered(),
             configuredEarbuds = db.getEarbudsConfig(),
             permissionsGranted = totalGrantedCount,
@@ -9894,6 +10534,10 @@ class MainActivity : Activity() {
             requiredPermissionsTotal = reqTotalCount,
             missingCapabilitiesSummary = missingCapSummary
         )
+    }
+
+    private fun renderProfileTab(st: org.json.JSONObject, score: Int, snap: TabRenderSnapshot? = null) {
+        val snapshot = snap?.settingsSnapshot ?: buildSettingsHubSnapshot(st, score)
 
         val callbacks = SettingsHubUi.Callbacks(
             onThemeChanged = { mode -> applyThemeModeLive(mode) },
@@ -11740,6 +12384,55 @@ class MainActivity : Activity() {
         activeHourlyCheckInUiCallback?.invoke()
     }
 
+    private fun loadBytesIntoImageViewAsync(
+        sourceId: String,
+        bytes: ByteArray,
+        targetView: ImageView?,
+        reqPx: Int = 240,
+        applyExif: Boolean = false,
+        makeVisible: Boolean = false
+    ) {
+        if (targetView == null || bytes.isEmpty()) return
+        val tagKey = "sr_bytes:$sourceId:${bytes.size}"
+        targetView.tag = tagKey
+        val weakView = java.lang.ref.WeakReference(targetView)
+        ResourceAwareTaskCoordinator.executeDbOrUi(
+            taskKey = "img_bytes_$tagKey",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
+            val decoded = ImageDecodeOptimizer.decodeDownsampledBytesBlocking(
+                sourceId = sourceId,
+                bytes = bytes,
+                reqWidth = reqPx,
+                reqHeight = reqPx
+            ) ?: return@executeDbOrUi
+            val finalBmp = if (applyExif) {
+                val rotation = runCatching {
+                    val exif = androidx.exifinterface.media.ExifInterface(java.io.ByteArrayInputStream(bytes))
+                    when (exif.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL)) {
+                        androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                        androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                        androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                        else -> 0f
+                    }
+                }.getOrDefault(0f)
+                if (rotation != 0f) {
+                    val matrix = android.graphics.Matrix().apply { postRotate(rotation) }
+                    Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                } else decoded
+            } else {
+                decoded
+            }
+            uiHandler.post {
+                val iv = weakView.get()
+                if (!isFinishing && !isDestroyed && iv != null && iv.tag == tagKey && !finalBmp.isRecycled) {
+                    iv.setImageBitmap(finalBmp)
+                    if (makeVisible) iv.visibility = View.VISIBLE
+                }
+            }
+        }
+    }
+
     private fun refreshHourlyPreviews() {
         if (activeHourlyCheckInUiCallback != null) {
             activeHourlyCheckInUiCallback?.invoke()
@@ -11762,29 +12455,8 @@ class MainActivity : Activity() {
                 layoutParams = FrameLayout.LayoutParams(dp(62), dp(62)).apply { gravity = Gravity.BOTTOM or Gravity.START }
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 background = surfaceBg("#1E293B", 8, "#475569", 1)
-                try {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
-                    val bmp = BitmapFactory.decodeByteArray(item.bytes, 0, item.bytes.size, opts)
-                    if (bmp != null) {
-                        val rotation = try {
-                            val exif = androidx.exifinterface.media.ExifInterface(java.io.ByteArrayInputStream(item.bytes))
-                            when (exif.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL)) {
-                                androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                                androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                                androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                                else -> 0f
-                            }
-                        } catch (_: Throwable) { 0f }
-                        if (rotation != 0f) {
-                            val matrix = android.graphics.Matrix().apply { postRotate(rotation) }
-                            val rotatedBmp = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
-                            setImageBitmap(rotatedBmp)
-                        } else {
-                            setImageBitmap(bmp)
-                        }
-                    }
-                } catch (_: Throwable) {}
             }
+            loadBytesIntoImageViewAsync("hourly_${index}_${item.name}", item.bytes, iv, reqPx = 160, applyExif = true)
             frame.addView(iv)
 
             val btnRemove = TextView(this).apply {
@@ -12465,16 +13137,7 @@ class MainActivity : Activity() {
                     text = "✓ Photo attached: ${first.second} (${first.first.size / 1024} KB)"
                     setTextColor(Color.parseColor(CLR_GREEN))
                 }
-                try {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    val bmp = BitmapFactory.decodeByteArray(first.first, 0, first.first.size, opts)
-                    if (bmp != null) {
-                        travelPhotoPreviewView?.apply {
-                            setImageBitmap(bmp)
-                            visibility = View.VISIBLE
-                        }
-                    }
-                } catch (_: Exception) {}
+                loadBytesIntoImageViewAsync("travel_${first.second}", first.first, travelPhotoPreviewView, reqPx = 320, makeVisible = true)
             } else {
                 Toast.makeText(this, "None of the selected files were valid images.", Toast.LENGTH_LONG).show()
             }
@@ -12489,16 +13152,7 @@ class MainActivity : Activity() {
                     text = "✓ Photo attached: ${first.second} (${first.first.size / 1024} KB)"
                     setTextColor(Color.parseColor(CLR_GREEN))
                 }
-                try {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    val bmp = BitmapFactory.decodeByteArray(first.first, 0, first.first.size, opts)
-                    if (bmp != null) {
-                        gymPhotoPreviewView?.apply {
-                            setImageBitmap(bmp)
-                            visibility = View.VISIBLE
-                        }
-                    }
-                } catch (_: Exception) {}
+                loadBytesIntoImageViewAsync("gym_${first.second}", first.first, gymPhotoPreviewView, reqPx = 320, makeVisible = true)
             } else {
                 Toast.makeText(this, "None of the selected files were valid images.", Toast.LENGTH_LONG).show()
             }
@@ -12683,16 +13337,7 @@ class MainActivity : Activity() {
                 text = "✓ Photo attached: $safeName (${bytes.size / 1024} KB)"
                 setTextColor(Color.parseColor(CLR_GREEN))
             }
-            try {
-                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                if (bmp != null) {
-                    travelPhotoPreviewView?.apply {
-                        setImageBitmap(bmp)
-                        visibility = View.VISIBLE
-                    }
-                }
-            } catch (_: Exception) {}
+            loadBytesIntoImageViewAsync("travel_$safeName", bytes, travelPhotoPreviewView, reqPx = 320, makeVisible = true)
         } else if (pendingPhotoPurpose == "GYM") {
             val safeName = fileName?.takeIf { it.isNotBlank() } ?: "gym_proof.jpg"
             gymProofBytes = bytes
@@ -12701,16 +13346,7 @@ class MainActivity : Activity() {
                 text = "✓ Photo attached: $safeName (${bytes.size / 1024} KB)"
                 setTextColor(Color.parseColor(CLR_GREEN))
             }
-            try {
-                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                if (bmp != null) {
-                    gymPhotoPreviewView?.apply {
-                        setImageBitmap(bmp)
-                        visibility = View.VISIBLE
-                    }
-                }
-            } catch (_: Exception) {}
+            loadBytesIntoImageViewAsync("gym_$safeName", bytes, gymPhotoPreviewView, reqPx = 320, makeVisible = true)
         } else if (pendingPhotoPurpose == "TAUFA_DEMO") {
             val safeName = fileName?.takeIf { it.isNotBlank() } ?: "sample_${taufaDemoAttachments.size + 1}.jpg"
             if (taufaDemoAttachments.size >= TaufaAiValidator.MAX_HOURLY_PHOTOS) {
@@ -14600,13 +15236,47 @@ class MainActivity : Activity() {
                         val thumbView = ImageView(this@MainActivity).apply {
                             layoutParams = LinearLayout.LayoutParams(dp(54), dp(54)).apply { rightMargin = dp(10) }
                             scaleType = ImageView.ScaleType.CENTER_CROP
-                            try {
-                                val stream = contentResolver.openInputStream(attachedSleepUri!!)
-                                val bmp = android.graphics.BitmapFactory.decodeStream(stream)
-                                stream?.close()
-                                if (bmp != null) setImageBitmap(bmp) else setImageResource(android.R.drawable.ic_menu_gallery)
-                            } catch (_: Exception) {
-                                setImageResource(android.R.drawable.ic_menu_gallery)
+                            setImageResource(android.R.drawable.ic_menu_gallery)
+                        }
+                        attachedSleepUri?.let { sleepUri ->
+                            val thumbTag = "sleep_thumb:$sleepUri"
+                            thumbView.tag = thumbTag
+                            val weakThumb = java.lang.ref.WeakReference(thumbView)
+                            val cr = applicationContext.contentResolver
+                            ResourceAwareTaskCoordinator.executeDbOrUi(
+                                taskKey = thumbTag,
+                                priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+                            ) {
+                                val bytes = runCatching {
+                                    cr.openInputStream(sleepUri)?.use { stream ->
+                                        val baos = java.io.ByteArrayOutputStream()
+                                        val buf = ByteArray(8192)
+                                        var total = 0
+                                        while (total < 16 * 1024 * 1024) {
+                                            val n = stream.read(buf)
+                                            if (n <= 0) break
+                                            baos.write(buf, 0, n)
+                                            total += n
+                                        }
+                                        baos.toByteArray()
+                                    }
+                                }.getOrNull()
+                                val bmp = if (bytes != null && bytes.isNotEmpty()) {
+                                    ImageDecodeOptimizer.decodeDownsampledBytesBlocking(
+                                        sourceId = sleepUri.toString(),
+                                        bytes = bytes,
+                                        reqWidth = 256,
+                                        reqHeight = 256
+                                    )
+                                } else null
+                                if (bmp != null && !bmp.isRecycled) {
+                                    uiHandler.post {
+                                        val v = weakThumb.get()
+                                        if (v != null && v.tag == thumbTag && !isFinishing && !isDestroyed) {
+                                            v.setImageBitmap(bmp)
+                                        }
+                                    }
+                                }
                             }
                         }
                         previewRow.addView(thumbView)
@@ -18939,12 +19609,46 @@ class MainActivity : Activity() {
                     val iv = ImageView(this@MainActivity).apply {
                         layoutParams = LinearLayout.LayoutParams(dp(58), dp(58))
                         scaleType = ImageView.ScaleType.CENTER_CROP
-                        try {
-                            val s = contentResolver.openInputStream(u)
-                            val b = BitmapFactory.decodeStream(s)
-                            s?.close()
-                            if (b != null) setImageBitmap(b) else setImageResource(android.R.drawable.ic_menu_gallery)
-                        } catch (_: Exception) { setImageResource(android.R.drawable.ic_menu_gallery) }
+                        setImageResource(android.R.drawable.ic_menu_gallery)
+                    }
+                    val thumbTag = "support_thumb:$u"
+                    iv.tag = thumbTag
+                    val weakIv = java.lang.ref.WeakReference(iv)
+                    val cr = applicationContext.contentResolver
+                    ResourceAwareTaskCoordinator.executeDbOrUi(
+                        taskKey = thumbTag,
+                        priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+                    ) {
+                        val bytes = runCatching {
+                            cr.openInputStream(u)?.use { stream ->
+                                val baos = java.io.ByteArrayOutputStream()
+                                val buf = ByteArray(8192)
+                                var total = 0
+                                while (total < 16 * 1024 * 1024) {
+                                    val n = stream.read(buf)
+                                    if (n <= 0) break
+                                    baos.write(buf, 0, n)
+                                    total += n
+                                }
+                                baos.toByteArray()
+                            }
+                        }.getOrNull()
+                        val bmp = if (bytes != null && bytes.isNotEmpty()) {
+                            ImageDecodeOptimizer.decodeDownsampledBytesBlocking(
+                                sourceId = u.toString(),
+                                bytes = bytes,
+                                reqWidth = 256,
+                                reqHeight = 256
+                            )
+                        } else null
+                        if (bmp != null && !bmp.isRecycled) {
+                            uiHandler.post {
+                                val v = weakIv.get()
+                                if (v != null && v.tag == thumbTag && !isFinishing && !isDestroyed) {
+                                    v.setImageBitmap(bmp)
+                                }
+                            }
+                        }
                     }
                     frame.addView(iv)
                     val btnDel = TextView(this@MainActivity).apply {
@@ -22989,6 +23693,53 @@ class MainActivity : Activity() {
                 dialogView.addView(examChoiceRow)
 
                 if (hasExamTomorrow) {
+                    dialogView.addView(TextView(this).apply {
+                        text = "Are your college timings and exam timings the same?"
+                        textSize = 11f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(Color.parseColor(CLR_TEXT_PRIMARY))
+                        setPadding(0, dp(4), 0, dp(4))
+                    })
+                    val sameAsCollege = examStartTime == collegeStartTime && examEndTime == collegeEndTime
+                    val eqRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            bottomMargin = dp(6)
+                        }
+                    }
+                    eqRow.addView(TextView(this).apply {
+                        text = "Yes — Same"
+                        textSize = 10.5f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(if (sameAsCollege) Color.BLACK else Color.WHITE)
+                        gravity = Gravity.CENTER
+                        background = if (sameAsCollege) surfaceBg(CLR_GREEN, 8) else surfaceBg(CLR_SURFACE_LOW, 8, CLR_BORDER, 1)
+                        setPadding(dp(8), dp(6), dp(8), dp(6))
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) }
+                        applySpringTouch {
+                            examStartTime = collegeStartTime
+                            examEndTime = collegeEndTime
+                            renderForm()
+                        }
+                    })
+                    eqRow.addView(TextView(this).apply {
+                        text = "No — Different"
+                        textSize = 10.5f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(if (!sameAsCollege) Color.BLACK else Color.WHITE)
+                        gravity = Gravity.CENTER
+                        background = if (!sameAsCollege) surfaceBg(CLR_CYAN, 8) else surfaceBg(CLR_SURFACE_LOW, 8, CLR_BORDER, 1)
+                        setPadding(dp(8), dp(6), dp(8), dp(6))
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(4) }
+                        applySpringTouch {
+                            if (examStartTime == collegeStartTime && examEndTime == collegeEndTime) {
+                                examStartTime = "09:15"
+                                examEndTime = "11:15"
+                            }
+                            renderForm()
+                        }
+                    })
+                    dialogView.addView(eqRow)
                     val examTimesRow = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }

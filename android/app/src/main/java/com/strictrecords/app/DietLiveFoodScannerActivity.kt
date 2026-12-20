@@ -100,8 +100,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -377,6 +384,7 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
         var lensFacing by remember { mutableStateOf(CameraSelector.LENS_FACING_BACK) }
         var flashEnabled by remember { mutableStateOf(false) }
         val pal = LocalScannerPalette.current
+        val uiScope = rememberCoroutineScope()
 
         BackHandler {
             if (stage == ScannerStage.REVIEW_CONFIRM) {
@@ -390,31 +398,42 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
             ActivityResultContracts.PickVisualMedia()
         ) { uri ->
             if (uri != null) {
-                runCatching {
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: return@runCatching
-                    val sha256 = sha256Hex(bytes)
-                    val outFile = File(
-                        context.filesDir,
-                        "live_scan_${baseDishId}_${activeAngle.key.lowercase(Locale.US)}.jpg"
-                    )
-                    FileOutputStream(outFile).use { it.write(bytes) }
-                    val frame = CapturedFrame(
-                        angle = activeAngle,
-                        filePath = outFile.absolutePath,
-                        sha256 = sha256,
-                        capturedAtMs = System.currentTimeMillis(),
-                        byteSize = outFile.length()
-                    )
-                    qualityWarning = assessImageQuality(outFile)
-                    capturedFrames[activeAngle] = frame
-                    val nextUncaptured = CaptureAngle.values().firstOrNull { !capturedFrames.containsKey(it) }
-                    if (nextUncaptured != null && qualityWarning == null) {
-                        activeAngle = nextUncaptured
+                val targetAngle = activeAngle
+                uiScope.launch {
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                ?: return@withContext null
+                            val sha256 = sha256Hex(bytes)
+                            val outFile = File(
+                                context.filesDir,
+                                "live_scan_${baseDishId}_${targetAngle.key.lowercase(Locale.US)}.jpg"
+                            )
+                            FileOutputStream(outFile).use { it.write(bytes) }
+                            val qWarn = assessImageQuality(outFile)
+                            val frame = CapturedFrame(
+                                angle = targetAngle,
+                                filePath = outFile.absolutePath,
+                                sha256 = sha256,
+                                capturedAtMs = System.currentTimeMillis(),
+                                byteSize = outFile.length()
+                            )
+                            frame to qWarn
+                        }
+                    }.onSuccess { result ->
+                        if (result != null) {
+                            val (frame, qWarn) = result
+                            qualityWarning = qWarn
+                            capturedFrames[targetAngle] = frame
+                            val nextUncaptured = CaptureAngle.values().firstOrNull { !capturedFrames.containsKey(it) }
+                            if (nextUncaptured != null && qWarn == null) {
+                                activeAngle = nextUncaptured
+                            }
+                            analysisError = null
+                        }
+                    }.onFailure { err ->
+                        Toast.makeText(context, "Could not load selected photo: ${err.message}", Toast.LENGTH_SHORT).show()
                     }
-                    analysisError = null
-                }.onFailure { err ->
-                    Toast.makeText(context, "Could not load selected photo: ${err.message}", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -608,20 +627,24 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                             qualityWarning = null
                         },
                         onFrameCaptured = { angle, file, sha256 ->
-                            val qErr = assessImageQuality(file)
-                            qualityWarning = qErr
-                            capturedFrames[angle] = CapturedFrame(
-                                angle = angle,
-                                filePath = file.absolutePath,
-                                sha256 = sha256,
-                                capturedAtMs = System.currentTimeMillis(),
-                                byteSize = file.length()
-                            )
-                            val nextUncaptured = CaptureAngle.values().firstOrNull { !capturedFrames.containsKey(it) }
-                            if (nextUncaptured != null && qErr == null) {
-                                activeAngle = nextUncaptured
+                            uiScope.launch {
+                                val (qErr, byteLen) = withContext(Dispatchers.IO) {
+                                    assessImageQuality(file) to file.length()
+                                }
+                                qualityWarning = qErr
+                                capturedFrames[angle] = CapturedFrame(
+                                    angle = angle,
+                                    filePath = file.absolutePath,
+                                    sha256 = sha256,
+                                    capturedAtMs = System.currentTimeMillis(),
+                                    byteSize = byteLen
+                                )
+                                val nextUncaptured = CaptureAngle.values().firstOrNull { !capturedFrames.containsKey(it) }
+                                if (nextUncaptured != null && qErr == null) {
+                                    activeAngle = nextUncaptured
+                                }
+                                analysisError = null
                             }
-                            analysisError = null
                         },
                         onOpenGallery = {
                             galleryPicker.launch(
@@ -795,6 +818,7 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                     PlateAlignmentOverlay(
                         activeAngle = activeAngle,
                         isAnalyzing = isAnalyzing,
+                        isCaptureStage = true,
                         modifier = Modifier.align(Alignment.Center)
                     )
 
@@ -1228,12 +1252,20 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                val bmp = remember(frame?.filePath) {
-                    frame?.filePath?.let { path -> decodeSampledThumbnailBitmap(path, targetPx = 240) }
+                val bmp by produceState<ImageBitmap?>(initialValue = null, key1 = frame?.filePath) {
+                    val path = frame?.filePath
+                    value = if (path != null) {
+                        withContext(Dispatchers.IO) {
+                            ImageDecodeOptimizer.decodeDownsampledFileBlocking(File(path), 240, 240)?.asImageBitmap()
+                        }
+                    } else {
+                        null
+                    }
                 }
-                if (bmp != null) {
+                val loadedBmp = bmp
+                if (loadedBmp != null) {
                     Image(
-                        bitmap = bmp,
+                        bitmap = loadedBmp,
                         contentDescription = angle.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -1275,18 +1307,35 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
     private fun PlateAlignmentOverlay(
         activeAngle: CaptureAngle,
         isAnalyzing: Boolean,
+        isCaptureStage: Boolean = true,
         modifier: Modifier = Modifier
     ) {
-        val transition = rememberInfiniteTransition(label = "reticle_sweep")
-        val sweepY by transition.animateFloat(
-            initialValue = 0.15f,
-            targetValue = 0.85f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "sweep_progress"
-        )
+        val lifecycleOwner = LocalLifecycleOwner.current
+        var isResumed by remember(lifecycleOwner) {
+            mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        }
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, _ ->
+                isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+        val sweepY: Float = if (isCaptureStage && isResumed) {
+            val transition = rememberInfiniteTransition(label = "reticle_sweep")
+            val animatedSweep by transition.animateFloat(
+                initialValue = 0.15f,
+                targetValue = 0.85f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "sweep_progress"
+            )
+            animatedSweep
+        } else {
+            0.5f
+        }
 
         Box(
             modifier = modifier
@@ -1531,16 +1580,19 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             capturedFrames.forEach { frame ->
-                                val bmp = remember(frame.filePath) {
-                                    decodeSampledThumbnailBitmap(frame.filePath, targetPx = 240)
+                                val bmp by produceState<ImageBitmap?>(initialValue = null, key1 = frame.filePath) {
+                                    value = withContext(Dispatchers.IO) {
+                                        ImageDecodeOptimizer.decodeDownsampledFileBlocking(File(frame.filePath), 240, 240)?.asImageBitmap()
+                                    }
                                 }
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    if (bmp != null) {
+                                    val loadedBmp = bmp
+                                    if (loadedBmp != null) {
                                         Image(
-                                            bitmap = bmp,
+                                            bitmap = loadedBmp,
                                             contentDescription = frame.angle.title,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
@@ -2071,7 +2123,10 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                             .height(260.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(matches) { (category, variety) ->
+                        items(
+                            items = matches,
+                            key = { (cat, variety) -> "${cat.id}:${variety.name}" }
+                        ) { (category, variety) ->
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = pal.surfaceLow,
@@ -2257,24 +2312,11 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
     }
 
     private fun decodeSampledThumbnailBitmap(path: String, targetPx: Int = 240): ImageBitmap? {
-        val file = File(path)
-        if (!file.exists() || file.length() == 0L) return null
-        return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sampleSize = 1
-            while (bounds.outWidth / (sampleSize * 2) >= targetPx &&
-                bounds.outHeight / (sampleSize * 2) >= targetPx
-            ) {
-                sampleSize *= 2
-            }
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }
-            BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
-        }.getOrNull()
+        return ImageDecodeOptimizer.decodeDownsampledFileBlocking(
+            file = File(path),
+            reqWidth = targetPx,
+            reqHeight = targetPx
+        )?.asImageBitmap()
     }
 
     private fun sha256Hex(bytes: ByteArray): String {

@@ -44,30 +44,122 @@ object TropicalDesignComponents {
     ) : FrameLayout(context) {
 
         companion object {
-            // Retain decoded opaque backdrop bitmaps (RGB_565 ~ 2MB each) across tab switches
-            // so switching scenes never blocks the UI thread with synchronous JPEG decode.
-            private val backdropBitmapCache = object : android.util.LruCache<Int, android.graphics.Bitmap>(8) {}
+            // Retain up to 4 decoded opaque backdrop bitmaps (RGB_565 ~ 2MB each) across tab switches
+            // so switching scenes never blocks the UI thread with synchronous JPEG decode while
+            // keeping memory bounded on 1-2 GB constrained devices.
+            private val backdropBitmapCache = object : android.util.LruCache<Int, android.graphics.Bitmap>(4) {}
+            private val inFlightDecodeCallbacks =
+                java.util.concurrent.ConcurrentHashMap<Int, java.util.concurrent.CopyOnWriteArrayList<(android.graphics.Bitmap?) -> Unit>>()
 
-            fun prewarmDefaultSceneAsync(context: Context) {
-                val appCtx = context.applicationContext
-                Thread {
-                    runCatching {
-                        val light = EverydayTropicalTheme.isLight(appCtx)
-                        val spec = EverydayTropicalTheme.backdropFor(EverydayTropicalTheme.TropicalScene.HOME_DASHBOARD, light)
-                        loadCachedBackdropBitmap(appCtx, spec.drawableResId)
+            init {
+                runCatching {
+                    ResourceAwareTaskCoordinator.registerMemoryTrimListener("tropical_backdrop") { level ->
+                        when (level) {
+                            ResourceAwareTaskCoordinator.MemoryPressureLevel.MODERATE -> trimCache(2)
+                            ResourceAwareTaskCoordinator.MemoryPressureLevel.LOW,
+                            ResourceAwareTaskCoordinator.MemoryPressureLevel.CRITICAL -> clearCache()
+                            ResourceAwareTaskCoordinator.MemoryPressureLevel.NORMAL -> Unit
+                        }
                     }
-                }.apply { isDaemon = true; start() }
+                }
             }
 
-            private fun loadCachedBackdropBitmap(context: Context, resId: Int): android.graphics.Bitmap? {
-                backdropBitmapCache.get(resId)?.let { bmp ->
-                    if (!bmp.isRecycled) return bmp
+            fun trimCache(maxEntries: Int = 2) {
+                runCatching {
+                    backdropBitmapCache.trimToSize(maxEntries.coerceAtLeast(0))
                 }
+            }
+
+            fun clearCache() {
+                runCatching {
+                    backdropBitmapCache.evictAll()
+                }
+            }
+
+            fun prewarmDefaultSceneAsync(context: Context) {
+                val appCtx = context.applicationContext ?: context
+                runCatching {
+                    ResourceAwareTaskCoordinator.initialize(appCtx)
+                    val light = EverydayTropicalTheme.isLight(appCtx)
+                    val spec = EverydayTropicalTheme.backdropFor(
+                        EverydayTropicalTheme.TropicalScene.HOME_DASHBOARD,
+                        light
+                    )
+                    loadBackdropBitmapAsync(appCtx, spec.drawableResId) { _ -> }
+                }
+            }
+
+            private fun getCachedBackdropBitmap(resId: Int): android.graphics.Bitmap? {
+                val bmp = backdropBitmapCache.get(resId)
+                return if (bmp != null && !bmp.isRecycled) bmp else null
+            }
+
+            private fun loadBackdropBitmapAsync(
+                context: Context,
+                resId: Int,
+                targetWidthPx: Int = 0,
+                targetHeightPx: Int = 0,
+                onDecoded: (android.graphics.Bitmap?) -> Unit
+            ) {
+                getCachedBackdropBitmap(resId)?.let { cached ->
+                    onDecoded(cached)
+                    return
+                }
+                var isFirst = false
+                val callbacks = inFlightDecodeCallbacks.compute(resId) { _, existing ->
+                    if (existing == null) {
+                        isFirst = true
+                        java.util.concurrent.CopyOnWriteArrayList<(android.graphics.Bitmap?) -> Unit>().apply {
+                            add(onDecoded)
+                        }
+                    } else {
+                        existing.add(onDecoded)
+                        existing
+                    }
+                }!!
+                if (!isFirst && callbacks.size > 1) return
+
+                val appCtx = context.applicationContext ?: context
+                ResourceAwareTaskCoordinator.executeDbOrUi(
+                    taskKey = "backdrop_decode_$resId",
+                    priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+                ) {
+                    val bmp = decodeSampledBackdropBitmapBlocking(appCtx, resId, targetWidthPx, targetHeightPx)
+                    val waiters = inFlightDecodeCallbacks.remove(resId)?.toList().orEmpty()
+                    for (cb in waiters) {
+                        runCatching { cb(bmp) }
+                    }
+                }
+            }
+
+            private fun decodeSampledBackdropBitmapBlocking(
+                context: Context,
+                resId: Int,
+                targetWidthPx: Int = 0,
+                targetHeightPx: Int = 0
+            ): android.graphics.Bitmap? {
+                getCachedBackdropBitmap(resId)?.let { return it }
                 return runCatching {
+                    val res = context.resources
+                    val dm = res.displayMetrics
+                    val reqW = (if (targetWidthPx > 0) targetWidthPx else dm.widthPixels).coerceIn(360, 1440)
+                    val reqH = (if (targetHeightPx > 0) targetHeightPx else dm.heightPixels).coerceIn(640, 2560)
+
+                    val bounds = android.graphics.BitmapFactory.Options().apply {
+                        inJustDecodeBounds = true
+                    }
+                    android.graphics.BitmapFactory.decodeResource(res, resId, bounds)
+
+                    val sample = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        ImageDecodeOptimizer.calculateInSampleSize(bounds.outWidth, bounds.outHeight, reqW, reqH)
+                    } else {
+                        1
+                    }
                     val opts = android.graphics.BitmapFactory.Options().apply {
+                        inSampleSize = sample
                         inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
                     }
-                    android.graphics.BitmapFactory.decodeResource(context.resources, resId, opts)?.also { bmp ->
+                    android.graphics.BitmapFactory.decodeResource(res, resId, opts)?.also { bmp ->
                         backdropBitmapCache.put(resId, bmp)
                     }
                 }.getOrNull()
@@ -133,23 +225,49 @@ object TropicalDesignComponents {
             currentSpec = spec
             setBackgroundColor(Color.parseColor(EverydayTropicalTheme.palette(context).bg))
 
-            if (loadedResId != spec.drawableResId) {
-                loadedResId = spec.drawableResId
-                val cached = loadCachedBackdropBitmap(context, spec.drawableResId)
-                if (cached != null) {
-                    imageView.setImageBitmap(cached)
-                } else {
-                    imageView.setImageResource(spec.drawableResId)
-                }
-            }
             imageView.alpha = spec.imageAlpha
             livingScenicOverlay.setSceneMode(scene, light)
             scrimView.background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 spec.scrimColors
             )
-            updateCropMatrix()
-            imageView.post { updateCropMatrix() }
+
+            val targetResId = spec.drawableResId
+            if (loadedResId != targetResId || imageView.drawable == null) {
+                loadedResId = targetResId
+                this.tag = targetResId
+                imageView.tag = targetResId
+                val cached = getCachedBackdropBitmap(targetResId)
+                if (cached != null) {
+                    imageView.setImageBitmap(cached)
+                    updateCropMatrix()
+                    imageView.post { updateCropMatrix() }
+                } else {
+                    imageView.setImageDrawable(null)
+                    loadBackdropBitmapAsync(
+                        context = context,
+                        resId = targetResId,
+                        targetWidthPx = width,
+                        targetHeightPx = height
+                    ) { decoded ->
+                        if (decoded == null || decoded.isRecycled) return@loadBackdropBitmapAsync
+                        post {
+                            if (isAttachedToWindow &&
+                                loadedResId == targetResId &&
+                                this@TropicalBackdropView.tag == targetResId &&
+                                imageView.tag == targetResId &&
+                                !decoded.isRecycled
+                            ) {
+                                imageView.setImageBitmap(decoded)
+                                updateCropMatrix()
+                            }
+                        }
+                    }
+                }
+            } else {
+                updateCropMatrix()
+                imageView.post { updateCropMatrix() }
+            }
         }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

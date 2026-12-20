@@ -556,6 +556,7 @@ object ImageUploadTelemetry {
         PersistentUploadQueueManager.States.SERVER_PROCESSING,
         PersistentUploadQueueManager.States.AI_VALIDATION_PENDING,
         PersistentUploadQueueManager.States.AI_VALIDATING,
+        "ANALYZING_AI",
         PersistentUploadQueueManager.States.APPROVED,
         PersistentUploadQueueManager.States.REJECTED,
         PersistentUploadQueueManager.States.MANUAL_REVIEW,
@@ -767,7 +768,8 @@ object ImageUploadTelemetry {
             PersistentUploadQueueManager.States.AI_VALIDATION_PENDING -> {
                 if (serverAck.isBlank()) AnalysisStage.WAITING_FOR_SERVER_ACK else AnalysisStage.GEMMA_GEMINI_ANALYSIS
             }
-            PersistentUploadQueueManager.States.AI_VALIDATING -> {
+            PersistentUploadQueueManager.States.AI_VALIDATING,
+            "ANALYZING_AI" -> {
                 if (hasMultiImageBatch && evidenceStage == EvidenceProcessingManager.Stages.STAGE_5_POLL_OR_RECEIVE_VALIDATION_RESULT) {
                     AnalysisStage.MULTI_IMAGE_CONSISTENCY_CHECKING
                 } else {

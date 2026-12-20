@@ -25,10 +25,21 @@ class SupabaseRecoverySyncWorker(context: Context, params: WorkerParameters) :
     CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        ResourceAwareTaskCoordinator.initialize(applicationContext)
         if (!SupabaseConfig.isCloudSyncEnabled(applicationContext) ||
             !SupabaseAuthManager.isSignedIn(applicationContext)
         ) {
             return@withContext Result.success()
+        }
+        if (!ResourceAwareTaskCoordinator.canRunHeavyMlOrBackgroundWork()) {
+            ResourceAwareTaskCoordinator.enqueueUnique(
+                taskKey = "supabase_recovery_deferred",
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+                persistTag = "supabase_sync"
+            ) {
+                enqueueImmediateWhenConnected(applicationContext)
+            }
+            return@withContext Result.retry()
         }
         val ok = SupabaseSyncEngine.syncNowBlocking(applicationContext, reason = "workmanager_recovery")
         if (ok) Result.success() else Result.retry()

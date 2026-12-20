@@ -20,8 +20,18 @@ object SupabaseOutboxStore {
     const val STATUS_APPLIED = "APPLIED"
     const val STATUS_CONFLICT = "CONFLICT"
     const val STATUS_REJECTED = "REJECTED"
+    const val STATUS_PERMANENT_FAILED = "PERMANENT_FAILED"
 
     private const val GLOBAL_CURSOR_KEY = "supabase_global_cursor"
+    private val COALESCE_TABLES = setOf(
+        "user_settings",
+        "schedules",
+        "strict_sessions",
+        "evidence",
+        "meta",
+        "health_domain_records",
+        "verified_places"
+    )
 
     data class OutboxItem(
         val operationId: String,
@@ -108,9 +118,8 @@ object SupabaseOutboxStore {
                 wdb.insertWithOnConflict(TABLE_TOMBSTONES, null, tombCv, SQLiteDatabase.CONFLICT_REPLACE)
             }
 
-            // Coalesce unsent pending updates for mutable tables (settings, schedules, sessions)
-            val coalesceTables = setOf("user_settings", "schedules", "strict_sessions", "evidence")
-            if (entityTable in coalesceTables) {
+            // Coalesce unsent pending updates for mutable tables (settings, schedules, sessions, meta, etc.)
+            if (entityTable in COALESCE_TABLES) {
                 wdb.delete(
                     TABLE_OUTBOX,
                     "entity_table = ? AND entity_key = ? AND status = ?",
@@ -197,11 +206,72 @@ object SupabaseOutboxStore {
         wdb.update(TABLE_OUTBOX, cv, "operation_id = ?", arrayOf(operationId))
     }
 
+    fun isPermanentOutboxError(error: String): Boolean {
+        val lower = error.trim().lowercase()
+        if (lower.isEmpty()) return false
+        return lower.contains("permission_denied") ||
+            lower.contains("permission denied") ||
+            lower.contains("missing or insufficient permissions") ||
+            lower.contains("invalid_argument") ||
+            lower.contains("exceeds firestore") ||
+            lower.contains("maximum document size") ||
+            lower.contains("permanent_failed") ||
+            lower.contains("invalid_evidence")
+    }
+
     @Synchronized
-    fun scheduleRetryWithBackoff(db: StrictRecordsLocalDb, operationIds: List<String>, error: String) {
+    fun deduplicatePendingCoalescedRows(db: StrictRecordsLocalDb): Int {
+        val wdb = db.writableDatabase
+        ensureTables(wdb)
+        val placeholders = COALESCE_TABLES.joinToString(",") { "?" }
+        val args = arrayOf(STATUS_PENDING) + COALESCE_TABLES.toTypedArray() + arrayOf(STATUS_PENDING)
+        return runCatching {
+            wdb.beginTransaction()
+            try {
+                val deleted = wdb.delete(
+                    TABLE_OUTBOX,
+                    """
+                    status = ? AND entity_table IN ($placeholders) AND rowid NOT IN (
+                        SELECT MAX(rowid) FROM $TABLE_OUTBOX
+                        WHERE status = ?
+                        GROUP BY entity_table, entity_key
+                    )
+                    """.trimIndent(),
+                    args
+                )
+                wdb.setTransactionSuccessful()
+                deleted
+            } finally {
+                wdb.endTransaction()
+            }
+        }.getOrDefault(0)
+    }
+
+    @Synchronized
+    fun quarantinePermanentFailure(db: StrictRecordsLocalDb, operationId: String, reason: String) {
+        val wdb = db.writableDatabase
+        val nowMs = System.currentTimeMillis()
+        val cv = ContentValues().apply {
+            put("status", STATUS_PERMANENT_FAILED)
+            put("next_retry_at_ms", Long.MAX_VALUE)
+            put("last_error", reason.take(500))
+            put("updated_at_ms", nowMs)
+        }
+        wdb.update(TABLE_OUTBOX, cv, "operation_id = ?", arrayOf(operationId))
+    }
+
+    @JvmOverloads
+    @Synchronized
+    fun scheduleRetryWithBackoff(
+        db: StrictRecordsLocalDb,
+        operationIds: List<String>,
+        error: String,
+        quarantineIfPermanent: Boolean = true
+    ) {
         if (operationIds.isEmpty()) return
         val wdb = db.writableDatabase
         val nowMs = System.currentTimeMillis()
+        val isPermanent = quarantineIfPermanent && isPermanentOutboxError(error)
         wdb.beginTransaction()
         try {
             for (opId in operationIds) {
@@ -213,7 +283,12 @@ object SupabaseOutboxStore {
                 val delayMs = (5_000L shl nextRetries.coerceAtMost(8)).coerceAtMost(15L * 60_000L)
                 val cv = ContentValues().apply {
                     put("retry_count", nextRetries)
-                    put("next_retry_at_ms", nowMs + delayMs)
+                    if (isPermanent) {
+                        put("status", STATUS_PERMANENT_FAILED)
+                        put("next_retry_at_ms", Long.MAX_VALUE)
+                    } else {
+                        put("next_retry_at_ms", nowMs + delayMs)
+                    }
                     put("last_error", error.take(500))
                     put("updated_at_ms", nowMs)
                 }
@@ -222,6 +297,17 @@ object SupabaseOutboxStore {
             wdb.setTransactionSuccessful()
         } finally {
             wdb.endTransaction()
+        }
+    }
+
+    fun getQuarantinedCount(db: StrictRecordsLocalDb): Int {
+        return try {
+            db.readableDatabase.rawQuery(
+                "SELECT COUNT(*) FROM $TABLE_OUTBOX WHERE status IN (?, ?)",
+                arrayOf(STATUS_REJECTED, STATUS_PERMANENT_FAILED)
+            ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+        } catch (_: Exception) {
+            0
         }
     }
 
@@ -278,8 +364,8 @@ object SupabaseOutboxStore {
         runCatching {
             db.writableDatabase.delete(
                 TABLE_OUTBOX,
-                "status IN (?, ?, ?) AND updated_at_ms < ?",
-                arrayOf(STATUS_APPLIED, STATUS_CONFLICT, STATUS_REJECTED, cutoff.toString())
+                "status IN (?, ?, ?, ?) AND updated_at_ms < ?",
+                arrayOf(STATUS_APPLIED, STATUS_CONFLICT, STATUS_REJECTED, STATUS_PERMANENT_FAILED, cutoff.toString())
             )
         }
     }

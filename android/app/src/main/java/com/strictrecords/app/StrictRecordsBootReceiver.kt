@@ -88,12 +88,17 @@ class StrictRecordsBootReceiver : BroadcastReceiver() {
             }
         }
 
-        // 4. Reconcile Accessibility interruption state and alarms if interrupted
+        // 4. Reconcile Accessibility interruption state and alarms if interrupted via bounded coordinator
         try {
+            val appCtx = context.applicationContext ?: context
+            ResourceAwareTaskCoordinator.initialize(appCtx)
             val pendingResult = goAsync()
-            Thread({
+            val queued = ResourceAwareTaskCoordinator.enqueueUnique(
+                taskKey = "boot_reconcile_a11y",
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+            ) {
                 try {
-                    AccessibilityGraceManager.checkAccessibilityState(context, forceRescheduleAlarm = true)
+                    AccessibilityGraceManager.checkAccessibilityState(appCtx, forceRescheduleAlarm = true)
                 } catch (e: Exception) {
                     Log.e("StrictRecordsBootReceiver", "Failed to reconcile accessibility state", e)
                 } finally {
@@ -101,7 +106,12 @@ class StrictRecordsBootReceiver : BroadcastReceiver() {
                         pendingResult.finish()
                     } catch (_: Exception) {}
                 }
-            }, "StrictRecords-BootA11y").start()
+            }
+            if (!queued) {
+                try {
+                    pendingResult.finish()
+                } catch (_: Exception) {}
+            }
         } catch (e: Exception) {
             Log.e("StrictRecordsBootReceiver", "Failed to dispatch async accessibility check", e)
         }

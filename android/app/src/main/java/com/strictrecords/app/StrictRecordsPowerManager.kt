@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import java.util.Calendar
@@ -317,21 +318,36 @@ object StrictRecordsPowerManager {
      */
     fun onScreenOff(context: Context) {
         val now = System.currentTimeMillis()
-        val prefs = getPrefs(context)
-        val effectiveProfile = evaluateEffectiveProfile(context, now)
+        val appCtx = context.applicationContext ?: context
+        BatteryExecutionManager.setScreenLocked(true)
+        val prefs = getPrefs(appCtx)
 
         prefs.edit()
             .putString("current_power_state", PowerState.SCREEN_LOCKED_SUSPENDED.name)
-            .putString("current_profile", effectiveProfile.name)
             .putLong("last_screen_locked_at", now)
             .putBoolean("deferred_sync_pending", true)
             .apply()
 
-        Log.i(TAG, "Screen OFF -> entering SCREEN_LOCKED_SUSPENDED under profile: $effectiveProfile")
+        val updateProfileBlock: () -> Unit = {
+            val effectiveProfile = evaluateEffectiveProfile(appCtx, now)
+            prefs.edit()
+                .putString("current_profile", effectiveProfile.name)
+                .apply()
+            Log.i(TAG, "Screen OFF -> entering SCREEN_LOCKED_SUSPENDED under profile: $effectiveProfile")
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            ResourceAwareTaskCoordinator.executeDbOrUi(
+                "power_screen_off_profile",
+                ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+                updateProfileBlock
+            )
+        } else {
+            updateProfileBlock()
+        }
 
         // Strict Session participant: transition to LOCKED_SLEEPING
         try {
-            val partPrefs = context.getSharedPreferences(PARTICIPANT_PREFS, Context.MODE_PRIVATE)
+            val partPrefs = appCtx.getSharedPreferences(PARTICIPANT_PREFS, Context.MODE_PRIVATE)
             val sessionId = partPrefs.getString("session_id", "").orEmpty()
             if (sessionId.isNotEmpty()) {
                 partPrefs.edit()
@@ -350,16 +366,29 @@ object StrictRecordsPowerManager {
      */
     fun onDeviceLocked(context: Context) {
         val now = System.currentTimeMillis()
-        val prefs = getPrefs(context)
-        val effectiveProfile = evaluateEffectiveProfile(context, now)
-
+        val appCtx = context.applicationContext ?: context
+        BatteryExecutionManager.setScreenLocked(true)
+        val prefs = getPrefs(appCtx)
         prefs.edit()
             .putString("current_power_state", PowerState.SCREEN_LOCKED_SUSPENDED.name)
-            .putString("current_profile", effectiveProfile.name)
             .putLong("last_screen_locked_at", now)
             .apply()
-
-        Log.i(TAG, "Device LOCKED -> entering SCREEN_LOCKED_SUSPENDED under profile: $effectiveProfile")
+        val updateProfileBlock: () -> Unit = {
+            val effectiveProfile = evaluateEffectiveProfile(appCtx, now)
+            prefs.edit()
+                .putString("current_profile", effectiveProfile.name)
+                .apply()
+            Log.i(TAG, "Device LOCKED -> entering SCREEN_LOCKED_SUSPENDED under profile: $effectiveProfile")
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            ResourceAwareTaskCoordinator.executeDbOrUi(
+                "power_device_locked_profile",
+                ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+                updateProfileBlock
+            )
+        } else {
+            updateProfileBlock()
+        }
     }
 
     /**
@@ -381,8 +410,10 @@ object StrictRecordsPowerManager {
      */
     fun onDeviceUnlocked(context: Context) {
         val now = System.currentTimeMillis()
-        val prefs = getPrefs(context)
-        val prevProfile = getCurrentProfile(context)
+        val appCtx = context.applicationContext ?: context
+        BatteryExecutionManager.setScreenLocked(false)
+        val prefs = getPrefs(appCtx)
+        val prevProfile = getCurrentProfile(appCtx)
 
         prefs.edit()
             .putString("current_power_state", PowerState.RESUMING_FROM_SCREEN_LOCK.name)
@@ -393,7 +424,7 @@ object StrictRecordsPowerManager {
 
         // Reconcile Strict Session state
         try {
-            val partPrefs = context.getSharedPreferences(PARTICIPANT_PREFS, Context.MODE_PRIVATE)
+            val partPrefs = appCtx.getSharedPreferences(PARTICIPANT_PREFS, Context.MODE_PRIVATE)
             val sessionId = partPrefs.getString("session_id", "").orEmpty()
             if (sessionId.isNotEmpty()) {
                 partPrefs.edit()
@@ -406,13 +437,26 @@ object StrictRecordsPowerManager {
             Log.w(TAG, "Error resuming participant state: ${e.message}")
         }
 
-        reconcileAfterResume(context)
-
-        val newProfile = evaluateEffectiveProfile(context, now)
-        prefs.edit()
-            .putString("current_power_state", PowerState.SCREEN_ON_ACTIVE.name)
-            .putString("current_profile", newProfile.name)
-            .apply()
+        val finishUnlock = {
+            reconcileAfterResume(appCtx)
+            val newProfile = evaluateEffectiveProfile(appCtx, now)
+            prefs.edit()
+                .putString("current_power_state", PowerState.SCREEN_ON_ACTIVE.name)
+                .putString("current_profile", newProfile.name)
+                .apply()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            prefs.edit()
+                .putString("current_power_state", PowerState.SCREEN_ON_ACTIVE.name)
+                .apply()
+            ResourceAwareTaskCoordinator.executeDbOrUi(
+                "power_resume_reconcile",
+                ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+                finishUnlock
+            )
+        } else {
+            finishUnlock()
+        }
     }
 
     /**

@@ -23,9 +23,7 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Collections
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -102,7 +100,8 @@ class AndroidStrictMonitoringService : Service() {
             private set
     }
 
-    private var executor: ScheduledExecutorService? = null
+    private var watcherTask: ScheduledFuture<*>? = null
+    private var reportTask: ScheduledFuture<*>? = null
     private val isScreenLocked = AtomicBoolean(false)
     private var screenReceiver: BroadcastReceiver? = null
 
@@ -159,7 +158,10 @@ class AndroidStrictMonitoringService : Service() {
             currentMonitoringState = STATE_ANDROID_MONITORING_ACTIVE
             currentSessionPhase = "FOCUS_ACTIVE"
             updateOngoingNotification()
-            executor?.execute { send30SecondUsageReport() }
+            ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                "strict_monitor_resume_report",
+                ResourceAwareTaskCoordinator.TaskPriority.P0_CRITICAL
+            ) { send30SecondUsageReport() }
             return START_STICKY
         }
         if (action == ACTION_UPDATE_POLICY) {
@@ -188,14 +190,20 @@ class AndroidStrictMonitoringService : Service() {
             BackgroundMusicRestrictionManager.onRestrictionStateChanged(this, "strict_session_phase_$currentSessionPhase")
             updateOngoingNotification()
 
-            executor?.execute {
+            ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                "strict_monitor_phase_report",
+                ResourceAwareTaskCoordinator.TaskPriority.P0_CRITICAL
+            ) {
                 reconcileUsageEvents()
                 send30SecondUsageReport()
             }
             return START_STICKY
         }
         if (action == ACTION_SYNC_USAGE) {
-            executor?.execute {
+            ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                "strict_monitor_sync_usage",
+                ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+            ) {
                 reconcileUsageEvents()
                 send30SecondUsageReport()
             }
@@ -231,7 +239,10 @@ class AndroidStrictMonitoringService : Service() {
         if (!hasUsage) {
             currentMonitoringState = STATE_ANDROID_PERMISSION_REQUIRED
             Log.w(TAG, "PACKAGE_USAGE_STATS permission not granted! Reporting PERMISSION_REQUIRED to Windows.")
-            executor?.execute {
+            ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                "strict_monitor_perm_revoked",
+                ResourceAwareTaskCoordinator.TaskPriority.P0_CRITICAL
+            ) {
                 transmitPermissionRevoked()
             }
         } else {
@@ -295,7 +306,10 @@ class AndroidStrictMonitoringService : Service() {
     }
 
     fun transmitImmediatePhoneEvent(event: StrictSessionUsageMonitor.PhoneLifecycleEvent) {
-        executor?.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "strict_monitor_event_${event.eventType}_${event.sequenceNumber}",
+            ResourceAwareTaskCoordinator.TaskPriority.P0_CRITICAL
+        ) {
             val payload = event.toJsonObject()
             var delivered = false
             try {
@@ -340,7 +354,10 @@ class AndroidStrictMonitoringService : Service() {
                         transmitImmediatePhoneEvent(lockEv)
                         transmitImmediatePhoneEvent(screenEv)
                         updateOngoingNotification()
-                        executor?.execute { send30SecondUsageReport(forceScreenState = "LOCKED_SLEEPING") }
+                        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                            "strict_monitor_lock_report",
+                            ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+                        ) { send30SecondUsageReport(forceScreenState = "LOCKED_SLEEPING") }
                     }
                     Intent.ACTION_SCREEN_ON -> {
                         val isLocked = km?.isKeyguardLocked ?: true
@@ -370,7 +387,10 @@ class AndroidStrictMonitoringService : Service() {
                         )
                         transmitImmediatePhoneEvent(unlockEv)
                         updateOngoingNotification()
-                        executor?.execute {
+                        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                            "strict_monitor_unlock_report",
+                            ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+                        ) {
                             reconcileUsageEvents()
                             currentMonitoringState = STATE_ANDROID_MONITORING_ACTIVE
                             send30SecondUsageReport(forceScreenState = "UNLOCKED")
@@ -383,11 +403,17 @@ class AndroidStrictMonitoringService : Service() {
     }
 
     private fun startMonitoringLoop() {
-        executor?.shutdownNow()
-        executor = Executors.newScheduledThreadPool(2)
+        watcherTask?.cancel(false)
+        reportTask?.cancel(false)
+        ResourceAwareTaskCoordinator.cancelByPrefix("strict_monitor_")
 
         // 1. 3-second watcher for unauthorized app foreground transitions (Accessibility handles real-time events)
-        executor?.scheduleWithFixedDelay({
+        watcherTask = ResourceAwareTaskCoordinator.schedulePeriodic(
+            taskKey = "strict_monitor_watcher",
+            initialDelayMs = 1_000L,
+            periodMs = 3_000L,
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             try {
                 if (!isScreenLocked.get()) {
                     reconcileUsageEvents()
@@ -395,10 +421,16 @@ class AndroidStrictMonitoringService : Service() {
             } catch (e: Exception) {
                 Log.e(TAG, "Immediate transition watcher error: ${e.message}")
             }
-        }, 1, 3000, TimeUnit.MILLISECONDS)
+        }
 
         // 2. Consolidated 30-second active-session usage report (LAN when enabled + Supabase outbox batch)
-        executor?.scheduleWithFixedDelay({
+        reportTask = ResourceAwareTaskCoordinator.schedulePeriodic(
+            taskKey = "strict_monitor_report",
+            initialDelayMs = 10_000L,
+            periodMs = 30_000L,
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED,
+            isNetworkWork = true
+        ) {
             try {
                 if (!isScreenLocked.get()) {
                     send30SecondUsageReport()
@@ -406,7 +438,7 @@ class AndroidStrictMonitoringService : Service() {
             } catch (e: Exception) {
                 Log.e(TAG, "Session usage report error: ${e.message}")
             }
-        }, 10, 30, TimeUnit.SECONDS)
+        }
     }
 
     private fun send30SecondUsageReport(forceScreenState: String? = null) {
@@ -528,7 +560,10 @@ class AndroidStrictMonitoringService : Service() {
             if (!hasPerm) {
                 if (currentMonitoringState != STATE_ANDROID_PERMISSION_REQUIRED) {
                     currentMonitoringState = STATE_ANDROID_PERMISSION_REQUIRED
-                    executor?.execute { transmitPermissionRevoked() }
+                    ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                        "strict_monitor_perm_revoked",
+                        ResourceAwareTaskCoordinator.TaskPriority.P0_CRITICAL
+                    ) { transmitPermissionRevoked() }
                 }
                 return
             }
@@ -571,7 +606,10 @@ class AndroidStrictMonitoringService : Service() {
     }
 
     private fun sendStartAcknowledgment() {
-        executor?.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "strict_monitor_start_ack",
+            ResourceAwareTaskCoordinator.TaskPriority.P0_CRITICAL
+        ) {
             try {
                 val url = URL("$serverEndpoint/api/strict_session/android/ack_start")
                 val payload = JSONObject().apply {
@@ -678,8 +716,11 @@ class AndroidStrictMonitoringService : Service() {
         isServiceRunning = false
         IndependentHeartbeatManager.stopSessionHeartbeat(this)
         FirebaseRealtimeSyncClient.setStrictSessionActive(this, false)
-        executor?.shutdownNow()
-        executor = null
+        watcherTask?.cancel(false)
+        watcherTask = null
+        reportTask?.cancel(false)
+        reportTask = null
+        ResourceAwareTaskCoordinator.cancelByPrefix("strict_monitor_")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -697,8 +738,11 @@ class AndroidStrictMonitoringService : Service() {
             try { unregisterReceiver(it) } catch (_: Exception) {}
             screenReceiver = null
         }
-        executor?.shutdownNow()
-        executor = null
+        watcherTask?.cancel(false)
+        watcherTask = null
+        reportTask?.cancel(false)
+        reportTask = null
+        ResourceAwareTaskCoordinator.cancelByPrefix("strict_monitor_")
         isServiceRunning = false
         currentMonitoringState = STATE_ANDROID_NOT_JOINED
         super.onDestroy()

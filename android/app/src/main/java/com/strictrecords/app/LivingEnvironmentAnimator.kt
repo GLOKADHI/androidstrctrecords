@@ -6,7 +6,10 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.animation.LinearInterpolator
 import java.util.Calendar
@@ -53,7 +56,7 @@ object LivingEnvironmentAnimator {
         val maxParticleCount: Int,
         val frameIntervalMs: Long
     ) {
-        val isAmbientEnabled: Boolean get() = !reduceMotion && !powerSuspended && motionScale > 0f
+        val isAmbientEnabled: Boolean get() = !reduceMotion && !batterySaver && !powerSuspended && motionScale > 0f
     }
 
     private data class PhaseAnchor(
@@ -159,6 +162,51 @@ object LivingEnvironmentAnimator {
     @Volatile
     private var cachedPolicyScaleKey: Float? = null
     private const val POLICY_CACHE_TTL_MS = 1200L
+    private const val IDLE_AMBIENT_TIMEOUT_MS = 3_500L
+
+    @Volatile
+    private var lastUserInteractionUptimeMs: Long = 0L
+
+    private val mainHandler: Handler? = runCatching {
+        Looper.getMainLooper()?.let { Handler(it) }
+    }.getOrNull()
+
+    init {
+        runCatching {
+            ResourceAwareTaskCoordinator.registerThermalListener("living_env_animator") { level ->
+                invalidatePolicyCache()
+                if (level != ResourceAwareTaskCoordinator.ThermalPressureLevel.NORMAL) {
+                    postStopTicker()
+                }
+            }
+            ResourceAwareTaskCoordinator.registerMemoryTrimListener("living_env_animator") { level ->
+                invalidatePolicyCache()
+                if (level == ResourceAwareTaskCoordinator.MemoryPressureLevel.LOW ||
+                    level == ResourceAwareTaskCoordinator.MemoryPressureLevel.CRITICAL
+                ) {
+                    postStopTicker()
+                }
+            }
+        }
+    }
+
+    private fun postStopTicker() {
+        val h = mainHandler
+        if (h != null) {
+            h.post { sharedAmbientTicker.stop() }
+        } else {
+            sharedAmbientTicker.stop()
+        }
+    }
+
+    fun notifyUserInteraction(context: Context? = null) {
+        val now = runCatching { SystemClock.uptimeMillis() }.getOrDefault(0L)
+        val prev = lastUserInteractionUptimeMs
+        lastUserInteractionUptimeMs = now
+        if (context != null && (now - prev > 500L || !sharedAmbientTicker.isRunning())) {
+            sharedAmbientTicker.resumeOnInteractionIfEligible(context)
+        }
+    }
 
     fun setTestAnimatorScaleOverride(scale: Float?) {
         testAnimatorScaleOverride = scale
@@ -256,11 +304,21 @@ object LivingEnvironmentAnimator {
 
         val pm = runCatching { context.getSystemService(Context.POWER_SERVICE) as? PowerManager }.getOrNull()
         val batterySaver = pm?.isPowerSaveMode == true
-        val powerSuspended = runCatching { StrictRecordsPowerManager.isSuspended(context) }.getOrDefault(false)
+        val thermalElevated = runCatching {
+            ResourceAwareTaskCoordinator.currentThermalPressure() != ResourceAwareTaskCoordinator.ThermalPressureLevel.NORMAL
+        }.getOrDefault(false)
+        val memoryConstrained = runCatching {
+            ResourceAwareTaskCoordinator.currentMemoryPressure() >= ResourceAwareTaskCoordinator.MemoryPressureLevel.LOW
+        }.getOrDefault(false)
+        val lockedOrIdle = runCatching {
+            ResourceAwareTaskCoordinator.isDeviceScreenLockedOrIdle()
+        }.getOrDefault(false)
+        val powerSuspended = runCatching { StrictRecordsPowerManager.isSuspended(context) }.getOrDefault(false) ||
+            thermalElevated || memoryConstrained || lockedOrIdle
 
         val resolved = when {
             reduceMotion || powerSuspended -> MotionPolicy(
-                reduceMotion = true,
+                reduceMotion = reduceMotion,
                 batterySaver = batterySaver,
                 powerSuspended = powerSuspended,
                 motionScale = 0f,
@@ -271,9 +329,9 @@ object LivingEnvironmentAnimator {
                 reduceMotion = false,
                 batterySaver = true,
                 powerSuspended = false,
-                motionScale = 0.45f,
-                maxParticleCount = 6,
-                frameIntervalMs = 33L // ~30 fps gentle cadence on battery saver
+                motionScale = 0f,
+                maxParticleCount = 0,
+                frameIntervalMs = 0L
             )
             else -> MotionPolicy(
                 reduceMotion = false,
@@ -325,6 +383,7 @@ object LivingEnvironmentAnimator {
 
         private val subscribers = linkedSetOf<Listener>()
         private var animator: ValueAnimator? = null
+        private var lastContext: Context? = null
         private var accumulatedSec: Float = 0f
         private var lastTickMs: Long = 0L
         private var lastDrawMs: Long = 0L
@@ -333,6 +392,8 @@ object LivingEnvironmentAnimator {
         private var measuredFps: Float = 0f
 
         fun subscribe(context: Context, listener: Listener) {
+            lastContext = context.applicationContext ?: context
+            lastUserInteractionUptimeMs = runCatching { SystemClock.uptimeMillis() }.getOrDefault(0L)
             val policy = evaluateMotionPolicy(context)
             subscribers.add(listener)
             if (!policy.isAmbientEnabled) {
@@ -351,6 +412,7 @@ object LivingEnvironmentAnimator {
         }
 
         fun refreshPolicy(context: Context) {
+            lastContext = context.applicationContext ?: context
             invalidatePolicyCache()
             val policy = evaluateMotionPolicy(context)
             if (!policy.isAmbientEnabled || subscribers.isEmpty()) {
@@ -361,8 +423,23 @@ object LivingEnvironmentAnimator {
             }
         }
 
+        fun resumeOnInteractionIfEligible(context: Context) {
+            lastContext = context.applicationContext ?: context
+            if (subscribers.isEmpty() || animator != null) return
+            val policy = evaluateCachedMotionPolicy(context)
+            if (policy.isAmbientEnabled) {
+                minIntervalMs = policy.frameIntervalMs.coerceAtLeast(16L)
+                startIfNeeded()
+            }
+        }
+
         private fun startIfNeeded() {
             if (animator != null || subscribers.isEmpty()) return
+            val ctx = lastContext
+            if (ctx != null && !evaluateCachedMotionPolicy(ctx).isAmbientEnabled) {
+                stop()
+                return
+            }
             val nowUptime = android.os.SystemClock.uptimeMillis()
             lastTickMs = nowUptime
             lastDrawMs = 0L
@@ -376,7 +453,16 @@ object LivingEnvironmentAnimator {
                         stop()
                         return@addUpdateListener
                     }
+                    val activeCtx = lastContext
+                    if (activeCtx != null && !evaluateCachedMotionPolicy(activeCtx).isAmbientEnabled) {
+                        stop()
+                        return@addUpdateListener
+                    }
                     val now = android.os.SystemClock.uptimeMillis()
+                    if (lastUserInteractionUptimeMs > 0L && (now - lastUserInteractionUptimeMs) > IDLE_AMBIENT_TIMEOUT_MS) {
+                        stop()
+                        return@addUpdateListener
+                    }
                     if (lastDrawMs != 0L && (now - lastDrawMs) < (minIntervalMs - 1L)) {
                         return@addUpdateListener
                     }

@@ -7,7 +7,6 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -27,9 +26,6 @@ object ServiceHealthMatrixManager {
 
     private const val TTL_MS = 35_000L
     private const val COOLDOWN_MS = 4_000L
-    private val probeExecutor = Executors.newCachedThreadPool { r ->
-        Thread(r, "StrictHealthProbe").apply { isDaemon = true }
-    }
 
     @Volatile
     private var latestSnapshot: GeminiHelpChatModels.ServiceHealthSnapshot? = null
@@ -65,7 +61,10 @@ object ServiceHealthMatrixManager {
             // Coalesced onto active in-flight probe
             return
         }
-        probeExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "service_health_matrix_probe",
+            ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             var snap = cached ?: buildLocalBaselineSnapshot(app)
             try {
                 snap = probeAllBlocking(app)

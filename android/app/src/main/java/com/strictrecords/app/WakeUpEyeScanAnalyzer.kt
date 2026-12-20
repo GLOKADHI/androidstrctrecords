@@ -252,6 +252,11 @@ object WakeUpEyeScanAnalyzer {
         )
     }
 
+    /** Idempotently warms the shared ML Kit FaceDetector on feature entry (never during Stage 1 startup). */
+    fun ensureInitialized() {
+        detector
+    }
+
     @Synchronized
     fun analyze(
         source: Bitmap,

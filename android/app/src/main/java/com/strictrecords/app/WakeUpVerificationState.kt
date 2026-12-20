@@ -188,6 +188,8 @@ class WakeUpVerificationState(
         private set
     var hasSavedEvidenceLocally: Boolean = false
         private set
+    var queuedForBackgroundUpload: Boolean = false
+        private set
     var pipelineRecord: EvidencePipelineRecord? = null
         private set
 
@@ -228,6 +230,59 @@ class WakeUpVerificationState(
         }
     }
 
+    fun onLocalCaptureCompletedQueuedForUpload(reason: String = "") {
+        this.queuedForBackgroundUpload = true
+        this.acknowledgedByServer = false
+        this.pipelineState = SubmissionPipelineState.AWAITING_ACK
+        this.diagnosticStage = FaceBiometricEngine.VerificationDiagnosticStage.GEMMA_ANALYSIS_PENDING
+        if (reason.isNotBlank()) {
+            this.retryInstruction = reason
+        }
+        this.phase = FlowPhase.COMPLETED
+    }
+
+    fun syncUploadCountsFromPipeline(
+        records: List<EvidencePipelineRecord>,
+        trackedSubmissionIds: Set<String>
+    ) {
+        if (trackedSubmissionIds.isEmpty()) return
+        val matching = records.filter { it.submissionId in trackedSubmissionIds }
+        if (matching.isEmpty()) return
+        val ackedCount = matching.count { rec ->
+            rec.isReceiptConfirmed || (
+                rec.serverAcknowledgement.isNotBlank() &&
+                    rec.queueState in setOf(
+                        PersistentUploadQueueManager.States.UPLOADED,
+                        PersistentUploadQueueManager.States.SERVER_PROCESSING,
+                        PersistentUploadQueueManager.States.AI_VALIDATION_PENDING,
+                        PersistentUploadQueueManager.States.AI_VALIDATING,
+                        PersistentUploadQueueManager.States.APPROVED,
+                        PersistentUploadQueueManager.States.COMPLETED,
+                        PersistentUploadQueueManager.States.MANUAL_REVIEW,
+                        PersistentUploadQueueManager.States.REJECTED
+                    )
+                )
+        }.coerceAtMost(totalChallengeCount)
+        val failedCount = matching.count { rec ->
+            rec.retryRequired || rec.failureKind != UploadFailureKind.NONE
+        }.coerceAtMost(totalChallengeCount)
+        uploadedCount = maxOf(uploadedCount, ackedCount)
+        uploadFailedCount = failedCount
+        if (uploadedCount >= totalChallengeCount) {
+            acknowledgedByServer = true
+            queuedForBackgroundUpload = false
+            if (pipelineState in setOf(
+                    SubmissionPipelineState.SAVED_LOCALLY,
+                    SubmissionPipelineState.UPLOADING,
+                    SubmissionPipelineState.AWAITING_ACK,
+                    SubmissionPipelineState.RETRY_PENDING
+                )
+            ) {
+                pipelineState = SubmissionPipelineState.ANALYZING_AI
+            }
+        }
+    }
+
     fun onAnalyzingAiStarted() {
         this.pipelineState = SubmissionPipelineState.ANALYZING_AI
     }
@@ -256,7 +311,9 @@ class WakeUpVerificationState(
     fun pipelineDisplayStatus(): String = when (pipelineState) {
         SubmissionPipelineState.SAVED_LOCALLY -> "SAVED_LOCALLY (${evidenceId.ifBlank { "pending" }})"
         SubmissionPipelineState.UPLOADING -> "UPLOADING ($uploadedCount/$totalChallengeCount)"
-        SubmissionPipelineState.AWAITING_ACK -> "AWAITING_ACK"
+        SubmissionPipelineState.AWAITING_ACK ->
+            if (queuedForBackgroundUpload) "$capturedCount/$totalChallengeCount captured · $uploadedCount/$totalChallengeCount uploaded (Queued for background upload)"
+            else "AWAITING_ACK ($uploadedCount/$totalChallengeCount)"
         SubmissionPipelineState.ANALYZING_AI -> "ANALYZING_AI ($geminiRespondedCount/$totalChallengeCount)"
         SubmissionPipelineState.APPROVED_POINTS_CREDITED ->
             if (isDemoMode) "APPROVED_POINTS_CREDITED (Demo · 0 pts)"
@@ -594,7 +651,9 @@ class WakeUpVerificationState(
         FlowPhase.FINALIZING -> if (uploadedCount < totalChallengeCount) "Step 3 of 4 — Uploading Evidence ($uploadedCount/$totalChallengeCount)"
         else if (geminiRespondedCount < totalChallengeCount) "Step 3 of 4 — Gemini Vision Analysis"
         else "Step 4 of 4 — Multi-Frame Consistency"
-        FlowPhase.COMPLETED -> if (isDemoMode) "Demo proof validated ✓ (non-scoring)" else "Step 4 of 4 — Proof Validated ✓"
+        FlowPhase.COMPLETED -> if (isDemoMode) "Demo proof validated ✓ (non-scoring)"
+        else if (queuedForBackgroundUpload && uploadedCount < totalChallengeCount) "$capturedCount/$totalChallengeCount captured · $uploadedCount/$totalChallengeCount uploaded (Queued for background upload)"
+        else "Step 4 of 4 — Proof Validated ✓"
         FlowPhase.FAILED -> if (isDemoMode) "Demo proof NOT validated ✗ — retry required" else "Proof NOT validated ✗ — retry required"
     }
 
@@ -612,6 +671,8 @@ class WakeUpVerificationState(
 
     fun geminiDisplayStatus(): String = when {
         capturedCount < totalChallengeCount -> "GEMMA_ANALYSIS_PENDING"
+        queuedForBackgroundUpload && uploadedCount < totalChallengeCount ->
+            "PENDING_MODEL ($uploadedCount/$totalChallengeCount uploaded · Queued for background upload)"
         uploadedCount < totalChallengeCount && uploadFailedCount > 0 -> "PENDING_MODEL (preserved locally $uploadedCount/$totalChallengeCount)"
         uploadedCount < totalChallengeCount -> "GEMMA_ANALYSIS_PENDING (uploading $uploadedCount/$totalChallengeCount)"
         geminiOfflineCount > 0 && geminiApprovedCount < totalChallengeCount -> "PENDING_MODEL (Service Unavailable — preserved for retry)"

@@ -4,8 +4,9 @@ package com.strictrecords.app
 
 import android.app.Activity
 import android.app.Dialog
-import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -245,20 +246,15 @@ object TaufaAiDemoUi {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
+                val thumbTag = "taufa_demo_${index}_${item.name}:${item.bytes.size}"
                 val thumb = ImageView(activity).apply {
+                    tag = thumbTag
                     layoutParams = LinearLayout.LayoutParams(dp(activity, 60f), dp(activity, 60f)).apply {
                         rightMargin = dp(activity, 12f)
                     }
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     contentDescription = "Preview of ${item.name}"
                     background = TropicalDesignComponents.cardDrawable(activity, p.surfaceAlt, p.border, 10f)
-                }
-                val decoded = runCatching {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    BitmapFactory.decodeByteArray(item.bytes, 0, item.bytes.size, opts)
-                }.getOrNull()
-                if (decoded != null) {
-                    thumb.setImageBitmap(decoded)
                 }
                 card.addView(thumb)
 
@@ -277,16 +273,38 @@ object TaufaAiDemoUi {
                     ellipsize = TextUtils.TruncateAt.END
                 })
                 val sizeKb = (item.bytes.size / 1024).coerceAtLeast(1)
-                val statusStr = if (decoded != null) "Loaded · ${sizeKb} KB" else "Bytes ready · ${sizeKb} KB"
-                infoCol.addView(TextView(activity).apply {
-                    text = statusStr
+                val statusTv = TextView(activity).apply {
+                    text = "Loading preview · ${sizeKb} KB"
                     textSize = EverydayTropicalTheme.Typography.METADATA_SP
                     typeface = EverydayTropicalTheme.monoRegular(activity)
                     tag = "telemetry_type"
                     setTextColor(Color.parseColor(p.green))
                     setPadding(0, dp(activity, 4f), 0, 0)
-                })
+                }
+                infoCol.addView(statusTv)
                 card.addView(infoCol)
+
+                val weakThumb = java.lang.ref.WeakReference(thumb)
+                val weakStatus = java.lang.ref.WeakReference(statusTv)
+                val uiHandler = Handler(Looper.getMainLooper())
+                ResourceAwareTaskCoordinator.executeDbOrUi(
+                    taskKey = "taufa_demo_thumb:$thumbTag",
+                    priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+                ) {
+                    val bmp = ImageDecodeOptimizer.decodeDownsampledBytesBlocking(
+                        sourceId = "taufa_demo_${item.name}",
+                        bytes = item.bytes,
+                        reqWidth = 180,
+                        reqHeight = 180
+                    )
+                    uiHandler.post {
+                        val iv = weakThumb.get()
+                        if (iv != null && iv.tag == thumbTag && bmp != null && !bmp.isRecycled) {
+                            iv.setImageBitmap(bmp)
+                        }
+                        weakStatus.get()?.text = if (bmp != null) "Loaded · ${sizeKb} KB" else "Bytes ready · ${sizeKb} KB"
+                    }
+                }
 
                 card.addView(
                     TropicalDesignComponents.destructiveButton(activity, "Remove") {

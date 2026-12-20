@@ -76,6 +76,7 @@
     </queries>
 
     <application
+        android:name=".StrictRecordsApplication"
         android:allowBackup="true"
         android:fullBackupContent="@xml/google_auth_backup_rules"
         android:dataExtractionRules="@xml/google_auth_extraction_rules"

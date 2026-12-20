@@ -206,7 +206,8 @@ class LivingScenicOverlayView @JvmOverloads constructor(
     }
 
     private fun updateSubscription() {
-        if (isAttachedToWindow && windowVisibleFlag && hostResumedFlag && visibility == VISIBLE) {
+        val policy = LivingEnvironmentAnimator.evaluateCachedMotionPolicy(context)
+        if (isAttachedToWindow && windowVisibleFlag && hostResumedFlag && visibility == VISIBLE && policy.isAmbientEnabled) {
             if (!isSubscribed) {
                 isSubscribed = true
                 LivingEnvironmentAnimator.sharedAmbientTicker.subscribe(context, this)
@@ -225,8 +226,8 @@ class LivingScenicOverlayView @JvmOverloads constructor(
 
     override fun onAmbientTick(elapsedSec: Float, deltaSec: Float) {
         val policy = LivingEnvironmentAnimator.evaluateCachedMotionPolicy(context)
-        if (!policy.isAmbientEnabled) {
-            invalidate()
+        if (!policy.isAmbientEnabled || !isAttachedToWindow || !windowVisibleFlag || !hostResumedFlag || visibility != VISIBLE) {
+            unsubscribe()
             return
         }
         val effectiveDelta = if (deltaSec > 0f) deltaSec else (elapsedSec - this.elapsedSec).coerceIn(0.001f, 0.25f)

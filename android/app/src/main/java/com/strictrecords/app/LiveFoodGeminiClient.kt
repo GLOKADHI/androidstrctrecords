@@ -8,9 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 /**
@@ -25,9 +23,7 @@ import kotlin.math.roundToInt
  */
 object LiveFoodGeminiClient {
 
-    private val ioExecutor = Executors.newCachedThreadPool { r ->
-        Thread(r, "LiveFoodGemini-IO").apply { isDaemon = true }
-    }
+    private val reqSeq = AtomicLong(0L)
 
     enum class CaptureAngle(
         val key: String,
@@ -182,11 +178,14 @@ object LiveFoodGeminiClient {
         callback: (LiveAnalysisResult) -> Unit
     ) {
         val app = context.applicationContext
-        ioExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "live_food_analyze_${dishId}_${reqSeq.incrementAndGet()}",
+            ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             val override = analysisTransportOverride
             if (override != null) {
                 callback(override.invoke(app, dishId, mealSlot, date, frames, hints))
-                return@execute
+                return@executeNetworkOrUpload
             }
 
             if (frames.isEmpty()) {
@@ -196,7 +195,7 @@ object LiveFoodGeminiClient {
                         message = "Capture at least one live camera photo before running Gemini Vision analysis."
                     )
                 )
-                return@execute
+                return@executeNetworkOrUpload
             }
 
             val existingFrames = frames.filter {
@@ -210,7 +209,7 @@ object LiveFoodGeminiClient {
                         message = "Captured image files could not be read on disk. Please retake photos."
                     )
                 )
-                return@execute
+                return@executeNetworkOrUpload
             }
 
             // 1. Try Supabase Edge Function (`food-scan-analyze`) when cloud sync is enabled & user is signed in
@@ -250,7 +249,7 @@ object LiveFoodGeminiClient {
                         val parsed = parseGeminiResponse(edgeResp, dishId, "Gemini Vision · Cloud Edge")
                         if (parsed != null) {
                             callback(parsed)
-                            return@execute
+                            return@executeNetworkOrUpload
                         }
                     }
                 }
@@ -277,10 +276,8 @@ object LiveFoodGeminiClient {
         frames: List<CapturedFrame>,
         hints: String
     ): LiveAnalysisResult {
-        // Ensure dish record exists on backend before uploading photos
-        val createLatch = CountDownLatch(1)
-        var createRes = JSONObject()
-        HealthMaintenanceClient.createDish(
+        // Ensure dish record exists on backend before uploading photos (inline on worker thread)
+        val createRes = HealthMaintenanceClient.createDishBlocking(
             db = db,
             mealSlot = mealSlot,
             dishName = hints.ifBlank { "Live Food Scan" },
@@ -288,11 +285,7 @@ object LiveFoodGeminiClient {
             cookingMethod = "",
             date = date,
             dishId = dishId
-        ) { res ->
-            createRes = res
-            createLatch.countDown()
-        }
-        createLatch.await(15, TimeUnit.SECONDS)
+        )
 
         if (createRes.optBoolean("offline", false)) {
             return LiveAnalysisResult.BackendError(
@@ -309,9 +302,7 @@ object LiveFoodGeminiClient {
         for (frame in frames) {
             val file = File(frame.filePath)
             val bytes = runCatching { file.readBytes() }.getOrNull() ?: continue
-            val uploadLatch = CountDownLatch(1)
-            var uploadRes = JSONObject()
-            HealthMaintenanceClient.uploadDishPhoto(
+            val uploadRes = HealthMaintenanceClient.uploadDishPhotoBlocking(
                 db = db,
                 dishId = dishId,
                 viewAngle = frame.angle.key,
@@ -321,11 +312,7 @@ object LiveFoodGeminiClient {
                 mealSlot = mealSlot,
                 dishName = hints.ifBlank { "Live Food Scan" },
                 date = date
-            ) { res ->
-                uploadRes = res
-                uploadLatch.countDown()
-            }
-            uploadLatch.await(30, TimeUnit.SECONDS)
+            )
             if (!uploadRes.optBoolean("success", false)) {
                 return LiveAnalysisResult.BackendError(
                     title = "Photo Upload Failed",
@@ -338,19 +325,13 @@ object LiveFoodGeminiClient {
             }
         }
 
-        val submitLatch = CountDownLatch(1)
-        var submitRes = JSONObject()
-        HealthMaintenanceClient.submitDishForAnalysis(
+        val submitRes = HealthMaintenanceClient.submitDishForAnalysisBlocking(
             db = db,
             dishId = dishId,
             mealSlot = mealSlot,
             dishName = hints.ifBlank { "Live Food Scan" },
             date = date
-        ) { res ->
-            submitRes = res
-            submitLatch.countDown()
-        }
-        submitLatch.await(45, TimeUnit.SECONDS)
+        )
 
         if (!submitRes.optBoolean("success", false)) {
             val statusCode = submitRes.optString("status", "")
@@ -647,7 +628,10 @@ object LiveFoodGeminiClient {
             return
         }
 
-        ioExecutor.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "live_food_save_${baseDishId}",
+            ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
             try {
                 val savedIds = mutableListOf<String>()
                 var allBackendSynced = true
@@ -734,7 +718,7 @@ object LiveFoodGeminiClient {
                     val confirmedSaved = DietLocalStore.confirmDish(app, itemDishId, cleanVariety)
                     if (analysisSaved == null || confirmedSaved == null) {
                         callback(SaveMealOutcome.Error("Database save failed — meal was not committed locally. Please retry."))
-                        return@execute
+                        return@executeNetworkOrUpload
                     }
                     savedIds.add(itemDishId)
                 }
@@ -751,8 +735,7 @@ object LiveFoodGeminiClient {
                     val isVolumeBased = !item.isCountable
                     val allowMacroOverride = !isVolumeBased || item.nutritionOrigin == NutritionOrigin.USER_EDITED
 
-                    val createLatch = CountDownLatch(1)
-                    HealthMaintenanceClient.createDish(
+                    HealthMaintenanceClient.createDishBlocking(
                         db = db,
                         mealSlot = normalizedSlot,
                         dishName = cleanVariety,
@@ -760,12 +743,9 @@ object LiveFoodGeminiClient {
                         cookingMethod = cookingMethod,
                         date = date,
                         dishId = itemDishId
-                    ) { createLatch.countDown() }
-                    createLatch.await(10, TimeUnit.SECONDS)
+                    )
 
-                    val confirmLatch = CountDownLatch(1)
-                    var syncedThis = false
-                    HealthMaintenanceClient.confirmOrCorrectDish(
+                    val confirmRes = HealthMaintenanceClient.confirmOrCorrectDishBlocking(
                         db = db,
                         dishId = itemDishId,
                         confirmedName = cleanVariety,
@@ -773,11 +753,8 @@ object LiveFoodGeminiClient {
                         weightHigh = if (!isVolumeBased) item.estimatedGrams?.toDouble() else null,
                         calLow = if (allowMacroOverride && !isVolumeBased) item.macros.caloriesKcal?.toDouble() else null,
                         calHigh = if (allowMacroOverride && !isVolumeBased) item.macros.caloriesKcal?.toDouble() else null
-                    ) { res ->
-                        syncedThis = res.optBoolean("success", false)
-                        confirmLatch.countDown()
-                    }
-                    confirmLatch.await(12, TimeUnit.SECONDS)
+                    )
+                    val syncedThis = confirmRes.optBoolean("success", false)
 
                     if (syncedThis) {
                         DietLocalStore.updateDishStatus(app, itemDishId, DietLocalStore.STATUS_SYNCED)

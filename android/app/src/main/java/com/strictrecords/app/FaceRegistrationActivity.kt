@@ -209,10 +209,17 @@ class FaceRegistrationActivity : Activity(), LifecycleOwner {
     override fun onResume() {
         super.onResume()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        if (stage == RegStage.CAPTURING &&
+            cameraProvider == null &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        ) {
+            startCamera()
+        }
     }
 
     override fun onPause() {
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        releaseCameraResources()
         super.onPause()
     }
 
@@ -223,9 +230,24 @@ class FaceRegistrationActivity : Activity(), LifecycleOwner {
 
     override fun onDestroy() {
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
-        runCatching { cameraProvider?.unbindAll() }
+        uiHandler.removeCallbacksAndMessages(null)
+        releaseCameraResources()
         analysisExecutor?.shutdownNow()
+        analysisExecutor = null
         super.onDestroy()
+    }
+
+    private fun releaseCameraResources() {
+        val doRelease = Runnable {
+            runCatching { cameraProvider?.unbindAll() }
+            cameraProvider = null
+            WakeUpCameraSession.setCameraXActive(false)
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            doRelease.run()
+        } else {
+            uiHandler.post(doRelease)
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -461,8 +483,21 @@ class FaceRegistrationActivity : Activity(), LifecycleOwner {
     }
 
     private fun startCamera() {
+        StartupStageCoordinator.ensureFeatureInitialized("wakeup_camera_ml") {
+            WakeUpEyeScanAnalyzer.ensureInitialized()
+            FaceBiometricEngine.ensureInitialized()
+        }
+        if (WakeUpCameraSession.isCamera2Active()) {
+            WakeUpCameraSession.releaseActive()
+        }
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
+            if (isFinishing || isDestroyed || lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) {
+                return@addListener
+            }
+            if (WakeUpCameraSession.isCamera2Active()) {
+                WakeUpCameraSession.releaseActive()
+            }
             try {
                 val provider = future.get()
                 cameraProvider = provider
@@ -494,10 +529,12 @@ class FaceRegistrationActivity : Activity(), LifecycleOwner {
                 }
                 previewUseCase = preview
                 analysisUseCase = analysis
+                WakeUpCameraSession.setCameraXActive(true)
                 provider.bindToLifecycle(this, selector, preview, analysis)
                 activeResolutionLabel = "${if (usingFrontCamera) "Front" else "Back"} Camera Active · ML Kit Detector Ready"
                 uiHandler.post { cameraDetectorChip.text = activeResolutionLabel }
             } catch (t: Throwable) {
+                WakeUpCameraSession.setCameraXActive(false)
                 stage = RegStage.FAILED
                 Log.e(TAG, "Camera startup failed", t)
                 uiHandler.post {
@@ -522,21 +559,37 @@ class FaceRegistrationActivity : Activity(), LifecycleOwner {
         lastAnalyzedElapsed = nowElapsed
 
         var bmp: Bitmap? = null
+        var readyToFinalizeSequence = false
         try {
-            bmp = toMirroredBitmap(proxy)
+            // Release CameraX ImageProxy immediately after YUV->Bitmap conversion.
+            bmp = try {
+                toMirroredBitmap(proxy)
+            } finally {
+                runCatching { proxy.close() }
+            }
             val id = ++frameCounter
             val ts = System.currentTimeMillis()
-            val jpg = bmpBytes(bmp)
-            val sha = MessageDigest.getInstance("SHA-256").digest(jpg).joinToString("") { "%02x".format(it) }
-            val (sample, gray) = FaceBiometricEngine.inspectBitmap(
-                source = bmp,
-                frameId = id,
-                timestampMs = ts,
-                sha256 = sha,
-                previousGrayPatch = previousGray,
-                extractEmbedding = true
-            )
-            previousGray = gray
+            val inspected = ResourceAwareTaskCoordinator.runWithCpuHeavyPermit(
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE,
+                timeoutMs = 400L
+            ) {
+                val jpg = bmpBytes(bmp)
+                val sha = MessageDigest.getInstance("SHA-256").digest(jpg).joinToString("") { "%02x".format(it) }
+                val (sample, gray) = FaceBiometricEngine.inspectBitmap(
+                    source = bmp,
+                    frameId = id,
+                    timestampMs = ts,
+                    sha256 = sha,
+                    previousGrayPatch = previousGray,
+                    extractEmbedding = true
+                )
+                Triple(jpg, sha, sample to gray)
+            } ?: return
+
+            val jpg = inspected.first
+            val sha = inspected.second
+            val sample = inspected.third.first
+            previousGray = inspected.third.second
             val obs = sample.observation
 
             if (obs.faceCount > 1) {
@@ -647,7 +700,8 @@ class FaceRegistrationActivity : Activity(), LifecycleOwner {
             }
 
             if (capturedFrames.size >= REQUIRED_CAPTURES) {
-                prepareAndUploadCapturedSequence()
+                stage = RegStage.SAVED_READY
+                readyToFinalizeSequence = true
                 return
             }
 
@@ -662,8 +716,16 @@ class FaceRegistrationActivity : Activity(), LifecycleOwner {
             )
         } finally {
             bmp?.recycle()
-            proxy.close()
+            runCatching { proxy.close() }
             processingFrame.set(false)
+            if (readyToFinalizeSequence) {
+                ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                    taskKey = "face_reg_prepare_upload_${System.currentTimeMillis()}",
+                    priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+                ) {
+                    prepareAndUploadCapturedSequence()
+                }
+            }
         }
     }
 
@@ -689,8 +751,8 @@ class FaceRegistrationActivity : Activity(), LifecycleOwner {
 
     private fun prepareAndUploadCapturedSequence() {
         stage = RegStage.SAVED_READY
+        releaseCameraResources()
         uiHandler.post {
-            runCatching { cameraProvider?.unbindAll() }
             val p = EverydayTropicalTheme.palette(this)
             progressBar.progress = 75
             instructionTitle.text = "Captured & Saved (4/4)"
@@ -751,70 +813,68 @@ class FaceRegistrationActivity : Activity(), LifecycleOwner {
             retryBtn.isEnabled = false
         }
 
-        val exec = Executors.newSingleThreadExecutor()
-        exec.execute {
-            try {
-                val res = FaceTemplateStore.uploadAndConfirmRegistration(
-                    context = this,
-                    prepared = prep,
-                    referenceJpegBytes = refBytes,
-                    actor = if (adminReplaceAuthorized) "administrator" else "user_lok",
-                    adminReplaceAuthorized = adminReplaceAuthorized,
-                    adminPin = adminPin,
-                    replaceReason = replaceReason
-                )
-                uiHandler.post {
-                    retryBtn.isEnabled = true
-                    val p = EverydayTropicalTheme.palette(this)
-                    if (res.success) {
-                        stage = RegStage.COMPLETED
-                        clearPendingFiles()
-                        progressBar.progress = 100
-                        if (res.syncedWithBackend) {
-                            instructionTitle.text = "Registration Complete (REGISTERED)"
-                            instructionSub.text = "Encrypted locally & acknowledged by backend. Separate wake-up liveness checks remain active."
-                            stagePipelineView.text = "Captured (4/4) -> Saved -> Uploaded -> Server acknowledged -> Complete"
-                        } else {
-                            instructionTitle.text = "Face Registered (Offline Mode)"
-                            instructionSub.text = "Encrypted securely on-device with Android Keystore. Server sync will complete automatically when connected."
-                            stagePipelineView.text = "Captured (4/4) -> Saved -> Encrypted Locally (Offline · Sync Queued)"
-                        }
-                        instructionTitle.setTextColor(Color.parseColor(p.green))
-                        statusBanner.text = res.message
-                        statusBanner.setTextColor(Color.parseColor(p.green))
-                        guideOverlay.setStatusColor(Color.parseColor("#10B981"))
-                        retryBtn.visibility = View.GONE
-                        primaryActionBtn.visibility = View.VISIBLE
-                        primaryActionBtn.text = "Continue"
-                        primaryActionBtn.setOnClickListener {
-                            setResult(RESULT_OK)
-                            finish()
-                        }
-                        Toast.makeText(
-                            this,
-                            if (res.syncedWithBackend) "Face registration completed successfully." else "Face registered securely on-device (offline mode).",
-                            Toast.LENGTH_LONG
-                        ).show()
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            taskKey = "face_reg_upload_${prep.templateId}",
+            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+        ) {
+            val res = FaceTemplateStore.uploadAndConfirmRegistration(
+                context = this,
+                prepared = prep,
+                referenceJpegBytes = refBytes,
+                actor = if (adminReplaceAuthorized) "administrator" else "user_lok",
+                adminReplaceAuthorized = adminReplaceAuthorized,
+                adminPin = adminPin,
+                replaceReason = replaceReason
+            )
+            uiHandler.post {
+                retryBtn.isEnabled = true
+                val p = EverydayTropicalTheme.palette(this)
+                if (res.success) {
+                    stage = RegStage.COMPLETED
+                    clearPendingFiles()
+                    progressBar.progress = 100
+                    if (res.syncedWithBackend) {
+                        instructionTitle.text = "Registration Complete (REGISTERED)"
+                        instructionSub.text = "Encrypted locally & acknowledged by backend. Separate wake-up liveness checks remain active."
+                        stagePipelineView.text = "Captured (4/4) -> Saved -> Uploaded -> Server acknowledged -> Complete"
                     } else {
-                        // Recoverable rejection: keep saved 4/4 captures and let user retry
-                        stage = RegStage.UPLOAD_FAILED
-                        progressBar.progress = 75
-                        instructionTitle.text = "Registration Rejected — Captures Preserved"
-                        instructionTitle.setTextColor(Color.parseColor(p.error))
-                        instructionSub.text = res.message
-                        stagePipelineView.text = "Captured (4/4) [Saved] -> Policy rejection (existing profile intact)"
-                        statusBanner.text = res.message
-                        statusBanner.setTextColor(Color.parseColor(p.error))
-                        guideOverlay.setStatusColor(Color.parseColor("#F59E0B"))
-                        retryBtn.visibility = View.VISIBLE
-                        retryBtn.text = "Recapture 4/4"
-                        primaryActionBtn.visibility = View.VISIBLE
-                        primaryActionBtn.text = "Retry Upload"
-                        primaryActionBtn.setOnClickListener { performBackendUpload() }
+                        instructionTitle.text = "Face Registered (Offline Mode)"
+                        instructionSub.text = "Encrypted securely on-device with Android Keystore. Server sync will complete automatically when connected."
+                        stagePipelineView.text = "Captured (4/4) -> Saved -> Encrypted Locally (Offline · Sync Queued)"
                     }
+                    instructionTitle.setTextColor(Color.parseColor(p.green))
+                    statusBanner.text = res.message
+                    statusBanner.setTextColor(Color.parseColor(p.green))
+                    guideOverlay.setStatusColor(Color.parseColor("#10B981"))
+                    retryBtn.visibility = View.GONE
+                    primaryActionBtn.visibility = View.VISIBLE
+                    primaryActionBtn.text = "Continue"
+                    primaryActionBtn.setOnClickListener {
+                        setResult(RESULT_OK)
+                        finish()
+                    }
+                    Toast.makeText(
+                        this,
+                        if (res.syncedWithBackend) "Face registration completed successfully." else "Face registered securely on-device (offline mode).",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    // Recoverable rejection: keep saved 4/4 captures and let user retry
+                    stage = RegStage.UPLOAD_FAILED
+                    progressBar.progress = 75
+                    instructionTitle.text = "Registration Rejected — Captures Preserved"
+                    instructionTitle.setTextColor(Color.parseColor(p.error))
+                    instructionSub.text = res.message
+                    stagePipelineView.text = "Captured (4/4) [Saved] -> Policy rejection (existing profile intact)"
+                    statusBanner.text = res.message
+                    statusBanner.setTextColor(Color.parseColor(p.error))
+                    guideOverlay.setStatusColor(Color.parseColor("#F59E0B"))
+                    retryBtn.visibility = View.VISIBLE
+                    retryBtn.text = "Recapture 4/4"
+                    primaryActionBtn.visibility = View.VISIBLE
+                    primaryActionBtn.text = "Retry Upload"
+                    primaryActionBtn.setOnClickListener { performBackendUpload() }
                 }
-            } finally {
-                exec.shutdown()
             }
         }
     }

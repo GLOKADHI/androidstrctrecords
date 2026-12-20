@@ -10,7 +10,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Client for StrictRecords Authoritative Health & Maintenance API (/api/health endpoints).
@@ -20,10 +20,20 @@ object HealthMaintenanceClient {
 
     private const val TAG = "HealthMaintenanceClient"
     private const val ENDPOINT_COOLDOWN_MS = 30_000L
-    // The Diet & Health dashboard asks independent sources in parallel. Keep enough
-    // workers for those requests so one slow source cannot serialize the whole refresh.
-    private val executor = Executors.newFixedThreadPool(8)
+    private val reqSeq = AtomicLong(0L)
     private val endpointCooldownUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun runNetwork(
+        label: String,
+        priority: ResourceAwareTaskCoordinator.TaskPriority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE,
+        block: () -> Unit
+    ) {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "hm_${label}_${reqSeq.incrementAndGet()}",
+            priority,
+            block
+        )
+    }
 
     internal fun resetEndpointCacheForTesting() {
         endpointCooldownUntil.clear()
@@ -149,40 +159,63 @@ object HealthMaintenanceClient {
     // ── 1. Daily Overview & Journal ──
 
     fun submitBathReschedule(db: StrictRecordsLocalDb, payload: JSONObject, callback: (JSONObject) -> Unit) {
-        executor.execute {
+        runNetwork("bath_reschedule") {
             callback(request(db, "POST", "/api/bath/reschedule/request", JSONObject(payload.toString()), timeoutMs = 35000))
         }
     }
 
     fun getBathReschedule(db: StrictRecordsLocalDb, requestId: String, callback: (JSONObject) -> Unit) {
-        executor.execute {
+        runNetwork("bath_reschedule_get") {
             val id = java.net.URLEncoder.encode(requestId, "UTF-8")
             callback(request(db, "GET", "/api/bath/reschedule/request?request_id=$id", timeoutMs = 10000))
         }
     }
 
     fun getOverview(db: StrictRecordsLocalDb, date: String, callback: (JSONObject) -> Unit) {
-        executor.execute {
+        runNetwork("overview") {
             val res = request(db, "GET", "/api/health/overview?date=$date&account_id=${account(db)}")
             callback(res)
         }
     }
 
     fun getDailySummary(db: StrictRecordsLocalDb, date: String, callback: (JSONObject) -> Unit) {
-        executor.execute {
+        runNetwork("daily_summary") {
             val res = request(db, "GET", "/api/health/daily_summary?date=$date&account_id=${account(db)}")
             callback(res)
         }
     }
 
     fun getJournal(db: StrictRecordsLocalDb, date: String, callback: (JSONObject) -> Unit) {
-        executor.execute {
+        runNetwork("journal") {
             val res = request(db, "GET", "/api/health/journal?date=$date&account_id=${account(db)}")
             callback(res)
         }
     }
 
     // ── 2. Dish Management ──
+
+    internal fun createDishBlocking(
+        db: StrictRecordsLocalDb,
+        mealSlot: String,
+        dishName: String,
+        ingredients: String,
+        cookingMethod: String,
+        date: String,
+        dishId: String? = null
+    ): JSONObject {
+        val body = JSONObject().apply {
+            put("meal_slot", mealSlot.uppercase())
+            put("dish_name", dishName)
+            put("ingredients_text", ingredients)
+            put("cooking_method", cookingMethod)
+            put("date", date)
+            put("account_id", account(db))
+            if (!dishId.isNullOrBlank()) {
+                put("dish_id", dishId)
+            }
+        }
+        return request(db, "POST", "/api/health/dish/create", body)
+    }
 
     fun createDish(
         db: StrictRecordsLocalDb,
@@ -194,21 +227,36 @@ object HealthMaintenanceClient {
         dishId: String? = null,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
-            val body = JSONObject().apply {
-                put("meal_slot", mealSlot.uppercase())
-                put("dish_name", dishName)
-                put("ingredients_text", ingredients)
-                put("cooking_method", cookingMethod)
-                put("date", date)
-                put("account_id", account(db))
-                if (!dishId.isNullOrBlank()) {
-                    put("dish_id", dishId)
-                }
-            }
-            val res = request(db, "POST", "/api/health/dish/create", body)
-            callback(res)
+        runNetwork("create_dish") {
+            callback(createDishBlocking(db, mealSlot, dishName, ingredients, cookingMethod, date, dishId))
         }
+    }
+
+    internal fun uploadDishPhotoBlocking(
+        db: StrictRecordsLocalDb,
+        dishId: String,
+        viewAngle: String,
+        photoBytes: ByteArray,
+        anglePitchDeg: Float?,
+        retake: Boolean = true,
+        mealSlot: String? = null,
+        dishName: String? = null,
+        date: String? = null,
+        onProgress: ((bytesUploaded: Long, totalBytes: Long) -> Unit)? = null
+    ): JSONObject {
+        val base64 = Base64.encodeToString(photoBytes, Base64.NO_WRAP)
+        val body = JSONObject().apply {
+            put("dish_id", dishId)
+            put("view_angle", viewAngle)
+            put("image_base64", base64)
+            if (anglePitchDeg != null) put("angle_pitch_deg", anglePitchDeg.toDouble())
+            put("camera_source", "ANDROID_CAMERA")
+            put("retake", retake)
+            if (!mealSlot.isNullOrBlank()) put("meal_slot", mealSlot)
+            if (!dishName.isNullOrBlank()) put("dish_name", dishName)
+            if (!date.isNullOrBlank()) put("date", date)
+        }
+        return request(db, "POST", "/api/health/dish/photo", body, timeoutMs = 45000, onProgress = onProgress)
     }
 
     fun uploadDishPhoto(
@@ -224,22 +272,25 @@ object HealthMaintenanceClient {
         onProgress: ((bytesUploaded: Long, totalBytes: Long) -> Unit)? = null,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
-            val base64 = Base64.encodeToString(photoBytes, Base64.NO_WRAP)
-            val body = JSONObject().apply {
-                put("dish_id", dishId)
-                put("view_angle", viewAngle)
-                put("image_base64", base64)
-                if (anglePitchDeg != null) put("angle_pitch_deg", anglePitchDeg.toDouble())
-                put("camera_source", "ANDROID_CAMERA")
-                put("retake", retake)
-                if (!mealSlot.isNullOrBlank()) put("meal_slot", mealSlot)
-                if (!dishName.isNullOrBlank()) put("dish_name", dishName)
-                if (!date.isNullOrBlank()) put("date", date)
-            }
-            val res = request(db, "POST", "/api/health/dish/photo", body, timeoutMs = 45000, onProgress = onProgress)
-            callback(res)
+        runNetwork("upload_dish_photo") {
+            callback(uploadDishPhotoBlocking(db, dishId, viewAngle, photoBytes, anglePitchDeg, retake, mealSlot, dishName, date, onProgress))
         }
+    }
+
+    internal fun submitDishForAnalysisBlocking(
+        db: StrictRecordsLocalDb,
+        dishId: String,
+        mealSlot: String? = null,
+        dishName: String? = null,
+        date: String? = null
+    ): JSONObject {
+        val body = JSONObject().apply {
+            put("dish_id", dishId)
+            if (!mealSlot.isNullOrBlank()) put("meal_slot", mealSlot)
+            if (!dishName.isNullOrBlank()) put("dish_name", dishName)
+            if (!date.isNullOrBlank()) put("date", date)
+        }
+        return request(db, "POST", "/api/health/dish/submit", body, timeoutMs = 60000)
     }
 
     fun submitDishForAnalysis(
@@ -250,16 +301,29 @@ object HealthMaintenanceClient {
         date: String? = null,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
-            val body = JSONObject().apply {
-                put("dish_id", dishId)
-                if (!mealSlot.isNullOrBlank()) put("meal_slot", mealSlot)
-                if (!dishName.isNullOrBlank()) put("dish_name", dishName)
-                if (!date.isNullOrBlank()) put("date", date)
-            }
-            val res = request(db, "POST", "/api/health/dish/submit", body, timeoutMs = 60000)
-            callback(res)
+        runNetwork("submit_dish") {
+            callback(submitDishForAnalysisBlocking(db, dishId, mealSlot, dishName, date))
         }
+    }
+
+    internal fun confirmOrCorrectDishBlocking(
+        db: StrictRecordsLocalDb,
+        dishId: String,
+        confirmedName: String?,
+        weightLow: Double?,
+        weightHigh: Double?,
+        calLow: Double?,
+        calHigh: Double?
+    ): JSONObject {
+        val body = JSONObject().apply {
+            put("dish_id", dishId)
+            if (confirmedName != null) put("confirmed_dish_name", confirmedName)
+            if (weightLow != null) put("corrected_weight_grams_low", weightLow)
+            if (weightHigh != null) put("corrected_weight_grams_high", weightHigh)
+            if (calLow != null) put("corrected_calories_low", calLow)
+            if (calHigh != null) put("corrected_calories_high", calHigh)
+        }
+        return request(db, "POST", "/api/health/dish/confirm", body)
     }
 
     fun confirmOrCorrectDish(
@@ -272,17 +336,8 @@ object HealthMaintenanceClient {
         calHigh: Double?,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
-            val body = JSONObject().apply {
-                put("dish_id", dishId)
-                if (confirmedName != null) put("confirmed_dish_name", confirmedName)
-                if (weightLow != null) put("corrected_weight_grams_low", weightLow)
-                if (weightHigh != null) put("corrected_weight_grams_high", weightHigh)
-                if (calLow != null) put("corrected_calories_low", calLow)
-                if (calHigh != null) put("corrected_calories_high", calHigh)
-            }
-            val res = request(db, "POST", "/api/health/dish/confirm", body)
-            callback(res)
+        runNetwork("confirm_dish") {
+            callback(confirmOrCorrectDishBlocking(db, dishId, confirmedName, weightLow, weightHigh, calLow, calHigh))
         }
     }
 
@@ -317,7 +372,7 @@ object HealthMaintenanceClient {
         calibrationOverride: JSONObject?,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
+        runNetwork("recalc_dish") {
             val body = JSONObject().apply {
                 put("dish_id", dishId)
                 if (correctedDishName != null) put("corrected_dish_name", correctedDishName)
@@ -336,7 +391,7 @@ object HealthMaintenanceClient {
         dishId: String,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
+        runNetwork("delete_dish") {
             val body = JSONObject().apply {
                 put("dish_id", dishId)
                 put("account_id", account(db))
@@ -352,7 +407,7 @@ object HealthMaintenanceClient {
         reason: String,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
+        runNetwork("skip_dinner") {
             val body = JSONObject().apply {
                 put("date", date)
                 put("reason", reason)
@@ -366,7 +421,7 @@ object HealthMaintenanceClient {
     // ── 3. Gym & Workouts ──
 
     fun getGymSummary(db: StrictRecordsLocalDb, date: String, callback: (JSONObject) -> Unit) {
-        executor.execute {
+        runNetwork("gym_summary") {
             val res = request(db, "GET", "/api/health/gym?date=$date&account_id=${account(db)}")
             callback(res)
         }
@@ -383,7 +438,7 @@ object HealthMaintenanceClient {
         activeCalories: Double?,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
+        runNetwork("record_workout") {
             val body = JSONObject().apply {
                 put("date", date)
                 put("account_id", account(db))
@@ -404,7 +459,7 @@ object HealthMaintenanceClient {
     // ── 4. Health Connect & Sync ──
 
     fun getSyncStatus(db: StrictRecordsLocalDb, date: String, callback: (JSONObject) -> Unit) {
-        executor.execute {
+        runNetwork("sync_status", ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED) {
             val res = request(db, "GET", "/api/health/sync_status?date=$date&account_id=${account(db)}")
             callback(res)
         }
@@ -418,7 +473,7 @@ object HealthMaintenanceClient {
         isGoogleFitInstalled: Boolean,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
+        runNetwork("ingest_health", ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED) {
             val body = JSONObject().apply {
                 put("date", date)
                 put("account_id", account(db))
@@ -434,21 +489,21 @@ object HealthMaintenanceClient {
     // ── 5. Daily Health Report & YouTube Eligibility (70%) ──
 
     fun getDailyHealthReport(db: StrictRecordsLocalDb, date: String, callback: (JSONObject) -> Unit) {
-        executor.execute {
+        runNetwork("health_report") {
             val res = request(db, "GET", "/api/health/report?date=$date&account_id=${account(db)}")
             callback(res)
         }
     }
 
     fun evaluateEligibility(db: StrictRecordsLocalDb, date: String, callback: (JSONObject) -> Unit) {
-        executor.execute {
+        runNetwork("eligibility") {
             val res = request(db, "GET", "/api/health/eligibility?date=$date&account_id=${account(db)}")
             callback(res)
         }
     }
 
     fun evaluateActivityGoal(db: StrictRecordsLocalDb, date: String, callback: (JSONObject) -> Unit) {
-        executor.execute {
+        runNetwork("activity_goal") {
             val res = request(db, "GET", "/api/health/goal?date=$date&account_id=${account(db)}")
             callback(res)
         }
@@ -463,7 +518,7 @@ object HealthMaintenanceClient {
         screenCaptureGranted: Boolean,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
+        runNetwork("assistant_start") {
             val body = JSONObject().apply {
                 put("date", date)
                 put("account_id", account(db))
@@ -484,7 +539,7 @@ object HealthMaintenanceClient {
         screenshotBytes: ByteArray?,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
+        runNetwork("assistant_capture") {
             val body = JSONObject().apply {
                 put("session_id", sessionId)
                 if (stepId != null) put("step_id", stepId)
@@ -503,7 +558,7 @@ object HealthMaintenanceClient {
         sessionId: String,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
+        runNetwork("assistant_confirm") {
             val body = JSONObject().apply {
                 put("session_id", sessionId)
             }
@@ -518,7 +573,7 @@ object HealthMaintenanceClient {
         reason: String = "USER_DISMISSED",
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
+        runNetwork("assistant_stop") {
             val body = JSONObject().apply {
                 put("session_id", sessionId)
                 put("account_id", account(db))
@@ -531,15 +586,47 @@ object HealthMaintenanceClient {
 
     // ── 7. Mi Fitness Daily Report & Screenshots ──
 
+    internal fun getMiFitnessDailyReportBlocking(
+        db: StrictRecordsLocalDb,
+        date: String
+    ): JSONObject {
+        return request(db, "GET", "/api/health/mifitness/report?date=$date&account_id=${account(db)}")
+    }
+
     fun getMiFitnessDailyReport(
         db: StrictRecordsLocalDb,
         date: String,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
-            val res = request(db, "GET", "/api/health/mifitness/report?date=$date&account_id=${account(db)}")
-            callback(res)
+        runNetwork("mifit_report") {
+            callback(getMiFitnessDailyReportBlocking(db, date))
         }
+    }
+
+    internal fun saveMiFitnessScreenshotBlocking(
+        db: StrictRecordsLocalDb,
+        date: String,
+        screenCategory: String,
+        photoBytes: ByteArray,
+        extractedOcrText: String = "",
+        screenTimestamp: String? = null,
+        sha256: String? = null,
+        onProgress: ((bytesUploaded: Long, totalBytes: Long) -> Unit)? = null
+    ): JSONObject {
+        val base64 = Base64.encodeToString(photoBytes, Base64.NO_WRAP)
+        val body = JSONObject().apply {
+            put("date", date)
+            put("account_id", account(db))
+            put("screen_category", screenCategory)
+            put("image_base64", base64)
+            put("extracted_ocr_text", extractedOcrText)
+            if (!sha256.isNullOrBlank()) put("sha256", sha256)
+            if (screenTimestamp != null) {
+                put("screen_timestamp", screenTimestamp)
+                put("captured_at", screenTimestamp)
+            }
+        }
+        return request(db, "POST", "/api/health/mifitness/capture", body, timeoutMs = 30000, onProgress = onProgress)
     }
 
     fun saveMiFitnessScreenshot(
@@ -553,22 +640,8 @@ object HealthMaintenanceClient {
         onProgress: ((bytesUploaded: Long, totalBytes: Long) -> Unit)? = null,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
-            val base64 = Base64.encodeToString(photoBytes, Base64.NO_WRAP)
-            val body = JSONObject().apply {
-                put("date", date)
-                put("account_id", account(db))
-                put("screen_category", screenCategory)
-                put("image_base64", base64)
-                put("extracted_ocr_text", extractedOcrText)
-                if (!sha256.isNullOrBlank()) put("sha256", sha256)
-                if (screenTimestamp != null) {
-                    put("screen_timestamp", screenTimestamp)
-                    put("captured_at", screenTimestamp)
-                }
-            }
-            val res = request(db, "POST", "/api/health/mifitness/capture", body, timeoutMs = 30000, onProgress = onProgress)
-            callback(res)
+        runNetwork("mifit_capture") {
+            callback(saveMiFitnessScreenshotBlocking(db, date, screenCategory, photoBytes, extractedOcrText, screenTimestamp, sha256, onProgress))
         }
     }
 
@@ -579,7 +652,7 @@ object HealthMaintenanceClient {
         reason: String,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
+        runNetwork("mifit_unavailable") {
             val body = JSONObject().apply {
                 put("date", date)
                 put("account_id", account(db))
@@ -591,32 +664,70 @@ object HealthMaintenanceClient {
         }
     }
 
+    internal fun submitMiFitnessDailyReportBlocking(
+        db: StrictRecordsLocalDb,
+        date: String
+    ): JSONObject {
+        val body = JSONObject().apply {
+            put("date", date)
+            put("account_id", account(db))
+        }
+        return request(db, "POST", "/api/health/mifitness/submit", body, timeoutMs = 60000)
+    }
+
     fun submitMiFitnessDailyReport(
         db: StrictRecordsLocalDb,
         date: String,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
-            val body = JSONObject().apply {
-                put("date", date)
-                put("account_id", account(db))
-            }
-            val res = request(db, "POST", "/api/health/mifitness/submit", body, timeoutMs = 60000)
-            callback(res)
+        runNetwork("mifit_submit") {
+            callback(submitMiFitnessDailyReportBlocking(db, date))
         }
     }
 
     // ── 8. Sweatcoin Daily Report & Screenshots ──
+
+    internal fun getSweatcoinDailyReportBlocking(
+        db: StrictRecordsLocalDb,
+        date: String
+    ): JSONObject {
+        return request(db, "GET", "/api/health/sweatcoin/report?date=$date&account_id=${account(db)}")
+    }
 
     fun getSweatcoinDailyReport(
         db: StrictRecordsLocalDb,
         date: String,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
-            val res = request(db, "GET", "/api/health/sweatcoin/report?date=$date&account_id=${account(db)}")
-            callback(res)
+        runNetwork("sweatcoin_report") {
+            callback(getSweatcoinDailyReportBlocking(db, date))
         }
+    }
+
+    internal fun saveSweatcoinScreenshotBlocking(
+        db: StrictRecordsLocalDb,
+        date: String,
+        screenCategory: String,
+        photoBytes: ByteArray,
+        extractedOcrText: String = "",
+        screenTimestamp: String? = null,
+        sha256: String? = null,
+        onProgress: ((bytesUploaded: Long, totalBytes: Long) -> Unit)? = null
+    ): JSONObject {
+        val base64 = Base64.encodeToString(photoBytes, Base64.NO_WRAP)
+        val body = JSONObject().apply {
+            put("date", date)
+            put("account_id", account(db))
+            put("screen_category", screenCategory)
+            put("image_base64", base64)
+            put("extracted_ocr_text", extractedOcrText)
+            if (!sha256.isNullOrBlank()) put("sha256", sha256)
+            if (screenTimestamp != null) {
+                put("screen_timestamp", screenTimestamp)
+                put("captured_at", screenTimestamp)
+            }
+        }
+        return request(db, "POST", "/api/health/sweatcoin/capture", body, timeoutMs = 30000, onProgress = onProgress)
     }
 
     fun saveSweatcoinScreenshot(
@@ -630,22 +741,8 @@ object HealthMaintenanceClient {
         onProgress: ((bytesUploaded: Long, totalBytes: Long) -> Unit)? = null,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
-            val base64 = Base64.encodeToString(photoBytes, Base64.NO_WRAP)
-            val body = JSONObject().apply {
-                put("date", date)
-                put("account_id", account(db))
-                put("screen_category", screenCategory)
-                put("image_base64", base64)
-                put("extracted_ocr_text", extractedOcrText)
-                if (!sha256.isNullOrBlank()) put("sha256", sha256)
-                if (screenTimestamp != null) {
-                    put("screen_timestamp", screenTimestamp)
-                    put("captured_at", screenTimestamp)
-                }
-            }
-            val res = request(db, "POST", "/api/health/sweatcoin/capture", body, timeoutMs = 30000, onProgress = onProgress)
-            callback(res)
+        runNetwork("sweatcoin_capture") {
+            callback(saveSweatcoinScreenshotBlocking(db, date, screenCategory, photoBytes, extractedOcrText, screenTimestamp, sha256, onProgress))
         }
     }
 
@@ -656,7 +753,7 @@ object HealthMaintenanceClient {
         reason: String,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
+        runNetwork("sweatcoin_unavailable") {
             val body = JSONObject().apply {
                 put("date", date)
                 put("account_id", account(db))
@@ -668,18 +765,24 @@ object HealthMaintenanceClient {
         }
     }
 
+    internal fun submitSweatcoinDailyReportBlocking(
+        db: StrictRecordsLocalDb,
+        date: String
+    ): JSONObject {
+        val body = JSONObject().apply {
+            put("date", date)
+            put("account_id", account(db))
+        }
+        return request(db, "POST", "/api/health/sweatcoin/submit", body, timeoutMs = 60000)
+    }
+
     fun submitSweatcoinDailyReport(
         db: StrictRecordsLocalDb,
         date: String,
         callback: (JSONObject) -> Unit
     ) {
-        executor.execute {
-            val body = JSONObject().apply {
-                put("date", date)
-                put("account_id", account(db))
-            }
-            val res = request(db, "POST", "/api/health/sweatcoin/submit", body, timeoutMs = 60000)
-            callback(res)
+        runNetwork("sweatcoin_submit") {
+            callback(submitSweatcoinDailyReportBlocking(db, date))
         }
     }
 }

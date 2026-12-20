@@ -49,11 +49,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
-import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -677,7 +675,10 @@ object WakeUpVerificationController {
                 }
                 finalizeWakeUpBtn.isEnabled = false
                 finalizeWakeUpBtn.text = "Reconciling Points Ledger..."
-                Thread {
+                ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                    taskKey = "wakeup_ctrl_finalize_$today",
+                    priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+                ) {
                     val wakeRewardPts = WakeUpRewardPolicy.evaluateForVerifiedTimestamp(
                         verifiedCompletionEpochMs = db.authoritativeNowMs(),
                         accountId = latest.accountId,
@@ -707,7 +708,7 @@ object WakeUpVerificationController {
                             onUpdated()
                         }
                     }
-                }.start()
+                }
             }
         }
         root.addView(finalizeWakeUpBtn)
@@ -749,9 +750,15 @@ object WakeUpVerificationController {
                     durableRec?.state == WakeUpVerificationState.SubmissionPipelineState.APPROVED_POINTS_CREDIT_ERROR
                 )
             val hasRetryPending = !isDevMode && durableRec?.state == WakeUpVerificationState.SubmissionPipelineState.RETRY_PENDING
+            val hasQueuedUpload = !isDevMode && (
+                proofVerdict == "QUEUED_UPLOAD" ||
+                    durableRec?.state == WakeUpVerificationState.SubmissionPipelineState.AWAITING_ACK ||
+                    durableRec?.state == WakeUpVerificationState.SubmissionPipelineState.SAVED_LOCALLY
+                )
 
             step1Header.text = when {
                 hasPointsCreditError -> "Step 1 · Approved · Points Reconciliation Error ⚠"
+                hasQueuedUpload -> "Step 1 · Captured Locally · Queued for Background Upload"
                 hasRetryPending -> "Step 1 · Saved Locally · Upload Retry Pending"
                 step1Done -> if (isDevMode) "Step 1 · Demo Face Verification · Proof Validated ✓" else "Step 1 · Mandatory Camera & Head-Pose · Proof Validated ✓"
                 proofVerdict == "NOT_VALIDATED" || proofReason.isNotBlank() ->
@@ -762,7 +769,7 @@ object WakeUpVerificationController {
                 Color.parseColor(
                     when {
                         hasPointsCreditError -> p.error
-                        hasRetryPending -> p.amber
+                        hasQueuedUpload || hasRetryPending -> p.amber
                         step1Done -> p.green
                         proofVerdict == "NOT_VALIDATED" || proofReason.isNotBlank() -> p.error
                         else -> p.accentGold
@@ -779,7 +786,10 @@ object WakeUpVerificationController {
                 step1ActionBtn.setOnClickListener {
                     step1ActionBtn.isEnabled = false
                     step1ActionBtn.text = "Retrying Points Credit..."
-                    Thread {
+                    ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+                        taskKey = "wakeup_ctrl_retry_points_$today",
+                        priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+                    ) {
                         val wakeRewardPts = WakeUpRewardPolicy.evaluateForVerifiedTimestamp(
                             verifiedCompletionEpochMs = db.authoritativeNowMs(),
                             accountId = durableRec.accountId,
@@ -803,7 +813,7 @@ object WakeUpVerificationController {
                             refreshAllStepStates()
                             onUpdated()
                         }
-                    }.start()
+                    }
                 }
             } else if (step1Done) {
                 step1Progress.progress = 100
@@ -814,13 +824,15 @@ object WakeUpVerificationController {
                 } else ""
                 step1MetricsText.text = if (isDevMode) {
                     "PROOF STATUS: VALIDATED ✓ (Demo Mode · 0 points)\n${proofReason.ifBlank { "Registered face identity, 10s scan & eye-gaze directions validated for $today." }}"
+                } else if (hasQueuedUpload) {
+                    "PROOF STATUS: CAPTURED LOCALLY (QUEUED FOR UPLOAD)$txSuffix\n${proofReason.ifBlank { "3/3 captured · queued for background upload & post-ack points settlement." }}"
                 } else {
                     "PROOF STATUS: VALIDATED ✓$txSuffix\n${proofReason.ifBlank { "Face calibration, 4-direction eye gaze & consistency validated for $today." }}"
                 }
-                step1MetricsText.setTextColor(Color.parseColor(if (hasRetryPending) p.amber else p.green))
-                step1ActionBtn.text = if (isDevMode) "✓ Proof Validated · Re-Run Demo Check" else if (hasRetryPending) "Retry Pending Upload" else "Camera Proof Validated"
-                step1ActionBtn.isEnabled = isDevMode || hasRetryPending
-                step1ActionBtn.setTextColor(Color.parseColor(if (isDevMode || hasRetryPending) p.onForest else p.textDim))
+                step1MetricsText.setTextColor(Color.parseColor(if (hasRetryPending || hasQueuedUpload) p.amber else p.green))
+                step1ActionBtn.text = if (isDevMode) "✓ Proof Validated · Re-Run Demo Check" else if (hasRetryPending || hasQueuedUpload) "Retry Pending Upload" else "Camera Proof Validated"
+                step1ActionBtn.isEnabled = isDevMode || hasRetryPending || hasQueuedUpload
+                step1ActionBtn.setTextColor(Color.parseColor(if (isDevMode || hasRetryPending || hasQueuedUpload) p.onForest else p.textDim))
             } else {
                 step1Progress.progress = 0
                 if (proofVerdict == "NOT_VALIDATED" || proofReason.isNotBlank()) {
@@ -872,7 +884,7 @@ object WakeUpVerificationController {
 
             // Reconcile Wake-Up 7-stage pipeline status from EvidencePipelineRepository
             val wakePipeRecords = if (!isDevMode) {
-                EvidencePipelineRepository.getAllRecords(activity).filter {
+                EvidencePipelineRepository.recordsFlow.value.filter {
                     it.date == today && (
                         it.category.equals("WAKE_UP", ignoreCase = true) ||
                             it.taskType == "WAKE_UP_HEAD_POSE_CHALLENGE" ||
@@ -1000,22 +1012,30 @@ object WakeUpVerificationController {
                             val acceptedBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, false)
                             stopCameraResources()
                             step1MetricsText.text = "Validating registered face identity & proof..."
-                            Thread {
+                            ResourceAwareTaskCoordinator.executeDbOrUi(
+                                taskKey = "wakeup_ctrl_cam2_save_$today",
+                                priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+                            ) {
                                 val saved = runCatching {
                                     if (!FaceTemplateStore.isEnrolledForUser(activity)) {
                                         db.setWakeConfig("camera_save_error", today, isDevMode, "Registered face profile required before wake-up verification.")
                                         return@runCatching false
                                     }
-                                    val bio = FaceBiometricEngine.verifyWakeUpSession(
-                                        context = activity,
-                                        frameBitmaps = listOf(acceptedBitmap),
-                                        requireMotionVariation = false
-                                    )
+                                    val bio = ResourceAwareTaskCoordinator.runWithCpuHeavyPermit(
+                                        priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE,
+                                        timeoutMs = 15_000L
+                                    ) {
+                                        FaceBiometricEngine.verifyWakeUpSession(
+                                            context = activity,
+                                            frameBitmaps = listOf(acceptedBitmap),
+                                            requireMotionVariation = false
+                                        )
+                                    } ?: return@runCatching false
                                     if (!bio.matched || bio.verdict != PresentationAttackRules.SpoofVerdict.APPROVED) {
                                         db.setWakeConfig("camera_save_error", today, isDevMode, bio.userMessage)
                                         return@runCatching false
                                     }
-                                    val jpeg = ByteArrayOutputStream().use { stream -> acceptedBitmap.compress(Bitmap.CompressFormat.JPEG, 86, stream); stream.toByteArray() }
+                                    val jpeg = WakeUpSubmissionCoordinator.compressBitmapToJpegBytes(acceptedBitmap, 86)
                                     val accId = db.getDeviceRegistration()?.optString("account_id").orEmpty().ifBlank { "user_lok" }
                                     WakeUpSubmissionCoordinator.preserveCapturedPhoto(
                                         filesDir = activity.filesDir,
@@ -1050,7 +1070,7 @@ object WakeUpVerificationController {
                                         step1ActionBtn.text = "RETRY LIVE CAMERA SCAN"
                                     }
                                 }
-                            }.start()
+                            }
                         }
                     }
                 },
@@ -1080,6 +1100,8 @@ object WakeUpVerificationController {
             when (FaceTemplateStore.resolveAuthoritativeState(activity)) {
                 FaceTemplateStore.EnrollmentState.ENROLLED,
                 FaceTemplateStore.EnrollmentState.SYNC_PENDING -> {
+                    stopCameraResources()
+                    WakeUpCameraSession.releaseActive()
                     val intent = android.content.Intent(activity, WakeUpVerificationActivity::class.java).apply {
                         putExtra(WakeUpVerificationActivity.EXTRA_IS_DEV_MODE, isDevMode)
                     }
@@ -1260,7 +1282,7 @@ object WakeUpVerificationController {
                 }
             }
         }
-        EvidencePipelineRepository.refreshFromDb(activity)
+        EvidencePipelineRepository.refreshFromDbAsync(activity)
 
         dialog.setOnDismissListener {
             pipelineJob.cancel()
@@ -1309,7 +1331,6 @@ object WakeUpVerificationController {
         fun dp(v: Int): Int = (v * density).toInt()
 
         val p = EverydayTropicalTheme.palette(activity)
-        val diagExecutor = Executors.newSingleThreadExecutor()
         val uiHandler = Handler(Looper.getMainLooper())
         val diagSessionId = "diag_" + UUID.randomUUID().toString().replace("-", "").take(24)
 
@@ -1460,7 +1481,10 @@ object WakeUpVerificationController {
             runSuiteBtn.isEnabled = false
             runSuiteBtn.text = "TESTING IN PROGRESS..."
 
-            diagExecutor.execute {
+            ResourceAwareTaskCoordinator.executeDbOrUi(
+                taskKey = "wakeup_diag_$diagSessionId",
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE
+            ) {
                 // Requirement A: Camera & Live-Presence
                 val hasCamPerm = activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                 val hasCamHw = HardwareDeviceVerifier.isCameraHardwareAvailable(activity)

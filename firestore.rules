@@ -703,8 +703,9 @@ service cloud.firestore {
         'entity_table', 'entity_key', 'operation_id', 'source_device_id',
         'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
         'server_updated_at', 'updated_at', 'created_at',
-        'record_key', 'domain', 'dish_id', 'meal_slot', 'date',
-        'registration_method', 'total_calories_kcal', 'total_protein_g',
+        'record_key', 'domain', 'dish_id', 'idempotency_key', 'meal_slot', 'date',
+        'registration_method', 'confirmed_by_user', 'submission_state', 'nutrition_origin',
+        'total_calories_kcal', 'total_protein_g',
         'total_carbs_g', 'total_fat_g', 'total_fibre_g', 'items_count',
         'water_ml', 'sleep_minutes', 'steps', 'weight_kg', 'payload',
         'items', 'notes'
@@ -714,9 +715,13 @@ service cloud.firestore {
              isValidOptionalString(data, 'record_key', 0, 240) &&
              isValidOptionalString(data, 'domain', 0, 64) &&
              isValidOptionalString(data, 'dish_id', 0, 128) &&
+             isValidOptionalString(data, 'idempotency_key', 0, 128) &&
              isValidOptionalString(data, 'meal_slot', 0, 64) &&
              isValidOptionalString(data, 'date', 0, 32) &&
              isValidOptionalString(data, 'registration_method', 0, 64) &&
+             isOptionalBool(data, 'confirmed_by_user') &&
+             isValidOptionalString(data, 'submission_state', 0, 64) &&
+             isValidOptionalString(data, 'nutrition_origin', 0, 64) &&
              isOptionalNumberRange(data, 'total_calories_kcal', 0, 100000) &&
              isOptionalNumberRange(data, 'total_protein_g', 0, 10000) &&
              isOptionalNumberRange(data, 'total_carbs_g', 0, 10000) &&
@@ -965,11 +970,12 @@ service cloud.firestore {
         'user_id', 'workspace_id', 'is_deleted', 'server_version_ms',
         'server_updated_at', 'updated_at', 'created_at',
         'settlement_id', 'user_uid', 'closing_local_date', 'timezone',
+        'settlement_type', 'parent_settlement_id', 'original_event_date', 'approval_timestamp',
         'eligible_tx_ids', 'newly_eligible_points', 'previous_remainder',
         'total_points_settled', 'conversion_threshold', 'whole_coins_generated',
-        'new_remainder', 'resulting_spendable_balance',
-        'resulting_lifetime_coins_earned', 'status', 'commit_timestamp_ms',
-        'committed_at', 'backend_acknowledged'
+        'new_remainder', 'previous_lifetime_coins_earned',
+        'resulting_spendable_balance', 'resulting_lifetime_coins_earned',
+        'status', 'commit_timestamp_ms', 'committed_at', 'backend_acknowledged'
       ];
       return hasOnlyAllowedFields(data, allowed) &&
              isValidSyncEnvelope(data) &&
@@ -979,6 +985,10 @@ service cloud.firestore {
              validStringLength(data, 'user_uid', 1, 128) &&
              validStringLength(data, 'closing_local_date', 8, 16) &&
              validStringLength(data, 'timezone', 1, 64) &&
+             isValidOptionalString(data, 'settlement_type', 0, 32) &&
+             isValidOptionalString(data, 'parent_settlement_id', 0, 180) &&
+             isValidOptionalString(data, 'original_event_date', 0, 16) &&
+             isOptionalStringOrTimestamp(data, 'approval_timestamp', 0, 64) &&
              (!('eligible_tx_ids' in data) || isValidList(data.eligible_tx_ids, 200)) &&
              isOptionalNumberRange(data, 'newly_eligible_points', 0, 10000000) &&
              isOptionalNumberRange(data, 'previous_remainder', 0, 10000000) &&
@@ -986,6 +996,7 @@ service cloud.firestore {
              isOptionalNumberRange(data, 'conversion_threshold', 1, 100000) &&
              isOptionalNumberRange(data, 'whole_coins_generated', 0, 1000000) &&
              isOptionalNumberRange(data, 'new_remainder', 0, 100000) &&
+             isOptionalNumberRange(data, 'previous_lifetime_coins_earned', 0, 10000000) &&
              isOptionalNumberRange(data, 'resulting_spendable_balance', 0, 10000000) &&
              isOptionalNumberRange(data, 'resulting_lifetime_coins_earned', 0, 10000000) &&
              ('status' in data) &&
@@ -1085,7 +1096,7 @@ service cloud.firestore {
       // -----------------------------------------------------------------------
       match /meta/{docId} {
         allow read: if isWorkspaceAuthorized(workspaceId);
-        allow create, update: if isWorkspaceOwner(workspaceId) &&
+        allow create, update: if isWorkspaceAuthorized(workspaceId) &&
                                  isValidMetaDoc(request.resource.data);
         allow delete: if isWorkspaceOwner(workspaceId);
       }

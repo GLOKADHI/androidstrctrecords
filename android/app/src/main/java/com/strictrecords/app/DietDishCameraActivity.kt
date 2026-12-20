@@ -5,7 +5,6 @@ package com.strictrecords.app
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -258,25 +257,29 @@ class DietDishCameraActivity : Activity(), LifecycleOwner {
                 capturedFile = file
                 capturedAtMs = System.currentTimeMillis()
                 previewProvider()?.unbindAll()
-                val bitmap = BitmapFactory.decodeFile(file.absolutePath)
-                if (bitmap == null) {
-                    retake()
-                    statusText.text = "Could not preview the photo. Please retake it."
-                    return
+                statusText.text = "Loading preview…"
+                ImageDecodeOptimizer.loadFileThumbnailAsync(file, reqWidth = 1080, reqHeight = 1080) { bitmap ->
+                    if (isFinishing || isDestroyed) return@loadFileThumbnailAsync
+                    if (capturedFile?.absolutePath != file.absolutePath) return@loadFileThumbnailAsync
+                    if (bitmap == null) {
+                        retake()
+                        statusText.text = "Could not preview the photo. Please retake it."
+                        return@loadFileThumbnailAsync
+                    }
+                    previewImage = ImageView(this@DietDishCameraActivity).apply {
+                        setImageBitmap(bitmap)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setBackgroundColor(Color.BLACK)
+                    }
+                    previewFrame.removeAllViews()
+                    previewFrame.addView(previewImage, FrameLayout.LayoutParams(-1, -1))
+                    captureButton.text = "Retake"
+                    captureButton.isEnabled = true
+                    acceptButton.visibility = View.VISIBLE
+                    switchButton.isEnabled = false
+                    flashButton.isEnabled = false
+                    statusText.text = "Review the original image. Retake or accept this view."
                 }
-                previewImage = ImageView(this@DietDishCameraActivity).apply {
-                    setImageBitmap(bitmap)
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    setBackgroundColor(Color.BLACK)
-                }
-                previewFrame.removeAllViews()
-                previewFrame.addView(previewImage, FrameLayout.LayoutParams(-1, -1))
-                captureButton.text = "Retake"
-                captureButton.isEnabled = true
-                acceptButton.visibility = View.VISIBLE
-                switchButton.isEnabled = false
-                flashButton.isEnabled = false
-                statusText.text = "Review the original image. Retake or accept this view."
             }
 
             override fun onError(exception: ImageCaptureException) {

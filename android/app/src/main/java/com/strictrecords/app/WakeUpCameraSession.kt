@@ -38,7 +38,20 @@ class WakeUpCameraSession(
 ) {
     companion object {
         private var activeOwner: WakeUpCameraSession? = null
-        fun inUse(): Boolean = synchronized(this) { activeOwner?.running == true }
+        @Volatile private var cameraXActive: Boolean = false
+
+        fun inUse(): Boolean = synchronized(this) { activeOwner?.running == true || cameraXActive }
+
+        fun isCamera2Active(): Boolean = synchronized(this) { activeOwner?.running == true }
+
+        fun setCameraXActive(active: Boolean) {
+            synchronized(this) { cameraXActive = active }
+        }
+
+        fun releaseActive() {
+            val owner = synchronized(this) { activeOwner }
+            owner?.stop()
+        }
     }
     private val ui = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -118,7 +131,7 @@ class WakeUpCameraSession(
     fun start() {
         if (running) return
         synchronized(Companion) {
-            if (activeOwner != null && activeOwner !== this && activeOwner?.running == true) {
+            if (cameraXActive || (activeOwner != null && activeOwner !== this && activeOwner?.running == true)) {
                 state(WakeUpCameraPolicy.State.FAILED, "Camera is already in use by another check")
                 return
             }
@@ -216,8 +229,13 @@ class WakeUpCameraSession(
                         bitmap = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, transform, true)
                         if (bitmap !== raw) raw.recycle()
                         val started = SystemClock.elapsedRealtime()
-                        var t = CameraFaceAnalysisEngine.analyzeFrame(bitmap!!, arrival,
-                            1000.0 / maxOf(1L, arrival - previousQualityMs), 480)
+                        var t = ResourceAwareTaskCoordinator.runWithCpuHeavyPermit(
+                            priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE,
+                            timeoutMs = 400L
+                        ) {
+                            CameraFaceAnalysisEngine.analyzeFrame(bitmap!!, arrival,
+                                1000.0 / maxOf(1L, arrival - previousQualityMs), 480)
+                        } ?: return@execute
                         val now = SystemClock.elapsedRealtime()
                         if (!running || token != epoch || !foreground) return@execute
                         val age = now - frameMs
@@ -239,7 +257,9 @@ class WakeUpCameraSession(
                         }
                         frames++
                         IndependentHeartbeatManager.recordFrameProduced()
-                        log("frame=$sensorNs size=${bitmap!!.width}x${bitmap!!.height} detectorMs=${now - started} ageMs=$age face=${t.faceCount} quality=$quality stable=$stable light=${t.brightnessScore.toInt()}")
+                        if (frames == 1 || frames % 50 == 0) {
+                            log("frame=$sensorNs size=${bitmap!!.width}x${bitmap!!.height} detectorMs=${now - started} ageMs=$age face=${t.faceCount} quality=$quality stable=$stable light=${t.brightnessScore.toInt()}")
+                        }
                         val result = t; val output = bitmap!!; bitmap = null
                         ui.post {
                             try {

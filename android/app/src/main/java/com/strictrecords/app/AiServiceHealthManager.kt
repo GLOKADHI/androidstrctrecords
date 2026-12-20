@@ -30,7 +30,6 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -258,9 +257,6 @@ object AiServiceHealthManager {
         }
     }
 
-    private val worker = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "StrictRecords-AiHealthWorker").apply { isDaemon = true }
-    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val checkInFlight = AtomicBoolean(false)
     private val configSyncInFlight = AtomicBoolean(false)
@@ -430,7 +426,10 @@ object AiServiceHealthManager {
         memoryCache = checkingState
         notifyListeners(checkingState)
 
-        worker.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "ai_health_check",
+            ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             var completedRecord = cached
             try {
                 completedRecord = performBlockingHealthCheck(app, force = force, reason = reason)
@@ -629,7 +628,10 @@ object AiServiceHealthManager {
             return
         }
 
-        worker.execute {
+        ResourceAwareTaskCoordinator.executeNetworkOrUpload(
+            "ai_health_config_sync",
+            ResourceAwareTaskCoordinator.TaskPriority.P2_ESSENTIAL_DEFERRED
+        ) {
             var updated = getCachedHealthRecord(app)
             try {
                 val db = StrictRecordsLocalDb.getInstance(app)
@@ -850,14 +852,18 @@ object AiHealthSettingsCard {
         ) {
             if (!offlineTestReady) return@secondaryButton
             android.widget.Toast.makeText(context, "Testing image locally…", android.widget.Toast.LENGTH_SHORT).show()
-            Thread({
+            ResourceAwareTaskCoordinator.enqueueUnique(
+                taskKey = "offline_ai_test",
+                priority = ResourceAwareTaskCoordinator.TaskPriority.P1_INTERACTIVE,
+                isCpuHeavy = true
+            ) {
                 val message = runCatching { OnDeviceAiFallback.test(context.applicationContext) }
                     .getOrElse { "Offline test failed; proof stays pending. ${it.javaClass.simpleName}" }
                 Handler(Looper.getMainLooper()).post {
                     android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
                     onRefresh()
                 }
-            }, "StrictRecords-OfflineAiTest").apply { isDaemon = true }.start()
+            }
         }.apply {
             isEnabled = offlineTestReady
             alpha = if (offlineTestReady) 1f else 0.55f
