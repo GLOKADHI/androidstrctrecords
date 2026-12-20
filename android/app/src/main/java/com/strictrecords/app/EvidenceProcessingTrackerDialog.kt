@@ -147,6 +147,72 @@ class EvidenceProcessingTrackerDialog(
         }
         root.addView(progressPanel)
 
+        // Loading indicator row (shown during upload/retry/clear operations)
+        val loadingRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = TropicalDesignComponents.cardDrawable(context, fillHex = p.surface, strokeHex = p.border, cornerDp = 10f, strokeWidthDp = 1f)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        val loadingSpinner = android.widget.ProgressBar(context).apply {
+            isIndeterminate = true
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) }
+        }
+        val loadingText = TextView(context).apply {
+            text = "Processing evidence..."
+            textSize = EverydayTropicalTheme.Typography.BODY_SP
+            typeface = EverydayTropicalTheme.sansBold(context)
+            setTextColor(Color.parseColor(p.textPrimary))
+        }
+        loadingRow.addView(loadingSpinner)
+        loadingRow.addView(loadingText)
+        root.addView(loadingRow)
+
+        // Proof switcher for all pending/active proofs in the queue
+        val pendingProofs = EvidencePipelineRepository.recordsFlow.value.filter { it.queueState !in PersistentUploadQueueManager.States.ALL_TERMINAL_STATES }
+        if (pendingProofs.size > 1) {
+            val switcherScroll = android.widget.HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(10)
+                }
+            }
+            val switcherRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            pendingProofs.forEachIndexed { idx, rec ->
+                val isCurrent = rec.submissionId == submissionId
+                val chip = TextView(context).apply {
+                    text = "${idx + 1}. ${rec.fileName.take(14)}"
+                    textSize = 11f
+                    typeface = EverydayTropicalTheme.sansBold(context)
+                    setTextColor(Color.parseColor(if (isCurrent) p.onAccent else p.textPrimary))
+                    background = TropicalDesignComponents.cardDrawable(
+                        context,
+                        fillHex = if (isCurrent) p.green else p.surface,
+                        strokeHex = if (isCurrent) p.green else p.border,
+                        cornerDp = 16f,
+                        strokeWidthDp = 1f
+                    )
+                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(6)
+                    }
+                    setOnClickListener {
+                        if (!isCurrent) {
+                            dialog?.dismiss()
+                            EvidenceProcessingTrackerDialog(context, rec.submissionId).show()
+                        }
+                    }
+                }
+                switcherRow.addView(chip)
+            }
+            switcherScroll.addView(switcherRow)
+            root.addView(switcherScroll)
+        }
+
         // Clear Evidence action (removes stuck/pending evidence from local queue)
         val btnClearEvidence = TextView(context).apply {
             text = "Clear Evidence"
@@ -166,11 +232,13 @@ class EvidenceProcessingTrackerDialog(
             )
             setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
+                bottomMargin = dp(8)
             }
             setOnClickListener {
                 val appCtx = context.applicationContext
                 val subId = submissionId
+                loadingText.text = "Clearing evidence..."
+                loadingRow.visibility = View.VISIBLE
                 Thread {
                     runCatching {
                         val db = StrictRecordsLocalDb.getInstance(appCtx)
@@ -180,12 +248,60 @@ class EvidenceProcessingTrackerDialog(
                         androidx.work.WorkManager.getInstance(appCtx).cancelUniqueWork("sr_ev_$subId")
                         EvidencePipelineRepository.refreshFromDb(appCtx)
                     }
+                    root.post {
+                        android.widget.Toast.makeText(context, "Evidence cleared from submission.", android.widget.Toast.LENGTH_SHORT).show()
+                        dialog?.dismiss()
+                    }
                 }.start()
-                android.widget.Toast.makeText(context, "Evidence cleared from submission.", android.widget.Toast.LENGTH_SHORT).show()
-                dialog?.dismiss()
             }
         }
         root.addView(btnClearEvidence)
+
+        if (pendingProofs.size > 1) {
+            val btnClearAll = TextView(context).apply {
+                text = "Clear All Pending (${pendingProofs.size})"
+                textSize = EverydayTropicalTheme.Typography.BODY_SP
+                typeface = EverydayTropicalTheme.sansBold(context)
+                gravity = Gravity.CENTER
+                minimumHeight = dp(40)
+                setTextColor(Color.parseColor(p.error))
+                background = TropicalDesignComponents.cardDrawable(
+                    context,
+                    fillHex = p.surface,
+                    strokeHex = p.error,
+                    cornerDp = 10f,
+                    strokeWidthDp = 1f
+                )
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(10)
+                }
+                setOnClickListener {
+                    val appCtx = context.applicationContext
+                    val ids = pendingProofs.map { it.submissionId }
+                    loadingText.text = "Clearing ${ids.size} pending proofs..."
+                    loadingRow.visibility = View.VISIBLE
+                    Thread {
+                        runCatching {
+                            val db = StrictRecordsLocalDb.getInstance(appCtx)
+                            val wm = androidx.work.WorkManager.getInstance(appCtx)
+                            ids.forEach { id ->
+                                db.writableDatabase.delete(PersistentUploadQueueManager.TABLE_NAME, "submission_id = ?", arrayOf(id))
+                                db.writableDatabase.delete(EvidenceProcessingManager.TABLE_STAGES, "submission_id = ?", arrayOf(id))
+                                db.writableDatabase.delete(EvidenceProcessingManager.TABLE_NAME, "submission_id = ?", arrayOf(id))
+                                wm.cancelUniqueWork("sr_ev_$id")
+                            }
+                            EvidencePipelineRepository.refreshFromDb(appCtx)
+                        }
+                        root.post {
+                            android.widget.Toast.makeText(context, "Cleared ${ids.size} pending proofs.", android.widget.Toast.LENGTH_SHORT).show()
+                            dialog?.dismiss()
+                        }
+                    }.start()
+                }
+            }
+            root.addView(btnClearAll)
+        }
 
         // Bottom Action — never cancels or discards an active background submission
         btnClose.apply {
