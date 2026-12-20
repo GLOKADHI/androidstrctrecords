@@ -1645,16 +1645,17 @@ internal fun MainActivity.renderTransactionsTab(st: JSONObject, score: Int) {
     topRow.addView(titleCol)
 
     val resetBtn = TextView(this).apply {
-        text = "RESET TO 0"
-        textSize = 11f
+        text = "Admin Reset"
+        textSize = 10f
+        alpha = 0.72f
         typeface = EverydayTropicalTheme.sansBold(hostAct)
-        setTextColor(Color.parseColor(p.accentGoldText))
-        setPadding(dp(10), dp(6), dp(10), dp(6))
-        background = surfaceBg(p.surfaceAlt, 12, p.accentGold, 1)
+        setTextColor(Color.parseColor(p.textDim))
+        setPadding(dp(8), dp(5), dp(8), dp(5))
+        background = surfaceBg(p.surfaceAlt, 10, p.border, 1)
         setOnClickListener {
             android.app.AlertDialog.Builder(hostAct)
-                .setTitle("Reset Points Balance & Clear Visible History")
-                .setMessage("This will atomically reset your confirmed points balance to 0 and clear all visible historical points entries across Android, Windows, and Web.\n\nRestricted administrative audit logs remain preserved.")
+                .setTitle("Admin Maintenance · Reset Daily Points")
+                .setMessage("This will atomically reset your confirmed daily points balance to 0 and clear visible daily entries.\n\n• Lifetime spendable coins are NEVER reset.\n• Pending/unacknowledged transactions are preserved.\n• Administrative audit logs remain preserved.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Continue") { _, _ ->
                     promptAdminPinWithVerifiedPin("Enter Administrator PIN to authorize atomic points reset and visible history clearance") { verifiedPin ->

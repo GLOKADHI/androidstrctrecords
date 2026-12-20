@@ -2716,7 +2716,7 @@ class StrictRecordsLocalDb(private val appContext: Context) :
             put("total_count", transactions.length())
             put("date", date)
             put("transactions", transactions)
-            put("sync_status", getDayState(date, isDevMode).optString("sync_status", "LOCAL CONFIRMED; PC PENDING"))
+            put("sync_status", getDayState(date, isDevMode).optString("sync_status", "Android ledger confirmed · Windows PC sync pending"))
         }
     }
 
@@ -8617,8 +8617,8 @@ class StrictRecordsLocalDb(private val appContext: Context) :
                             }
                         }
                         if (dbSyncStatus.startsWith("SYNCED")) "SYNCED ✅"
-                        else "LOCAL CONFIRMED; PC PENDING"
-                    }.getOrDefault("LOCAL CONFIRMED; PC PENDING"))
+                        else "Android ledger confirmed · Windows PC sync pending"
+                    }.getOrDefault("Android ledger confirmed · Windows PC sync pending"))
                     put("focus_sessions_count", if (focusIdx >= 0) c.getInt(focusIdx) else 0)
                     put("journal_text", if (journalIdx >= 0) (c.getString(journalIdx) ?: "") else "")
                     put("appearance_mode", if (themeIdx >= 0) (c.getString(themeIdx) ?: "DARK") else "DARK")

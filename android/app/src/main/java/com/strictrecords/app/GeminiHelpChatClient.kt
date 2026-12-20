@@ -1214,7 +1214,7 @@ object GeminiHelpChatClient {
             }
             val resp = postAssistantEndpoint(app, "/api/gemini-help/action/execute", body)
             if (resp == null) {
-                onComplete(false, "Shared StrictRecords backend is unreachable. Your action was saved and can be retried once online.", null)
+                onComplete(false, "Saved locally — waiting for StrictRecords backend. Retry uses the same request ID without duplicating.", null)
                 return@executeNetworkOrUpload
             }
             GeminiHelpChatModels.AssistantRequestRecord.fromJson(resp.optJSONObject("request"))?.let {

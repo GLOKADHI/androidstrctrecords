@@ -664,3 +664,15 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - `android/app/src/main/java/com/strictrecords/app/FirebaseFirestoreSyncEngine.kt`: Updated `FirebaseEvidence` diagnostic log to summarize keys/types/lengths on write failure.
 - **Deployment**:
   - `npx -y firebase-tools@latest deploy --only firestore:rules --project strict-records-6d0ab --non-interactive`: **Deploy complete** (`released rules firestore.rules to cloud.firestore`).
+
+---
+
+## 2026-12-20 16:25 IST — Targeted Frontend Repair (Points, Cloud Sync, Assistant)
+- **Branch / Remote**: `main` -> `cloud/main`
+- **Files Changed**:
+  - `android/app/src/main/java/com/strictrecords/app/MainActivityAdminExtensions.kt`: Relabeled/toned down `RESET TO 0` -> `Admin Reset` and updated maintenance dialog copy to explicitly confirm lifetime spendable coins and pending/unacknowledged transactions are never reset.
+  - `android/app/src/main/java/com/strictrecords/app/StrictRecordsLocalEngine.kt`: Replaced ambiguous `LOCAL CONFIRMED; PC PENDING` with `Android ledger confirmed · Windows PC sync pending`.
+  - `android/app/src/main/java/com/strictrecords/app/FirebaseCloudSettingsUi.kt`: Clarified `Last cloud sync: ... · Cloud outbox queue: ...` to distinguish the Firebase cloud outbox from separate Windows/evidence queues.
+  - `android/app/src/main/java/com/strictrecords/app/GeminiHelpChatClient.kt`: Clarified offline retry message to state the saved request uses the same request ID without duplicating.
+- **Build**:
+  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.

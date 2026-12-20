@@ -124,7 +124,7 @@ object FirebaseCloudSettingsUi {
         card.addView(headerRow)
 
         card.addView(TextView(context).apply {
-            text = "Last sync: $lastSync · Pending items: $pendingCount"
+            text = "Last cloud sync: $lastSync · Cloud outbox queue: $pendingCount"
             textSize = 11.5f
             setTextColor(Color.parseColor(pal.textDim))
             setPadding(0, 0, 0, dp(context, 10f))
