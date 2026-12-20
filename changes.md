@@ -651,3 +651,16 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - `android/app/src/main/java/com/strictrecords/app/PersistentUploadQueueManager.kt`: Updated `tryFirestoreInlineFallback` to strip `inline_payload_b64`, `inline_preview_b64`, `derivative_sha256`, and `sync_fidelity`, setting `storage_path = ""`, `storage_mode = "metadata_only"`, `payload_format = "json_metadata_only"`, and `upload_provider = "LOCAL_ONLY_METADATA"` so original photos remain locally on disk and only lightweight JSON/text metadata/scores/content are synced to Firestore.
 - **Build**:
   - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.
+
+---
+
+## 2026-12-20 14:38 IST — Fix Firestore 1,000-Expression Limit in `isValidEvidenceDoc`
+- **Branch / Remote**: `main` -> `cloud/main`
+- **Root Cause Found (via Firebase Console Rules Playground Simulator)**:
+  - `Error: simulator.rules line [118], column [25]. Unable to evaluate the expression as the maximum of 1000 expressions to evaluate has been reached.`
+  - `isValidEvidenceDoc(data)` called `isValidSyncEnvelope(data)` plus ~45 separate helper functions, exceeding Firestore's hard 1,000-expression evaluation limit and returning `PERMISSION_DENIED` even when workspace ownership (`OyTDLhsZumYylh2EnNB8P5wxHho2`), authentication, App Check (`Unenforced`), and all 40 field values were valid.
+- **Files Changed**:
+  - `firestore.rules`: Refactored `isValidEvidenceDoc(data)` (net -39 lines) to inline short-circuit checks while preserving `hasOnlyAllowedFields`, `owner_uid`, `workspace_id`, `isValidEvidenceStoragePath`, `sync_fidelity`, base64 size bounds (`<= 750000`), and immutable fields on `update`.
+  - `android/app/src/main/java/com/strictrecords/app/FirebaseFirestoreSyncEngine.kt`: Updated `FirebaseEvidence` diagnostic log to summarize keys/types/lengths on write failure.
+- **Deployment**:
+  - `npx -y firebase-tools@latest deploy --only firestore:rules --project strict-records-6d0ab --non-interactive`: **Deploy complete** (`released rules firestore.rules to cloud.firestore`).

@@ -530,68 +530,29 @@ service cloud.firestore {
         'analysis_completed_at'
       ];
       return hasOnlyAllowedFields(data, allowed) &&
-             isValidSyncEnvelope(data) &&
-             isValidOptionalString(data, 'owner_uid', 1, 128) &&
-             isValidOptionalString(data, 'evidence_id', 0, 240) &&
-             isValidOptionalString(data, 'submission_id', 0, 240) &&
-             isValidNullableString(data, 'batch_id', 0, 240) &&
-             isValidOptionalString(data, 'activity_id', 0, 128) &&
-             isValidOptionalString(data, 'session_id', 0, 128) &&
-             isValidNullableString(data, 'verification_session_id', 0, 128) &&
-             isValidNullableString(data, 'device_id', 0, 128) &&
-             isValidOptionalString(data, 'task_category', 0, 80) &&
-             isValidNullableString(data, 'category', 0, 80) &&
-             isValidOptionalString(data, 'task_type', 0, 80) &&
-             isValidNullableString(data, 'task_code', 0, 80) &&
-             isValidNullableString(data, 'task_title', 0, 200) &&
-             isValidNullableString(data, 'slot_id', 0, 128) &&
-             isValidNullableString(data, 'evidence_type', 0, 80) &&
-             isValidNullableString(data, 'direction', 0, 40) &&
-             isValidNullableString(data, 'challenge_direction', 0, 40) &&
-             isValidOptionalString(data, 'evidence_date', 0, 32) &&
-             isValidOptionalString(data, 'date', 0, 32) &&
-             isOptionalNullableStringOrTimestamp(data, 'capture_timestamp', 0, 64) &&
-             isValidNullableString(data, 'timezone', 0, 64) &&
+             data.keys().size() <= 60 &&
+             (!('owner_uid' in data) || (data.owner_uid is string && data.owner_uid.size() >= 1 && data.owner_uid.size() <= 128)) &&
+             (!('workspace_id' in data) || (data.workspace_id is string && data.workspace_id.size() <= 128)) &&
+             (!('user_id' in data) || (data.user_id is string && data.user_id.size() <= 128)) &&
+             (!('is_deleted' in data) || data.is_deleted is bool) &&
+             (!('server_version_ms' in data) || (data.server_version_ms is number && data.server_version_ms >= 0 && data.server_version_ms <= 9999999999999)) &&
+             (!('server_updated_at' in data) || data.server_updated_at is timestamp) &&
+             (!('evidence_id' in data) || (data.evidence_id is string && data.evidence_id.size() <= 240)) &&
+             (!('submission_id' in data) || (data.submission_id is string && data.submission_id.size() <= 240)) &&
              (!('storage_path' in data) || isValidEvidenceStoragePath(data, data.storage_path)) &&
-             isValidOptionalUrlOrEmpty(data, 'download_url') &&
-             isValidOptionalString(data, 'file_name', 0, 256) &&
-             isValidOptionalString(data, 'mime_type', 0, 100) &&
-             isOptionalNumberRange(data, 'file_size_bytes', 0, 524288000) &&
-             isValidOptionalString(data, 'sha256_checksum', 0, 128) &&
-             isValidNullableString(data, 'sha256_hash', 0, 128) &&
-             isValidOptionalString(data, 'validation_status', 0, 80) &&
-             isValidOptionalString(data, 'ai_validation_status', 0, 80) &&
-             (
-               !('evaluator_output' in data) ||
-               (data.evaluator_output is string && data.evaluator_output.size() <= 8192) ||
-               (data.evaluator_output is map && data.evaluator_output.keys().size() <= 32)
-             ) &&
-             isOptionalNumberRange(data, 'points_awarded', -100000, 100000) &&
-             isValidOptionalString(data, 'hourly_occurrence_id', 0, 128) &&
-             isValidOptionalString(data, 'notes', 0, 2000) &&
-             isOptionalNullableStringOrTimestamp(data, 'reviewed_at', 0, 64) &&
-             isValidNullableString(data, 'reviewed_by', 0, 128) &&
-             isOptionalNullableStringOrTimestamp(data, 'submitted_at', 0, 64) &&
-             isValidNullableString(data, 'decision', 0, 64) &&
-             isValidNullableString(data, 'reason_note', 0, 2000) &&
-             isValidNullableString(data, 'upload_provider', 0, 40) &&
-             isValidNullableString(data, 'storage_mode', 0, 40) &&
+             (!('download_url' in data) || data.download_url == "" || isValidUrl(data.download_url)) &&
+             (!('file_size_bytes' in data) || (data.file_size_bytes is number && data.file_size_bytes >= 0 && data.file_size_bytes <= 524288000)) &&
+             (!('original_byte_size' in data) || (data.original_byte_size is number && data.original_byte_size >= 0 && data.original_byte_size <= 524288000)) &&
+             (!('stored_byte_size' in data) || (data.stored_byte_size is number && data.stored_byte_size >= 0 && data.stored_byte_size <= 524288000)) &&
              (!('sync_fidelity' in data) || data.sync_fidelity in ['ORIGINAL_EVIDENCE_SYNCED', 'INLINE_PREVIEW_SYNCED']) &&
-             isValidNullableString(data, 'payload_format', 0, 64) &&
              (!('inline_payload_b64' in data) || (data.inline_payload_b64 is string && data.inline_payload_b64.size() <= 750000)) &&
              (!('inline_preview_b64' in data) || (data.inline_preview_b64 is string && data.inline_preview_b64.size() <= 750000)) &&
-             isOptionalNumberRange(data, 'original_byte_size', 0, 524288000) &&
-             isOptionalNumberRange(data, 'stored_byte_size', 0, 524288000) &&
-             isValidNullableString(data, 'original_sha256', 0, 128) &&
-             isValidNullableString(data, 'derivative_sha256', 0, 128) &&
-             isValidNullableString(data, 'transformation_type', 0, 64) &&
-             isOptionalNullableStringOrTimestamp(data, 'acknowledged_at', 0, 64) &&
-             (!('acknowledged_at_ms' in data) || data.acknowledged_at_ms == null || (data.acknowledged_at_ms is number && data.acknowledged_at_ms >= 0 && data.acknowledged_at_ms <= 9999999999999)) &&
-             isValidNullableString(data, 'analysis_job_id', 0, 240) &&
-             isValidNullableString(data, 'analysis_state', 0, 64) &&
-             isValidNullableString(data, 'analysis_provider', 0, 80) &&
-             isOptionalNullableStringOrTimestamp(data, 'analysis_requested_at', 0, 64) &&
-             isOptionalNullableStringOrTimestamp(data, 'analysis_completed_at', 0, 64);
+             (!('points_awarded' in data) || (data.points_awarded is number && data.points_awarded >= -100000 && data.points_awarded <= 100000)) &&
+             (!('evaluator_output' in data) || (data.evaluator_output is string && data.evaluator_output.size() <= 8192) || (data.evaluator_output is map && data.evaluator_output.keys().size() <= 32)) &&
+             (!('validation_status' in data) || (data.validation_status is string && data.validation_status.size() <= 80)) &&
+             (!('ai_validation_status' in data) || (data.ai_validation_status is string && data.ai_validation_status.size() <= 80)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000)) &&
+             (!('reason_note' in data) || data.reason_note == null || (data.reason_note is string && data.reason_note.size() <= 2000));
     }
 
     function isInlinePayloadModifiedOnUpdate() {
