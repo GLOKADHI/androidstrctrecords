@@ -245,6 +245,7 @@ object StrictRecordsDesignSystem {
         val (bgHex, borderHex, fgHex, clickable) = when (variant) {
             ButtonVariant.PRIMARY -> Quad(p.surfaceForest, p.green, p.onForest, true)
             ButtonVariant.SECONDARY -> Quad(p.greenSoft, p.green, p.green, true)
+            ButtonVariant.TEXT -> Quad("#00000000", "#00000000", p.green, true)
             ButtonVariant.DESTRUCTIVE -> Quad(p.errorSoft, p.error, p.error, true)
             ButtonVariant.DISABLED -> Quad(p.surfaceSolid, p.border, p.textDim, false)
             ButtonVariant.LOADING -> Quad(p.surfaceForest, p.border, p.textSecondary, false)
