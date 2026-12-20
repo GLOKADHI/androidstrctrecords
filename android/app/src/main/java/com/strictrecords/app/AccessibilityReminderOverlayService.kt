@@ -34,18 +34,21 @@ class AccessibilityReminderOverlayService : Service() {
         const val NOTIF_ID = 9411
         const val REMINDER_INTERVAL_MS = 30_000L
         const val THRESHOLD_COUNT = 10
+        const val EXTRA_IMMEDIATE = "immediate"
 
         @Volatile
         private var isRunning = false
 
-        fun startIfEligible(context: Context) {
+        fun startIfEligible(context: Context, immediate: Boolean = false) {
             val app = context.applicationContext
-            if (isRunning) return
+            if (isRunning && !immediate) return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(app)) return
             val snap = AccessibilityOffCounter.getSnapshot(app)
             if (snap.isActive) return
             if (!snap.exceedsDailyThreshold) return
-            val intent = Intent(app, AccessibilityReminderOverlayService::class.java)
+            val intent = Intent(app, AccessibilityReminderOverlayService::class.java).apply {
+                if (immediate) putExtra(EXTRA_IMMEDIATE, true)
+            }
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     app.startForegroundService(intent)
@@ -104,6 +107,11 @@ class AccessibilityReminderOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.getBooleanExtra(EXTRA_IMMEDIATE, false) == true) {
+            nextReminderElapsedMs = 0L
+            handler.removeCallbacks(tickRunnable)
+            handler.post(tickRunnable)
+        }
         return START_STICKY
     }
 

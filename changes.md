@@ -715,3 +715,20 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - Result: `BUILD SUCCESSFUL in 3m 28s` (`C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk`).
 - **Tests not run / device tests still needed:**
   - On-device Galaxy A55 5G acceptance test: press Home / open another app with Accessibility disabled (>10 disables), confirm exact overlay appears over third-party app, tap outside to dismiss, verify 30s repeat, then enable Accessibility and confirm reminders stop.
+
+
+### Session 2026-12-20 19:32 — Home Laptop — Asia/Kolkata — Immediate Accessibility Overlay on Disable
+
+- **Status:** `Implemented` / `Tested` (build) / `Needs Device Test`
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `c16ef53`
+- **Changes implemented:**
+  - `StrictAccessibilityService.onUnbind()` now calls `AccessibilityReminderOverlayService.startIfEligible(applicationContext, immediate = true)` immediately after recording the disable event.
+  - `AccessibilityReminderOverlayService.startIfEligible(context, immediate)` and `onStartCommand(...)` handle `EXTRA_IMMEDIATE` by resetting `nextReminderElapsedMs = 0L` and posting `tickRunnable` immediately even if the service is already running.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/StrictAccessibilityService.kt`
+  - `android/app/src/main/java/com/strictrecords/app/AccessibilityReminderOverlayService.kt`
+  - `changes.md`
+- **Tests actually run:**
+  - Command: `.\gradlew.bat :app:assembleDebug --offline --no-daemon`
+  - Result: `BUILD SUCCESSFUL in 8m 28s`.

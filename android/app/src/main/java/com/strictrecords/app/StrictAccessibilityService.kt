@@ -670,6 +670,7 @@ class StrictAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         runCatching { AccessibilityOffCounter.recordObservedState(this, false) }
+        runCatching { AccessibilityReminderOverlayService.startIfEligible(applicationContext, immediate = true) }
         decisionEpoch++
         evaluationRequested = false
         handler.removeCallbacks(reevaluate)
