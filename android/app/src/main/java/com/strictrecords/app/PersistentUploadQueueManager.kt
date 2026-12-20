@@ -1722,7 +1722,7 @@ object PersistentUploadQueueManager {
             expectedOriginalSha256 = encoded.originalSha256,
             expectedOriginalSize = encoded.originalByteSize,
             expectedDerivativeSha256 = encoded.derivativeSha256,
-            expectInlinePayload = true,
+            expectInlinePayload = false,
             timeoutSeconds = 12L
         )
         if (!ackRes.verified) {
