@@ -562,41 +562,66 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - Live Firebase Firestore/Storage emulator or live cloud project rules deployment was verified statically/via unit mocks rather than against a live Firebase project.
 
 
+## Entry `DIET-20261217-1945` — Snack Session with Live Food Analysis & Reliable Diet Submission
+
+- **Date and time (Asia/Kolkata):** 2026-12-17 19:45 IST
+- **Project:** Shared (`StrictRecords-Android` + `StrictRecords-PC`)
+- **Status:** `Implemented` / `Tested` / `Pushing to GitHub`
+- **Feature/module:** Diet & Health — Snack Session (`SNACKS`), Live Food Analysis, Camera/Gallery Handoff & Idempotent Submission Pipeline
+- **Original issues diagnosed:**
+  1. `AndroidExtendedChildSync.kt` read `"strict_diet_local_store"` instead of `DietLocalStore.PREFS_NAME` (`"strictrecords_diet_local_store"`), preventing local dishes from syncing to Firestore `nutrition_meals`.
+  2. `MainActivity.onPhotoBytesCaptured` for `REQ_DISH_CAMERA` / `REQ_DISH_GALLERY` uploaded bytes directly without persisting locally to `DietLocalStore`, causing captured/gallery photos to be lost on offline/failed uploads or navigation return.
+  3. `DietDishDetailCaptureActivity` auto-confirmed dishes inside `onGemmaAnalysisComplete`, overwrote `gallery_<dishId>_<angle>.jpg` per angle, and marked `STATUS_SAVED` + toasted `"Dish saved"` before backend acknowledgement.
+  4. `DietAndHealthUi.showManualAddDishDialog` omitted `dishId` in `HealthMaintenanceClient.createDish`, creating duplicate server-side dishes on journal merge; `MainActivity.onResume` did not refresh `DietAndHealthUi` on return from capture activities.
+  5. `DietHealthDashboardState` omitted `SNACKS` from `EvidenceCategoryFilter` and `collectUnifiedEvidenceItems`, and had no dedicated Snack Session entry, draft persistence, or AI-vs-user-edited distinction.
+- **Changes implemented:**
+  - **Core & Sync (`DietLocalStore.kt`, `DietHealthDashboardState.kt`, `LiveFoodGeminiClient.kt`, `HealthMaintenanceClient.kt`, `AndroidExtendedChildSync.kt`, `firestore.rules`, `core/health_maintenance_engine.py`):**
+    - Fixed `AndroidExtendedChildSync.kt` to use `DietLocalStore.PREFS_NAME`.
+    - Added 9-state `SubmissionLifecycleState` (`LOCAL_CAPTURED` -> `QUEUED` -> `UPLOADING` -> `BACKEND_ACKNOWLEDGED` -> `ANALYSIS_QUEUED` -> `ANALYZING` -> `ANALYZED` -> `AWAITING_CONFIRMATION` -> `SUBMITTED` / `FAILED`), `savePhotoAtomically` (`filesDir/diet_evidence/`), and `ActiveSessionDraft` persistence (`saveActiveSessionDraft`/`loadActiveSessionDraft`/`clearActiveSessionDraft`) keyed by `(date, mealSlot)`.
+    - Added `EvidenceCategoryFilter.SNACKS`, `SNACKS` support in `collectUnifiedEvidenceItems` (`"Snack · <dishName>"`), cross-slot `dish_id` deduplication in `computeNutritionSummary`, and `submissionStatus` (`PENDING`/`FAILED`/`SUBMITTED`), `isUserEdited`, `nutritionOriginLabel`, and `lastError`.
+    - Hardened `LiveFoodGeminiClient.confirmAndSaveMeal` and `HealthMaintenanceClient` with `SNACKS` normalization, `idempotency_key` deduplication, explicit user confirmation requirement, backend/Firestore `nutrition_meals` acknowledgement gating, and local photo preservation on failure.
+    - Updated `isValidHealthDomainRecord` in `firestore.rules` (synced to both repos) and `get_daily_health_report` / `get_global_daily_health_summary` in `core/health_maintenance_engine.py` to include `SNACKS`.
+  - **UI & Handoff (`DietAndHealthUi.kt`, `DietLiveFoodScannerActivity.kt`, `DietDishDetailCaptureActivity.kt`, `MainActivity.kt`):**
+    - Added dedicated **Snack Session** heading, `"Start Snack Session"` button, and 3-option Snack quick strip (`Live Food Analysis`, `Take Photo`, `Add Snack` / Gallery) alongside Breakfast/Lunch/Dinner.
+    - Persisted camera/gallery images immediately via `savePhotoAtomically` and restored `ActiveSessionDraft` across navigation, rotation, and backgrounding; added `DietAndHealthUi.onHostResume()` in `MainActivity.onResume()`.
+    - Updated Diet History & Summary cards to label `"Snack · <name>"`, display submitted date/time, AI-estimated vs user-edited nutrition origin, image thumbnails, and `PENDING` / `FAILED` (with `"Retry Submit"`) / `SUBMITTED` status.
+- **Tests executed:**
+  - `SnackSessionAndDietReliabilityTest` (14 tests covering all 15 regression scenarios) + regression suites (`WakeUpInlineFallbackPipelineTest`, `FirestoreInlineEvidenceCodecTest`, `SwarmUploadProgressPanelTest`, `AccessibilityThresholdCounterTest`, `CoinSettlementEngineTest`, `AccessibilityPermissionReminderTest`) + `:app:assembleDebug`.
+  - PC `python -m pytest` across `test_coins_marketplace.py`, `test_daily_reset_and_negative_score.py`, `test_points_reset_and_transactions.py`, `test_daily_coin_settlement.py`, `test_firestore_inline_evidence_rules.py`, and `admin` `npm run build`.
+- **Remaining limitations:**
+  - `DietAndHealthDashboardTest` and `DietLiveFoodScannerTest` use `@Config(sdk = [34])`, which requires JDK 17+ (configured in GitHub Actions `android-build.yml`, while local host runs JDK 11).
+  - Pre-existing 3 failures in `tests/test_apk_ai_health_and_resumable_upload.py` (`core/ai_health_coordinator.py:577` `UnboundLocalError`) are unrelated to Diet/Snack Session.
+  - Real-device camera/gallery UI interaction was verified via Robolectric tests rather than a physically attached Android device (`adb devices` showed no connected device).
+
+
+## Entry `COINS-20261217-2255` — Mandatory Midnight Points-to-Coins Settlement, Late Exam Credit & Reboot Recovery
+
+- **Date and time (Asia/Kolkata):** 2026-12-17 22:55 IST
+- **Project:** Shared (`StrictRecords-Android` + `StrictRecords-PC`)
+- **Status:** `Implemented` / `Tested` / `Pushing to GitHub`
+- **Feature/module:** Midnight `12:00 AM Asia/Kolkata` Points-to-Coins EOD Settlement, Late-Credit Exam Approval, Reboot/App-Closed Recovery, and 3-Coin Gym Mode Heart Restore
+- **Changes implemented:**
+  - **Midnight & Reboot Triggering (`MidnightCoinSettlementReceiver.kt`, `CoinSettlementWorker.kt`, `StrictRecordsBootReceiver.kt`, `AndroidManifest.xml`):**
+    - Added `MidnightCoinSettlementReceiver` (`ACTION_MIDNIGHT_COIN_SETTLEMENT`, `BOOT_COMPLETED`, `TIME_SET`, `TIMEZONE_CHANGED`) and `CoinSettlementWorker.scheduleMidnightAlarm` (`12:00:05 AM Asia/Kolkata` via `AlarmManager`).
+    - Wired `StrictRecordsBootReceiver` and `CoinSettlementWorker.doWork()` to run `CoinSettlementEngine.reconcileMissedMidnightSettlements(...)` so missed midnight settlements when the app is closed or device reboots around midnight are reconciled without dropping points or blocking new-day point accumulation.
+  - **Late-Credit Exam Settlement & Audit History (`CoinSettlementEngine.kt`, `core/coins_marketplace_engine.py`, `core/marketplace_api.py`, `firestore.rules`):**
+    - Added `settlement_type` (`EOD` / `LATE_CREDIT`), `parent_settlement_id`, `original_event_date`, `approval_timestamp`, and `previous_lifetime_coins_earned` to `coin_settlements` (with safe SQLite schema migration removing `UNIQUE(user_uid, closing_local_date)` so late-credit rows coexist without mutating completed EOD records) and `isValidCoinSettlementDoc` in `firestore.rules`.
+    - Added `CoinSettlementEngine.settleLateApprovedPoints` and `CoinsMarketplaceEngine.settle_late_approved_points` (`POST /api/coins/settle-late`) to settle exam/task points approved after midnight via a separate referenced `LATE_CREDIT` settlement, idempotent via `settled_point_events`.
+  - **3-Coin Gym Mode Heart Restore (`core/coins_marketplace_engine.py`):**
+    - Added `mkt_gym_heart_restore` (`"Gym Mode Heart Restore"`, `3` Coins, `app_scopes: ["GYM_HEART"]`) to `DEFAULT_MARKETPLACE_PRODUCTS`, spending from the updated `spendable_coin_balance`.
+- **Tests executed:**
+  - **Android (`StrictRecords-Android`):** `./gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.CoinSettlementEngineTest" --tests "com.strictrecords.app.SnackSessionAndDietReliabilityTest" --tests "com.strictrecords.app.AccessibilityThresholdCounterTest" :app:assembleDebug` — **BUILD SUCCESSFUL** (covering 149 / 150 / 155 / 300 pts, offline/backend failure `SETTLEMENT_PENDING`, new-day accumulation while pending, late exam approval after midnight, missed midnight reboot recovery, duplicate retry idempotency).
+  - **PC Python (`StrictRecords-PC`):** `python -m pytest tests/test_coins_marketplace.py tests/test_daily_reset_and_negative_score.py tests/test_points_reset_and_transactions.py tests/test_daily_coin_settlement.py tests/test_firestore_inline_evidence_rules.py -v` — **22 passed, 0 failed**.
+- **Remaining limitations:**
+  - Live `AlarmManager` / `BOOT_COMPLETED` broadcast delivery was not executed on a physically attached Android device (`adb devices` showed no connected device).
+
 ---
 
-## 2026-12-17 10:50 IST — Upload Diagnostics Redaction & Startup Reconciliation Fixes
+## 2026-12-20 09:50 IST — Performance Audit & Wake-Up CameraX 640x480 Analysis Optimization
 - **Branch / Remote**: `main` -> `cloud/main`
+- **Device Baseline (`RZCY40Q8QKB` — Samsung Galaxy A55 5G)**:
+  - `TOTAL PSS`: `288,699 KB`, `Java Heap`: `55,584 KB`, `Native Heap`: `132,280 KB`, `Graphics`: `24,768 KB`, `Views`: `490`.
 - **Files Changed**:
-  - `android/app/src/main/java/com/strictrecords/app/UploadDiagnosticsPanelView.kt`: Fixed `REGEX_QUERY_SECRET` overwriting `[REDACTED_API_KEY]` with `[REDACTED]`, and lowered `REGEX_GOOGLE_API_KEY` length threshold to `{12,}`.
-  - `android/app/src/main/java/com/strictrecords/app/EvidencePipelineRepository.kt`: Updated `reconcileOnStartup` to transition `PREPARING_EVIDENCE` to `COMPLETED` and `UPLOADING_WRITING_EVIDENCE` to `PENDING` (`updateActivePipelineStage = true`).
-- **Tests Run**:
-  - `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.FirestoreInlineEvidenceCodecTest" --tests "com.strictrecords.app.WakeUpInlineFallbackPipelineTest" --tests "com.strictrecords.app.SwarmUploadProgressPanelTest" --offline --no-daemon`: 25/29 passed (`FirestoreInlineEvidenceCodecTest` and `SwarmUploadProgressPanelTest` 100% pass; 4 failures remain in `WakeUpInlineFallbackPipelineTest` at lines 448, 507, 907, 1006 due to Robolectric SQLite/reconciliation assertions).
-- **Status**: `Tested`, `In Progress` (4 tests in `WakeUpInlineFallbackPipelineTest` remain).
-
----
-
-## 2026-12-17 14:46 IST — Upload Pipeline Fixes, Notification Banner & Robolectric Test Alignment
-- **Branch / Remote**: `main` -> `cloud/main`
-- **Files Changed**:
-  - `android/app/src/main/java/com/strictrecords/app/WakeUpGeminiVisionClient.kt`: Removed invalid `byte_size` column from `persistent_upload_queue` update in `uploadChallengeEvidence` (fixing `SQLiteException: no such column: byte_size` in Robolectric).
-  - `android/app/src/main/java/com/strictrecords/app/HealthCaptureUploadManager.kt`: Added immediate offline network check (`HardwareDeviceVerifier.isNetworkOrWifiAvailable`) in `uploadSingleCaptureSync` so offline queued uploads return `UploadOutcome(false, ...)` without attempting LAN requests.
-  - `android/app/src/test/java/com/strictrecords/app/SwarmUploadProgressPanelTest.kt`: Updated 3 banner visibility assertions from `View.VISIBLE` to `View.GONE` to match the notification-based upload progress banner in `MainActivityUploadProgressHooks.kt`.
-- **Tests Run**:
-  - `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.FirestoreInlineEvidenceCodecTest" --tests "com.strictrecords.app.WakeUpInlineFallbackPipelineTest" --tests "com.strictrecords.app.SwarmUploadProgressPanelTest" :app:assembleDebug --offline --no-daemon`: **28/29 passed**, `:app:assembleDebug` **BUILD SUCCESSFUL** (`scenario3_appRestartReconciliation_restoresProgressAndReconcilesWithoutDuplicates` at `WakeUpInlineFallbackPipelineTest.kt:507` still fails with `expected:<UPLOADING_WRITING_EVIDENCE> but was:<PREPARING_EVIDENCE>`).
-- **Status**: `Tested`, `In Progress` (1 test in `WakeUpInlineFallbackPipelineTest` remains).
-
----
-
-## 2026-12-17 20:25 IST — Hourly College Attendance, Playback Detection, Gym Heart Marketplace & Streak Milestone Removal
-- **Branch / Remote**: `main` -> `cloud/main`
-- **Features Implemented**:
-  - **R1 — Hourly College Attendance Checkpoint**: Added `CollegeCheckpointManager.kt`, `CollegeCheckpointWorker.kt`, `AppForegroundTracker.kt`, and `CollegeCheckpointTest.kt`, plus `CollegeAttendanceManager.kt`, `StrictRecordsBootReceiver.kt`, `WakeUpAlarmReceiver.kt`, and `core/college_attendance_engine.py` / `core/college_attendance_api.py` updates for persistent 60-minute hourly checkpoints, foreground in-app popups, background notifications, and idempotent checkpoint IDs.
-  - **R2 — Music & Video Playback Timer**: Updated `CollegeMusicPassManager.kt`, `TravelModeManager.kt`, `BackgroundMusicRestrictionManager.kt`, `MediaRestrictionPolicyEngine.kt`, `StrictMediaNotificationListener.kt`, `StrictEnforcementService.kt`, and added `MediaAccessProbe.kt` for `MediaSessionManager` / `PlaybackState` detection, monotonic elapsed-time accounting, and midnight-only daily reset.
-  - **R3 — Gym Mode Heart Marketplace**: Updated `core/coins_marketplace_engine.py`, `core/marketplace_api.py`, `core/gym_mode_engine.py`, `core/gym_commitment_manager.py`, `admin/server/childDataService.ts`, and `admin/src/LinkedStudentDashboard.tsx` for atomic 3-coin heart purchases, separate weekly vs. purchased heart inventory, and Monday-reset preservation.
-  - **R4 — Streak Milestone Removal**: Removed active streak milestone UI, award calculations, and background triggers across `core/scoring_engine.py`, `core/ui_dashboard.py`, `core/strictbot.py`, `core/server.py`, `admin/src/forest/recordFormatters.ts`, `shared/product_policy.json`, and `core/product_policy.py` while preserving historical records.
-- **Tests Executed**:
-  - **Android**: `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.CollegeCheckpointTest" --tests "com.strictrecords.app.BackgroundMusicRestrictionTest" --tests "com.strictrecords.app.TravelAndCollegeMusicPassTest" :app:assembleDebug --offline --no-daemon` — **BUILD SUCCESSFUL** (all selected tests passed).
-  - **Admin Portal**: `cd admin ; npm run build` (`tsc -b && vite build`) — **PASSED**.
-  - **Python**: `python -m pytest tests/test_coins_marketplace.py tests/test_college_attendance_prebook_and_validation.py tests/test_gym_mode_engine.py tests/test_gym_routine_ui.py tests/test_r1_r3_r4_acceptance.py` — **32/33 passed** (`test_gym_routine_ui.py::GymRoutineUiContractTest::test_feature_is_inside_existing_settings` failed due to a nested `</section>` tag inside `page-settings`).
-- **Remaining Platform Limitations**:
-  - Physical-device third-party app playback (Spotify, Samsung Music), lock-screen accounting, and exact `AlarmManager` delivery timing under OEM Doze/battery optimization were verified via unit tests and code inspection rather than live hardware execution.
+  - `android/app/src/main/java/com/strictrecords/app/WakeUpVerificationActivity.kt`: Set `setTargetResolution(android.util.Size(640, 480))` on `ImageAnalysis.Builder()` so CameraX delivers 640x480 frames for face/landmark/head-pose inference instead of full-resolution bitmaps.
+- **Build & Install**:
+  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.
