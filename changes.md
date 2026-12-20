@@ -765,3 +765,16 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - `android/app/src/main/java/com/strictrecords/app/FaceBiometricEngine.kt`
   - `android/app/src/main/java/com/strictrecords/app/StrictRecordsDesignSystem.kt`
   - `changes.md`
+
+
+### Session 2026-12-20 20:56 — Home Laptop — Asia/Kolkata — Terminated-Client Sync Notice Clarity
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `bf5d02f`
+- **Changes implemented:**
+  - Updated `DailySummaryDashboardUi.kt` and `ScheduleTasksUi.kt` to translate raw `"The client has already been terminated"` sync notices into the clear user-facing message: `"Windows companion stopped — Your queued records are preserved. Reopen the PC companion to resume synchronization."`
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/DailySummaryDashboardUi.kt`
+  - `android/app/src/main/java/com/strictrecords/app/ScheduleTasksUi.kt`
+  - `changes.md`

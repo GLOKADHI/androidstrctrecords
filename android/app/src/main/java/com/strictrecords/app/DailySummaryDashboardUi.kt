@@ -380,7 +380,13 @@ object DailySummaryDashboardUi {
                         detailLines = listOfNotNull(
                             "Paired device: ${ds.windowsDeviceName.ifBlank { "None" }} · AI: ${ds.aiStatusLabel}",
                             "Last sync: ${ds.lastSyncAt.ifBlank { "Never" }}",
-                            ds.lastSyncError.takeIf { it.isNotBlank() }?.let { "Sync notice: $it" }
+                            ds.lastSyncError.takeIf { it.isNotBlank() }?.let { err ->
+                                if (err.contains("terminated", ignoreCase = true)) {
+                                    "Windows companion stopped — Your queued records are preserved. Reopen the PC companion to resume synchronization."
+                                } else {
+                                    "Sync notice: $err"
+                                }
+                            }
                         ),
                         accentHex = if (ds.isOffline) p.amber else p.teal,
                         expanded = "sync" in expandedAnalytics

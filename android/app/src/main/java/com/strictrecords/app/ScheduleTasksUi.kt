@@ -1164,6 +1164,8 @@ object ScheduleTasksUi {
             val noticeText = when {
                 overview.isLoading -> "Refreshing schedule and verification status..."
                 overview.isOffline -> "Offline mode · Local schedule shown${if (overview.pendingSyncCount > 0) " (${overview.pendingSyncCount} pending sync)" else ""}"
+                overview.errorMessage?.contains("terminated", ignoreCase = true) == true ->
+                    "Windows companion stopped — Your queued records are preserved. Reopen the PC companion to resume synchronization."
                 else -> "Sync notice: ${overview.errorMessage}"
             }
             val noticeColor = if (overview.isLoading) Color.parseColor(pal.teal) else Color.parseColor(pal.amber)
