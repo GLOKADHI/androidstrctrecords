@@ -285,22 +285,28 @@ class EvidenceProcessingTrackerDialog(
                         runCatching {
                             val db = StrictRecordsLocalDb.getInstance(appCtx)
                             val wm = androidx.work.WorkManager.getInstance(appCtx)
-                            val ids = mutableListOf<String>()
-                            db.readableDatabase.rawQuery(
-                                "SELECT submission_id FROM ${PersistentUploadQueueManager.TABLE_NAME} WHERE state NOT IN ('COMPLETED','SYNCED','APPROVED','POINTS_CREDITED')",
-                                null
-                            ).use { c ->
-                                while (c.moveToNext()) {
-                                    val id = c.getString(0).orEmpty()
-                                    if (id.isNotBlank()) ids.add(id)
-                                }
-                            }
-                            count = ids.size
-                            ids.forEach { id ->
-                                db.writableDatabase.delete(PersistentUploadQueueManager.TABLE_NAME, "submission_id = ?", arrayOf(id))
-                                db.writableDatabase.delete(EvidenceProcessingManager.TABLE_STAGES, "submission_id = ?", arrayOf(id))
-                                db.writableDatabase.delete(EvidenceProcessingManager.TABLE_NAME, "submission_id = ?", arrayOf(id))
-                                wm.cancelUniqueWork("sr_ev_$id")
+                            runCatching { wm.cancelAllWorkByTag("evidence_upload") }
+                            val wdb = db.writableDatabase
+                            wdb.beginTransaction()
+                            try {
+                                count = wdb.delete(
+                                    PersistentUploadQueueManager.TABLE_NAME,
+                                    "state NOT IN ('COMPLETED','SYNCED','APPROVED','POINTS_CREDITED')",
+                                    null
+                                )
+                                wdb.delete(
+                                    EvidenceProcessingManager.TABLE_NAME,
+                                    "state NOT IN ('COMPLETED','SYNCED','APPROVED','POINTS_CREDITED')",
+                                    null
+                                )
+                                wdb.delete(
+                                    EvidenceProcessingManager.TABLE_STAGES,
+                                    "submission_id NOT IN (SELECT submission_id FROM ${PersistentUploadQueueManager.TABLE_NAME})",
+                                    null
+                                )
+                                wdb.setTransactionSuccessful()
+                            } finally {
+                                wdb.endTransaction()
                             }
                             EvidencePipelineRepository.refreshFromDb(appCtx)
                         }
