@@ -330,6 +330,16 @@
         </receiver>
 
         <!-- Accessibility Grace Period & Enforcement Fallback Alarm Receiver -->
+        <service
+            android:name=".AccessibilityReminderOverlayService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="System-wide Accessibility status reminder overlay" />
+        </service>
+
         <receiver
             android:name=".AccessibilityGraceAlarmReceiver"
             android:exported="false">

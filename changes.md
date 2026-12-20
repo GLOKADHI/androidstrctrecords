@@ -685,3 +685,13 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - `android/app/src/main/java/com/strictrecords/app/PrebookingImportActivity.kt`: Added distinct titles, contextual subtitles, and accent tags for `College & Exam` (`ACADEMIC EXPERIENCE`, `#82C77D`), `Movie Prebooking` (`CINEMATIC BOOKING`, `#D9B56D`), and `Travel Booking` (`JOURNEY MANAGEMENT`, `#82B4A0`).
 - **Build**:
   - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.
+
+---
+
+## 2026-12-20 18:45 IST — System-Wide Accessibility Reminder Overlay Service
+- **Branch / Remote**: `main` -> `cloud/main`
+- **Files Changed**:
+  - `android/app/src/main/java/com/strictrecords/app/AccessibilityReminderOverlayService.kt`: Added lightweight `TYPE_APPLICATION_OVERLAY` foreground service (`specialUse`) that shows a compact, non-focusable, non-modal `Accessibility Required` overlay every 30 seconds while daily Accessibility disables > 10, Accessibility is disabled, `Settings.canDrawOverlays()` is granted, screen is interactive, and `ExamProtectionManager.isSuspended()` is false. Stops immediately once Accessibility is enabled.
+  - `android/app/src/main/AndroidManifest.xml`: Registered `AccessibilityReminderOverlayService` with `foregroundServiceType="specialUse"`.
+- **Build**:
+  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.
