@@ -3905,7 +3905,7 @@ class MainActivity : Activity() {
         rootFrame.setBackgroundColor(Color.parseColor(CLR_BG))
     }
 
-    private fun renderCurrentUi(forceRebuild: Boolean = false) {
+    internal fun renderCurrentUi(forceRebuild: Boolean = false) {
         lastRefreshExecutedAtMs = SystemClock.uptimeMillis()
         if (activeTab == "FOCUS" || activeTab == "FOCUS_SESSION") {
             activeTab = "HOME"
