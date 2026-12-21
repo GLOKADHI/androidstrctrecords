@@ -1468,7 +1468,7 @@ object PersistentUploadQueueManager {
             docFields["challenge_direction"] = record.direction
         }
 
-        val writeRes = FirebaseFirestoreSyncEngine.writeEvidenceDocumentDirect(context, record.submissionId, docFields, timeoutSeconds = 25L)
+        val writeRes = FirebaseFirestoreSyncEngine.writeEvidenceDocumentDirect(context, record.submissionId, docFields, timeoutSeconds = 45L)
         if (!writeRes.success) {
             if (ImageUploadTelemetry.isPermanentFailure(writeRes.failureKind)) {
                 recordPermanentFailure(context, record, writeRes.failureKind, writeRes.error, PipelineStage.WAITING_FOR_BACKEND_ACK)
@@ -1510,7 +1510,7 @@ object PersistentUploadQueueManager {
             expectedOriginalSize = file.length(),
             expectInlinePayload = false,
             expectedStoragePath = storageRes.storagePath,
-            timeoutSeconds = 12L
+            timeoutSeconds = 30L
         )
         if (!ackRes.verified) {
             if (ImageUploadTelemetry.isPermanentFailure(ackRes.failureKind)) {
