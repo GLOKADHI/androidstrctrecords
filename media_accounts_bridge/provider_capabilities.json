@@ -1,0 +1,50 @@
+{
+  "module": "media_accounts_bridge",
+  "removable": true,
+  "feature_flag_env": "STRICTRECORDS_MEDIA_ACCOUNTS_ENABLED",
+  "providers": {
+    "spotify": {
+      "display_name": "Spotify",
+      "auth_method": "official_oauth2",
+      "scopes": [
+        "user-read-playback-state",
+        "user-read-currently-playing",
+        "user-modify-playback-state"
+      ],
+      "remote_playback_control": true,
+      "native_ios_control_via_connect": true,
+      "requires_premium": true,
+      "secrets_location": "server_side_only"
+    },
+    "youtube": {
+      "display_name": "YouTube",
+      "auth_method": "google_oauth2_optional",
+      "remote_playback_control": false,
+      "native_ios_control": false,
+      "supported_alternatives": [
+        "embedded_iframe_player_api",
+        "google_cast_sdk"
+      ],
+      "honest_limitation": "Native YouTube iOS app playback cannot be paused or resumed via account linking."
+    },
+    "instagram": {
+      "display_name": "Instagram",
+      "auth_method": "instagram_platform_oauth_optional",
+      "remote_playback_control": false,
+      "native_ios_control": false,
+      "supported_alternatives": [
+        "ios_screen_time_companion"
+      ],
+      "honest_limitation": "Instagram does not expose an API to pause or control native Reels playback."
+    }
+  },
+  "ios_companion_plan": {
+    "type": "separate_native_xcode_project",
+    "frameworks": [
+      "FamilyControls",
+      "DeviceActivity",
+      "ManagedSettings"
+    ],
+    "entitlement_required": "com.apple.developer.family-controls"
+  }
+}
