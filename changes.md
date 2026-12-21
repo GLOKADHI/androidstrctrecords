@@ -818,3 +818,18 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - **Files changed:**
   - `android/app/src/main/java/com/strictrecords/app/PersistentUploadQueueManager.kt`
   - `changes.md`
+
+
+### Session 2026-12-21 12:18 — Home Laptop — Asia/Kolkata — Timeout Reconciliation on Firestore Evidence Commit
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `54d0cb5`
+- **Root cause fixed:**
+  - When `Tasks.await(ref.set(...))` timed out in `FirebaseFirestoreSyncEngine.writeEvidenceDocumentDirect()`, the underlying Firestore SDK write could still commit on the server while the app falsely marked the item `BACKEND_TIMEOUT` (leaving sibling items stuck in `WAITING_FOR_COMMIT`).
+- **Changes implemented:**
+  - Added an automatic `Source.SERVER` reconciliation check (`8s`) when `writeEvidenceDocumentDirect` catches `TimeoutException` — if the document exists on the server with the matching `evidence_id`, returns `success = true` instead of falsely failing.
+  - Raised default timeouts on `writeEvidenceDocumentDirect` (`25L -> 45L`) and `verifyEvidenceDocumentOnServer` (`12L -> 30L`).
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/FirebaseFirestoreSyncEngine.kt`
+  - `changes.md`
