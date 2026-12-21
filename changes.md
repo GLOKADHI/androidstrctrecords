@@ -863,3 +863,22 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - **Files changed:**
   - `android/app/src/main/java/com/strictrecords/app/BathSchedulePlanManager.kt`
   - `changes.md`
+
+
+### Session 2026-12-21 18:33 — Home Laptop — Asia/Kolkata — Standalone Removable Media Accounts Bridge
+
+- **Status:** `Implemented` (isolated module; server-side OAuth credentials required for live Spotify tests)
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `dd3a074`
+- **Changes implemented:**
+  - Created standalone, removable `media_accounts_bridge/` module gated by `STRICTRECORDS_MEDIA_ACCOUNTS_ENABLED`:
+    - `README.md`: Disable/removal instructions, capability matrix, and server-side-only secret requirements.
+    - `provider_capabilities.json`: Honest capability declarations for **Spotify** (Spotify Connect remote playback + Premium), **YouTube** (IFrame/Cast only; native iOS pause/play unsupported), **Instagram** (no native Reels control; iOS Screen Time companion), and the separate native Xcode iOS companion plan (`FamilyControls`, `DeviceActivity`, `ManagedSettings`).
+    - `spotify_remote_client.py`: Official Spotify Web API client (`pause`, `resume`, `next_track`, `previous_track`, `transfer_playback`, `get_playback_state`, `get_devices`) with structured error handling (`token_expired`, `premium_required`, `no_active_device`, `rate_limited`).
+    - `bridge.py`: Minimal feature-flagged bridge.
+- **Files changed:**
+  - `media_accounts_bridge/README.md` (new)
+  - `media_accounts_bridge/provider_capabilities.json` (new)
+  - `media_accounts_bridge/spotify_remote_client.py` (new)
+  - `media_accounts_bridge/bridge.py` (new)
+  - `changes.md`
