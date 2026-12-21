@@ -833,7 +833,7 @@ object WakeUpSubmissionCoordinator {
                 localHeadPoseResult = JSONObject().put("resumed_retry", true),
                 challengeFile = photoFile,
                 referenceFile = photoFile,
-                referenceChecksum = rec.sha256,
+                referenceChecksum = "",
                 date = rec.date,
                 evidenceId = rec.evidenceId,
                 submissionId = rec.submissionId

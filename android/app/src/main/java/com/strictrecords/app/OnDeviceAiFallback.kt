@@ -605,7 +605,10 @@ object OnDeviceAiFallback {
         if (!OnDeviceModelStore.ensureVerifiedBlocking(app) || runtimeFailed(app)) {
             return null
         }
-        if (req.imageChecksum.isNotBlank() && req.imageChecksum == req.referenceChecksum) {
+        val isDistinctReference = req.referenceFile.absolutePath != req.challengeFile.absolutePath &&
+            req.referenceChecksum.isNotBlank() &&
+            !req.localHeadPoseResult.optBoolean("resumed_retry", false)
+        if (isDistinctReference && req.imageChecksum.isNotBlank() && req.imageChecksum == req.referenceChecksum) {
             return WakeUpGeminiVisionClient.ChallengeAnalysisResult(
                 verdict = WakeUpGeminiVisionClient.Verdict.REJECTED,
                 confidence = 0.99,

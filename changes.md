@@ -833,3 +833,20 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - **Files changed:**
   - `android/app/src/main/java/com/strictrecords/app/FirebaseFirestoreSyncEngine.kt`
   - `changes.md`
+
+
+### Session 2026-12-21 13:09 — Home Laptop — Asia/Kolkata — Wake-Up False Duplicate-Frame Rejection Fix
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `6b3c22c`
+- **Root cause found:**
+  - `WakeUpSubmissionCoordinator.kt:835-836` passed the exact same `photoFile` and `rec.sha256` as both `challengeFile`/`imageChecksum` and `referenceFile`/`referenceChecksum` on every resumed retry.
+  - `OnDeviceAiFallback.kt:608-623` checked `req.imageChecksum == req.referenceChecksum` **before** running Gemma 4 E2B, returning a hardcoded `REJECTED` with `confidence = 0.99` (displayed as `AI Score: 99`) and `"Challenge frame is identical to neutral reference frame."`.
+- **Changes implemented:**
+  - `WakeUpSubmissionCoordinator.kt`: Stopped passing `rec.sha256` as `referenceChecksum` on single-file resumed retries (`referenceChecksum = ""`).
+  - `OnDeviceAiFallback.kt`: Only execute the identical-reference duplicate rejection when `referenceFile != challengeFile`, `referenceChecksum` is non-blank, and `resumed_retry` is false. Genuine duplicate captures with distinct reference files remain strictly rejected.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/WakeUpSubmissionCoordinator.kt`
+  - `android/app/src/main/java/com/strictrecords/app/OnDeviceAiFallback.kt`
+  - `changes.md`
