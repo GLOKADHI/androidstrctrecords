@@ -1400,22 +1400,6 @@ object FirebaseFirestoreSyncEngine {
                 acknowledgedAtMs = ackMs
             )
         } catch (e: Exception) {
-            // If the write timed out, check the server once to avoid falsely reporting a lost ack as failure.
-            if (e is java.util.concurrent.TimeoutException) {
-                val reconciled = runCatching {
-                    val ref = workspaceRoot(firestore, workspaceId).collection("evidence").document(docId)
-                    val snap = Tasks.await(ref.get(Source.SERVER), 8L, TimeUnit.SECONDS)
-                    snap.exists() && snap.getString("evidence_id") == docFields["evidence_id"]?.toString()
-                }.getOrDefault(false)
-                if (reconciled) {
-                    return DirectEvidenceWriteResult(
-                        success = true,
-                        workspaceId = workspaceId,
-                        docId = docId,
-                        docPath = docPath
-                    )
-                }
-            }
             val (kind, msg) = classifyFirestoreException(e)
             ServerEvidenceAckResult(
                 verified = false,
