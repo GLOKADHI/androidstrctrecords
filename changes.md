@@ -850,3 +850,16 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - `android/app/src/main/java/com/strictrecords/app/WakeUpSubmissionCoordinator.kt`
   - `android/app/src/main/java/com/strictrecords/app/OnDeviceAiFallback.kt`
   - `changes.md`
+
+
+### Session 2026-12-21 13:35 — Home Laptop — Asia/Kolkata — Bath Routine Flexible Rescheduling Store
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `666859d`
+- **Changes implemented:**
+  - Added `RescheduleScope` (`TODAY_ONLY`, `RECURRING_FROM_TODAY`, `RECURRING_FROM_TOMORROW`), `BathRescheduleRecord`, `saveReschedule(...)`, `getRescheduleRecord(...)`, and `getEffectiveTime(...)` to `BathSchedulePlanManager.kt`.
+  - Persists reschedules locally in `SharedPreferences("strictrecords_bath_reschedule_v1")` with `status = "RESCHEDULED"` and `sync_status = "PENDING_SYNC"` so changes survive navigation, app restart, reboot, and offline state without awarding/deducting points.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/BathSchedulePlanManager.kt`
+  - `changes.md`

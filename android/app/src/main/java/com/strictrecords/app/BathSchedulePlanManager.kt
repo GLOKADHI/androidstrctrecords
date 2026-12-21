@@ -312,6 +312,94 @@ object BathScheduleMorningPopupRules {
 }
 
 object BathSchedulePlanManager {
+    enum class RescheduleScope {
+        TODAY_ONLY,
+        RECURRING_FROM_TODAY,
+        RECURRING_FROM_TOMORROW
+    }
+
+    data class BathRescheduleRecord(
+        val date: String,
+        val originalTime: String,
+        val newTime: String,
+        val rescheduledAtMs: Long,
+        val scope: RescheduleScope,
+        val status: String = "RESCHEDULED",
+        val syncStatus: String = "PENDING_SYNC"
+    )
+
+    private const val PREFS_NAME = "strictrecords_bath_reschedule_v1"
+    private const val KEY_RECURRING_TIME = "recurring_bath_time"
+
+    fun saveReschedule(
+        context: android.content.Context,
+        date: String,
+        originalTime: String,
+        newTime: String,
+        scope: RescheduleScope,
+        nowMs: Long = System.currentTimeMillis()
+    ): BathRescheduleRecord {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        val record = BathRescheduleRecord(
+            date = date,
+            originalTime = originalTime,
+            newTime = newTime,
+            rescheduledAtMs = nowMs,
+            scope = scope,
+            status = "RESCHEDULED",
+            syncStatus = "PENDING_SYNC"
+        )
+        val json = JSONObject().apply {
+            put("date", record.date)
+            put("original_time", record.originalTime)
+            put("new_time", record.newTime)
+            put("rescheduled_at_ms", record.rescheduledAtMs)
+            put("scope", record.scope.name)
+            put("status", record.status)
+            put("sync_status", record.syncStatus)
+        }
+        val editor = prefs.edit()
+        when (scope) {
+            RescheduleScope.TODAY_ONLY -> {
+                editor.putString("today_$date", json.toString())
+            }
+            RescheduleScope.RECURRING_FROM_TODAY -> {
+                editor.putString(KEY_RECURRING_TIME, newTime)
+                editor.putString("today_$date", json.toString())
+            }
+            RescheduleScope.RECURRING_FROM_TOMORROW -> {
+                editor.putString(KEY_RECURRING_TIME, newTime)
+            }
+        }
+        editor.apply()
+        return record
+    }
+
+    fun getRescheduleRecord(context: android.content.Context, date: String): BathRescheduleRecord? {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        val raw = prefs.getString("today_$date", null) ?: return null
+        return runCatching {
+            val j = JSONObject(raw)
+            BathRescheduleRecord(
+                date = j.optString("date", date),
+                originalTime = j.optString("original_time", ""),
+                newTime = j.optString("new_time", ""),
+                rescheduledAtMs = j.optLong("rescheduled_at_ms", 0L),
+                scope = runCatching { RescheduleScope.valueOf(j.optString("scope", "TODAY_ONLY")) }
+                    .getOrDefault(RescheduleScope.TODAY_ONLY),
+                status = j.optString("status", "RESCHEDULED"),
+                syncStatus = j.optString("sync_status", "PENDING_SYNC")
+            )
+        }.getOrNull()
+    }
+
+    fun getEffectiveTime(context: android.content.Context, date: String, defaultTime: String): String {
+        val todayRec = getRescheduleRecord(context, date)
+        if (todayRec != null && todayRec.newTime.isNotBlank()) return todayRec.newTime
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        return prefs.getString(KEY_RECURRING_TIME, null)?.takeIf { it.isNotBlank() } ?: defaultTime
+    }
+
     fun validateSelection(
         date: String,
         collegeDecision: String,
