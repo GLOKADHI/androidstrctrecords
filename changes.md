@@ -806,3 +806,15 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - **Files changed:**
   - `android/app/src/main/java/com/strictrecords/app/MainActivityAdminExtensions.kt`
   - `changes.md`
+
+
+### Session 2026-12-21 10:23 — Home Laptop — Asia/Kolkata — Upload Timeout / Stalled Fix
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `ccd5d1c`
+- **Changes implemented:**
+  - Increased Firestore metadata write timeout in `PersistentUploadQueueManager.kt` from `25L` to `45L` seconds and `Source.SERVER` acknowledgement read-back timeout from `12L` to `30L` seconds to prevent false `BACKEND_TIMEOUT` / `STALLED_RETRYING` states on slower mobile networks.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/PersistentUploadQueueManager.kt`
+  - `changes.md`

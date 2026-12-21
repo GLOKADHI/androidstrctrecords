@@ -1698,7 +1698,7 @@ object PersistentUploadQueueManager {
             context = context,
             submissionId = record.submissionId,
             docFields = canonicalDoc,
-            timeoutSeconds = 25L
+            timeoutSeconds = 45L
         )
         if (!writeRes.success) {
             if (ImageUploadTelemetry.isPermanentFailure(writeRes.failureKind)) {
@@ -1723,7 +1723,7 @@ object PersistentUploadQueueManager {
             expectedOriginalSize = encoded.originalByteSize,
             expectedDerivativeSha256 = encoded.derivativeSha256,
             expectInlinePayload = false,
-            timeoutSeconds = 12L
+            timeoutSeconds = 30L
         )
         if (!ackRes.verified) {
             val failStage = if (ackRes.failureKind == UploadFailureKind.CHECKSUM_MISMATCH) {
