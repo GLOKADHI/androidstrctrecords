@@ -37,6 +37,71 @@ object DietLocalStore {
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    fun normalizeMealSlot(raw: String?): String {
+        val upper = raw.orEmpty().trim().uppercase(Locale.US)
+        return when (upper) {
+            "SNACK", "SNACKS" -> "SNACKS"
+            "BREAKFAST", "LUNCH", "DINNER" -> upper
+            else -> if (upper.isBlank()) "BREAKFAST" else upper
+        }
+    }
+
+    fun displayMealSlotLabel(raw: String?): String {
+        return when (normalizeMealSlot(raw)) {
+            "BREAKFAST" -> "Breakfast"
+            "LUNCH" -> "Lunch"
+            "DINNER" -> "Dinner"
+            "SNACKS" -> "Snacks"
+            else -> raw.orEmpty().trim().lowercase(Locale.US).replaceFirstChar { it.uppercase(Locale.US) }
+        }
+    }
+
+    private val SEARCH_STOPWORDS = setOf("and", "or", "of", "the", "a", "an", "with", "in")
+
+    /**
+     * Normalized, token-aware Food Catalogue search.
+     * Prevents short/stopword queries (e.g. "an", "and") from matching irrelevant
+     * substrings or category connectors like "Rice and Other Foods".
+     * Ranks: 0 = exact name, 1 = name prefix, 2 = exact token(s), 3 = token prefix(es).
+     */
+    fun searchCatalogue(query: String): List<Pair<FoodCatalog.FoodCategory, FoodCatalog.FoodVariety>> {
+        val q = query.trim().lowercase(Locale.US).replace(Regex("\\s+"), " ")
+        val all = FoodCatalog.CATEGORIES.flatMap { cat ->
+            cat.varieties.map { v -> Pair(cat, v) }
+        }
+        if (q.isBlank()) return all
+
+        val qTokens = q.split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+        if (qTokens.isEmpty()) return emptyList()
+
+        val scored = mutableListOf<Pair<Int, Pair<FoodCatalog.FoodCategory, FoodCatalog.FoodVariety>>>()
+        for (entry in all) {
+            val (cat, v) = entry
+            val nameNorm = v.name.trim().lowercase(Locale.US).replace(Regex("\\s+"), " ")
+            val nameTokens = nameNorm.split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+            val catTokens = cat.displayName.lowercase(Locale.US)
+                .split(Regex("[^a-z0-9]+"))
+                .filter { it.isNotBlank() && it !in SEARCH_STOPWORDS }
+
+            val rank = when {
+                nameNorm == q -> 0
+                nameNorm.startsWith(q) && (q.length > 3 || nameTokens.any { it.startsWith(q) }) -> 1
+                qTokens.all { qt -> nameTokens.contains(qt) } -> 2
+                qTokens.all { qt -> nameTokens.any { it.startsWith(qt) } } -> 3
+                q.length >= 3 && qTokens.all { qt -> qt !in SEARCH_STOPWORDS && (nameTokens.any { it.startsWith(qt) } || catTokens.any { it.startsWith(qt) }) } -> 4
+                else -> -1
+            }
+
+            if (rank >= 0) {
+                scored.add(Pair(rank, entry))
+            }
+        }
+
+        return scored
+            .sortedWith(compareBy({ it.first }, { it.second.second.name.lowercase(Locale.US) }))
+            .map { it.second }
+    }
+
     @Synchronized
     fun getDishesForDate(context: Context, date: String): MutableList<JSONObject> {
         val p = prefs(context)
@@ -71,7 +136,7 @@ object DietLocalStore {
 
         val obj = if (existingIndex >= 0) dishes[existingIndex] else JSONObject()
         obj.put("dish_id", dishId)
-        obj.put("meal_slot", mealSlot.uppercase())
+        obj.put("meal_slot", normalizeMealSlot(mealSlot))
         obj.put("dish_name", dishName)
         obj.put("category", category)
         obj.put("variety", variety)

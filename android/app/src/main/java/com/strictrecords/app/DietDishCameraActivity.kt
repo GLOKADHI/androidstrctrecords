@@ -5,6 +5,7 @@ package com.strictrecords.app
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -18,7 +19,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -58,7 +61,9 @@ class DietDishCameraActivity : Activity(), LifecycleOwner {
     private lateinit var statusText: TextView
     private var cameraProvider: ProcessCameraProvider? = null
     private var imageCapture: ImageCapture? = null
+    private var frameAnalysis: ImageAnalysis? = null
     private var camera: Camera? = null
+    private var hasValidCameraFrame = false
     private var facing = CameraSelector.LENS_FACING_BACK
     private var flashEnabled = false
     private var capturedFile: File? = null
@@ -93,6 +98,12 @@ class DietDishCameraActivity : Activity(), LifecycleOwner {
     override fun onResume() {
         super.onResume()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        if (capturedFile == null &&
+            camera == null &&
+            checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        ) {
+            startCamera()
+        }
     }
 
     override fun onPause() {
@@ -107,6 +118,7 @@ class DietDishCameraActivity : Activity(), LifecycleOwner {
 
     override fun onDestroy() {
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        frameAnalysis?.clearAnalyzer()
         cameraProvider?.unbindAll()
         super.onDestroy()
     }
@@ -173,6 +185,7 @@ class DietDishCameraActivity : Activity(), LifecycleOwner {
         val actions = LinearLayout(this).apply { gravity = Gravity.CENTER }
         captureButton = Button(this).apply {
             text = "Capture photo"
+            isEnabled = false
             setOnClickListener { if (capturedFile == null) capturePhoto() else retake() }
         }
         acceptButton = Button(this).apply {
@@ -188,6 +201,9 @@ class DietDishCameraActivity : Activity(), LifecycleOwner {
 
     private fun startCamera() {
         if (checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
+        hasValidCameraFrame = false
+        captureButton.isEnabled = false
+        statusText.text = "Waiting for live camera frame…"
         val future = ProcessCameraProvider.getInstance(applicationContext)
         future.addListener({
             try {
@@ -209,11 +225,31 @@ class DietDishCameraActivity : Activity(), LifecycleOwner {
                     .setJpegQuality(95)
                     .setFlashMode(if (flashEnabled) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
                     .build()
+                frameAnalysis?.clearAnalyzer()
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                    .also { useCase ->
+                        useCase.setAnalyzer(ContextCompat.getMainExecutor(this)) { imageProxy ->
+                            val isValid = imageProxy.width > 0 &&
+                                imageProxy.height > 0 &&
+                                imageProxy.imageInfo.timestamp > 0L
+                            imageProxy.close()
+                            if (isValid && !hasValidCameraFrame && capturedFile == null) {
+                                hasValidCameraFrame = true
+                                captureButton.isEnabled = true
+                                statusText.text = "Live preview ready · ${viewAngle.replace('_', ' ')}"
+                            }
+                        }
+                    }
+                frameAnalysis = analysis
                 provider.unbindAll()
-                camera = provider.bindToLifecycle(this, selector, preview, imageCapture)
+                camera = provider.bindToLifecycle(this, selector, preview, imageCapture, analysis)
                 updateFlashButton()
-                statusText.text = "Live preview ready · ${viewAngle.replace('_', ' ')}"
             } catch (e: Exception) {
+                camera = null
+                hasValidCameraFrame = false
+                captureButton.isEnabled = false
                 statusText.text = "Camera could not start: ${e.message ?: e.javaClass.simpleName}"
             }
         }, ContextCompat.getMainExecutor(this))
@@ -242,6 +278,10 @@ class DietDishCameraActivity : Activity(), LifecycleOwner {
             Toast.makeText(this, "Camera is still starting.", Toast.LENGTH_SHORT).show()
             return
         }
+        if (!hasValidCameraFrame) {
+            Toast.makeText(this, "Waiting for first valid camera frame…", Toast.LENGTH_SHORT).show()
+            return
+        }
         val directory = File(filesDir, "diet_photos").apply { mkdirs() }
         val file = File(directory, "${safeFilePart(dishId)}_${viewAngle.lowercase(Locale.US)}_${System.currentTimeMillis()}.jpg")
         val options = ImageCapture.OutputFileOptions.Builder(file).build()
@@ -249,9 +289,14 @@ class DietDishCameraActivity : Activity(), LifecycleOwner {
         statusText.text = "Capturing original photo…"
         capture.takePicture(options, ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                if (!file.exists() || file.length() == 0L) {
-                    captureButton.isEnabled = true
-                    statusText.text = "The captured image was empty. Please try again."
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                if (file.exists() && file.length() >= 1024L) {
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                }
+                if (!file.exists() || file.length() < 1024L || bounds.outWidth < 160 || bounds.outHeight < 160) {
+                    file.delete()
+                    captureButton.isEnabled = hasValidCameraFrame
+                    statusText.text = "The captured image was empty or invalid. Please try again."
                     return
                 }
                 capturedFile = file
@@ -293,10 +338,11 @@ class DietDishCameraActivity : Activity(), LifecycleOwner {
         capturedFile?.delete()
         capturedFile = null
         capturedAtMs = 0L
+        hasValidCameraFrame = false
         previewImage = null
         acceptButton.visibility = View.GONE
         captureButton.text = "Capture photo"
-        captureButton.isEnabled = true
+        captureButton.isEnabled = false
         switchButton.isEnabled = true
         previewFrame.removeAllViews()
         previewFrame.addView(previewView, FrameLayout.LayoutParams(-1, -1))

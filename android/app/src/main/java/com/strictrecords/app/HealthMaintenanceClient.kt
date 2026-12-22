@@ -73,8 +73,9 @@ object HealthMaintenanceClient {
         }
 
         val nowMs = System.currentTimeMillis()
-        // If registered server_endpoint is an explicit loopback/test server, keep local loopback prioritized and avoid
-        // probing unreachable physical LAN IPs unless needed.
+        // Note on Android loopback vs Windows PC:
+        // `127.0.0.1` / `localhost` on Android resolves to the phone itself, NOT the Windows PC
+        // running StrictRecords or LM Studio (unless forwarded via ADB reverse for testing).
         val configuredEp = reg?.optString("server_endpoint")?.trim()?.trimEnd('/').orEmpty()
         val isExplicitLoopback = configuredEp.startsWith("http://127.0.0.1") || configuredEp.startsWith("http://localhost")
         val isCustomMockTestPort = isExplicitLoopback && !configuredEp.endsWith(":8765")
@@ -82,7 +83,13 @@ object HealthMaintenanceClient {
             listOf(configuredEp)
         } else {
             val active = rawEndpoints.filter { (endpointCooldownUntil[it] ?: 0L) <= nowMs }
-            if (active.isNotEmpty()) active else rawEndpoints.take(3)
+            if (active.isEmpty()) {
+                return JSONObject().put("success", false)
+                    .put("offline", true)
+                    .put("cooldown", true)
+                    .put("error", "Local backend temporarily unreachable (cooldown active). Job preserved locally; no spam retries.")
+            }
+            active
         }
 
         var lastError = "Connection failed."
@@ -153,7 +160,7 @@ object HealthMaintenanceClient {
 
         return JSONObject().put("success", false)
             .put("offline", isOffline)
-            .put("error", if (isOffline) "Server unreachable. Saved locally for automatic synchronization." else lastError)
+            .put("error", if (isOffline) "Server unreachable. Preserved locally (note: on Android, 127.0.0.1 refers to the phone itself, not the Windows PC)." else lastError)
     }
 
     // ── 1. Daily Overview & Journal ──

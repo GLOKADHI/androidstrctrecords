@@ -14,9 +14,18 @@ import kotlin.math.roundToInt
 /**
  * Gemini Vision food scanner backend client & nutrition model for [DietLiveFoodScannerActivity].
  *
+ * Provider policy (Gate 4):
+ * 1. Prefer reachable paired local backend ([HealthMaintenanceClient] on Windows PC / LAN).
+ *    Note: `127.0.0.1` / `localhost` on Android resolves to the phone itself, not the Windows PC
+ *    (unless explicitly forwarded via ADB reverse for testing).
+ * 2. Fallback to authorized cloud Supabase Edge Function (`/functions/v1/food-scan-analyze`)
+ *    when cloud sync is enabled and the user holds a valid access token.
+ * 3. If both are unreachable/unavailable, preserve the captured job locally without spam retries
+ *    or fake "Retry Queued" active status.
+ *
  * Security & honesty guarantees:
- * - Zero embedded API keys in the APK; uses authenticated Supabase Edge Function
- *   (`/functions/v1/food-scan-analyze`) or paired StrictRecords HealthMaintenance backend.
+ * - Zero embedded API keys in the APK; uses paired StrictRecords HealthMaintenance backend
+ *   or authenticated Supabase Edge Function (`/functions/v1/food-scan-analyze`).
  * - Never fabricates Gemini detections or fake nutrition values when offline or unavailable.
  * - Requires explicit user confirmation before persisting any meal record to [DietLocalStore]
  *   and backend storage.
@@ -212,7 +221,24 @@ object LiveFoodGeminiClient {
                 return@executeNetworkOrUpload
             }
 
-            // 1. Try Supabase Edge Function (`food-scan-analyze`) when cloud sync is enabled & user is signed in
+            // Provider policy:
+            // 1. Prefer reachable paired local backend (Windows PC / LAN via HealthMaintenanceClient).
+            //    Note: 127.0.0.1 on Android refers to the phone itself, not the Windows PC.
+            val localBackendResult = analyzeViaHealthMaintenanceBackend(
+                db = db,
+                dishId = dishId,
+                mealSlot = mealSlot,
+                date = date,
+                frames = existingFrames,
+                hints = hints
+            )
+            if (localBackendResult is LiveAnalysisResult.Success) {
+                callback(localBackendResult)
+                return@executeNetworkOrUpload
+            }
+
+            // 2. Fallback to authorized cloud Supabase Edge Function (`food-scan-analyze`)
+            //    when cloud sync is enabled and the user is signed in.
             if (SupabaseConfig.isCloudSyncEnabled(app) && SupabaseAuthManager.isSignedIn(app)) {
                 val token = SupabaseAuthManager.ensureValidAccessToken(app)
                 if (!token.isNullOrBlank()) {
@@ -255,16 +281,8 @@ object LiveFoodGeminiClient {
                 }
             }
 
-            // 2. Fallback to configured HealthMaintenanceClient Vision backend (paired backend / server endpoint)
-            val backendResult = analyzeViaHealthMaintenanceBackend(
-                db = db,
-                dishId = dishId,
-                mealSlot = mealSlot,
-                date = date,
-                frames = existingFrames,
-                hints = hints
-            )
-            callback(backendResult)
+            // 3. Preserve job locally without spam retries or fake "Retry Queued" active status.
+            callback(localBackendResult)
         }
     }
 
@@ -335,18 +353,18 @@ object LiveFoodGeminiClient {
 
         if (!submitRes.optBoolean("success", false)) {
             val statusCode = submitRes.optString("status", "")
-            val isQueuedPending = statusCode == "QUEUED_FOR_GEMINI" || statusCode == "TIMEOUT" || submitRes.optBoolean("queued_for_retry", false)
+            val isDeferredLocally = statusCode == "QUEUED_FOR_GEMINI" || statusCode == "TIMEOUT" || submitRes.optBoolean("queued_for_retry", false)
             return LiveAnalysisResult.BackendError(
-                title = if (isQueuedPending) "Analysis Pending — Retry Queued" else "Gemini Vision Analysis Unavailable",
+                title = if (isDeferredLocally) "Saved Locally — Analysis Pending" else "Vision Analysis Unavailable",
                 message = submitRes.optString(
                     "error",
-                    if (isQueuedPending) {
-                        "Your captured photos are saved safely and queued for retry. You can retry analysis or confirm manually from the Food Catalogue."
+                    if (isDeferredLocally) {
+                        "Your captured photos are preserved locally. No active background retry is running; retry when your paired PC or cloud is reachable, or confirm manually from the Food Catalogue."
                     } else {
-                        "Configured Gemini/Gemma vision backend did not return an analysis."
+                        "No reachable local or authorized cloud vision provider returned an analysis."
                     }
                 ),
-                isOffline = submitRes.optBoolean("offline", false) || isQueuedPending
+                isOffline = submitRes.optBoolean("offline", false) || isDeferredLocally
             )
         }
 
@@ -788,7 +806,7 @@ object LiveFoodGeminiClient {
                 val msg = if (allBackendSynced) {
                     "Meal saved & synchronized to $normalizedSlot"
                 } else {
-                    "Meal saved locally to $normalizedSlot (sync pending — queued for retry)"
+                    "Meal saved locally to $normalizedSlot (sync pending until backend is reachable)"
                 }
                 callback(
                     SaveMealOutcome.Saved(

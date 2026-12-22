@@ -17,6 +17,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
@@ -112,8 +113,11 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -423,11 +427,17 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                     }.onSuccess { result ->
                         if (result != null) {
                             val (frame, qWarn) = result
-                            qualityWarning = qWarn
-                            capturedFrames[targetAngle] = frame
-                            val nextUncaptured = CaptureAngle.values().firstOrNull { !capturedFrames.containsKey(it) }
-                            if (nextUncaptured != null && qWarn == null) {
-                                activeAngle = nextUncaptured
+                            if (qWarn != null) {
+                                runCatching { File(frame.filePath).delete() }
+                                qualityWarning = qWarn
+                                activeAngle = targetAngle
+                            } else {
+                                qualityWarning = null
+                                capturedFrames[targetAngle] = frame
+                                val nextUncaptured = CaptureAngle.values().firstOrNull { !capturedFrames.containsKey(it) }
+                                if (nextUncaptured != null) {
+                                    activeAngle = nextUncaptured
+                                }
                             }
                             analysisError = null
                         }
@@ -631,17 +641,23 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                                 val (qErr, byteLen) = withContext(Dispatchers.IO) {
                                     assessImageQuality(file) to file.length()
                                 }
-                                qualityWarning = qErr
-                                capturedFrames[angle] = CapturedFrame(
-                                    angle = angle,
-                                    filePath = file.absolutePath,
-                                    sha256 = sha256,
-                                    capturedAtMs = System.currentTimeMillis(),
-                                    byteSize = byteLen
-                                )
-                                val nextUncaptured = CaptureAngle.values().firstOrNull { !capturedFrames.containsKey(it) }
-                                if (nextUncaptured != null && qErr == null) {
-                                    activeAngle = nextUncaptured
+                                if (qErr != null) {
+                                    runCatching { file.delete() }
+                                    qualityWarning = qErr
+                                    activeAngle = angle
+                                } else {
+                                    qualityWarning = null
+                                    capturedFrames[angle] = CapturedFrame(
+                                        angle = angle,
+                                        filePath = file.absolutePath,
+                                        sha256 = sha256,
+                                        capturedAtMs = System.currentTimeMillis(),
+                                        byteSize = byteLen
+                                    )
+                                    val nextUncaptured = CaptureAngle.values().firstOrNull { !capturedFrames.containsKey(it) }
+                                    if (nextUncaptured != null) {
+                                        activeAngle = nextUncaptured
+                                    }
                                 }
                                 analysisError = null
                             }
@@ -723,9 +739,111 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
         val pal = LocalScannerPalette.current
         var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
         var cameraRef by remember { mutableStateOf<Camera?>(null) }
+        var hasValidPreviewFrame by remember { mutableStateOf(false) }
         var isCapturingFrame by remember { mutableStateOf(false) }
+        var frameRejectMessage by remember { mutableStateOf<String?>(null) }
         var cameraUnavailableError by remember { mutableStateOf<String?>(null) }
         var cameraRetryNonce by remember { mutableStateOf(0) }
+        var autoCaptureEnabled by remember { mutableStateOf(true) }
+        var autoCapturedNotice by remember { mutableStateOf<String?>(null) }
+        var selectedBoxKey by remember { mutableStateOf<Int?>(null) }
+        val labelOverrides = remember { mutableStateMapOf<Int, String>() }
+        var editingBoxKey by remember { mutableStateOf<Int?>(null) }
+        var editingLabelDraft by remember { mutableStateOf("") }
+        var previewCapturedFile by remember { mutableStateOf<File?>(null) }
+        var previewCapturedSha by remember { mutableStateOf("") }
+        var previewCapturedAngle by remember { mutableStateOf<CaptureAngle?>(null) }
+        var previewSnapshotBoxes by remember { mutableStateOf<List<LiveFoodObjectDetectorDefaults.FoodBoxOverlay>>(emptyList()) }
+        var detectionResult by remember {
+            mutableStateOf(LiveFoodObjectDetectorDefaults.FoodDetectionFrameResult.searching())
+        }
+        val mainExecutor = remember { ContextCompat.getMainExecutor(context) }
+
+        val performCapture: (Boolean) -> Unit = { isAuto ->
+            val capture = imageCaptureRef
+            if (capture != null && hasValidPreviewFrame && !isCapturingFrame) {
+                isCapturingFrame = true
+                frameRejectMessage = null
+                val targetAngle = activeAngle
+                val snapshotBoxes = detectionResult.boxes
+                val file = File(
+                    context.filesDir,
+                    "live_scan_${baseDishId}_${targetAngle.key.lowercase(Locale.US)}.jpg"
+                )
+                val opts = ImageCapture.OutputFileOptions.Builder(file).build()
+                capture.takePicture(
+                    opts,
+                    mainExecutor,
+                    object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                            isCapturingFrame = false
+                            val bytes = runCatching { file.readBytes() }.getOrNull()
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            if (file.exists() && file.length() >= 1024L) {
+                                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                            }
+                            if (bytes != null && bytes.size >= 1024 && bounds.outWidth >= 160 && bounds.outHeight >= 160) {
+                                val sha = sha256Hex(bytes)
+                                previewCapturedFile = file
+                                previewCapturedSha = sha
+                                previewCapturedAngle = targetAngle
+                                previewSnapshotBoxes = snapshotBoxes
+                                if (isAuto) {
+                                    autoCapturedNotice = "Food detected and captured successfully. Review your image."
+                                }
+                            } else {
+                                runCatching { file.delete() }
+                                frameRejectMessage = "Food not detected in this frame"
+                            }
+                        }
+
+                        override fun onError(exception: ImageCaptureException) {
+                            isCapturingFrame = false
+                            Toast.makeText(
+                                context,
+                                "Capture failed: ${exception.message}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                )
+            }
+        }
+
+        val foodDetector = remember {
+            LiveFoodObjectDetector { result ->
+                mainExecutor.execute {
+                    detectionResult = result
+                    if (result.shouldAutoCapture && autoCaptureEnabled && !isCapturingFrame && hasCameraPermission) {
+                        performCapture(true)
+                    }
+                }
+            }
+        }
+        val imageAnalysisUseCase = remember(foodDetector) { foodDetector.createImageAnalysis() }
+
+        DisposableEffect(foodDetector) {
+            onDispose { foodDetector.close() }
+        }
+        LaunchedEffect(autoCaptureEnabled) {
+            foodDetector.autoCaptureEnabled = autoCaptureEnabled
+        }
+        LaunchedEffect(isCapturingFrame) {
+            foodDetector.isCaptureInProgress = isCapturingFrame
+        }
+        LaunchedEffect(lensFacing) {
+            foodDetector.isFrontCamera = lensFacing == CameraSelector.LENS_FACING_FRONT
+        }
+        LaunchedEffect(activeAngle) {
+            foodDetector.resetForAngle(activeAngle.key)
+            detectionResult = LiveFoodObjectDetectorDefaults.FoodDetectionFrameResult.searching()
+        }
+        LaunchedEffect(autoCapturedNotice) {
+            if (autoCapturedNotice != null) {
+                kotlinx.coroutines.delay(3200L)
+                autoCapturedNotice = null
+            }
+        }
 
         LaunchedEffect(flashEnabled, cameraRef) {
             runCatching { cameraRef?.cameraControl?.enableTorch(flashEnabled) }
@@ -745,21 +863,39 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                     .clip(RoundedCornerShape(18.dp))
                     .background(if (pal.isLight) Color(0xFF1D3228) else Color(0xFF04100B))
                     .border(1.dp, pal.border, RoundedCornerShape(18.dp))
+                    .onSizeChanged { size ->
+                        foodDetector.viewWidth = size.width.toFloat()
+                        foodDetector.viewHeight = size.height.toFloat()
+                    }
             ) {
                 if (hasCameraPermission && cameraUnavailableError == null) {
                     LiveCameraXPreview(
                         lensFacing = lensFacing,
                         retryNonce = cameraRetryNonce,
+                        imageAnalysis = imageAnalysisUseCase,
                         onReady = { capture, cam ->
                             cameraUnavailableError = null
                             imageCaptureRef = capture
                             cameraRef = cam
                         },
+                        onFirstValidFrame = {
+                            hasValidPreviewFrame = true
+                        },
                         onCameraUnavailable = { msg ->
+                            hasValidPreviewFrame = false
                             imageCaptureRef = null
                             cameraRef = null
                             cameraUnavailableError = msg
                         }
+                    )
+
+                    // Live bounding-box overlay (separate from captured evidence image)
+                    FoodBoundingBoxOverlay(
+                        detectionResult = detectionResult,
+                        selectedBoxKey = selectedBoxKey,
+                        labelOverrides = labelOverrides,
+                        onSelectBox = { key -> selectedBoxKey = if (selectedBoxKey == key) null else key },
+                        modifier = Modifier.fillMaxSize()
                     )
 
                     // Top controls inside viewfinder
@@ -770,18 +906,44 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(99.dp),
-                            color = Color(0xCC071B13),
-                            border = BorderStroke(1.dp, Color(0x4DF1F0E7))
-                        ) {
-                            Text(
-                                text = "${capturedFrames.size}/3 views captured",
-                                color = Color(0xFFF1F0E7),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = Color(0xCC071B13),
+                                border = BorderStroke(1.dp, Color(0xFF4ADE80))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF22C55E))
+                                    )
+                                    Text(
+                                        text = "LIVE AI DETECTION",
+                                        color = Color(0xFFF1F0E7),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = Color(0xB3071B13),
+                                border = BorderStroke(1.dp, Color(0x33F1F0E7))
+                            ) {
+                                Text(
+                                    text = "${capturedFrames.size}/3 views · ${detectionResult.latencyMs}ms · Conf ≥ 0.75",
+                                    color = Color(0xFFD9F9E6),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                )
+                            }
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -822,21 +984,74 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                         modifier = Modifier.align(Alignment.Center)
                     )
 
-                    // Guidance chip at bottom of live camera preview
-                    Surface(
+                    // Auto Capture status & mode chip bar at bottom of viewfinder
+                    Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(12.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xD9071B13),
-                        border = BorderStroke(1.dp, Color(0xFF2D5240))
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = "${activeAngle.title}: ${activeAngle.guidance}",
-                            color = Color(0xFFF1F0E7),
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
+                        if (autoCapturedNotice != null) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xE60B4F32),
+                                border = BorderStroke(1.dp, Color(0xFF7CE2B2))
+                            ) {
+                                Text(
+                                    text = autoCapturedNotice!!,
+                                    color = Color(0xFFF1F0E7),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = Color(0xCC071B13),
+                                border = BorderStroke(
+                                    1.dp,
+                                    when (detectionResult.frameState) {
+                                        LiveFoodObjectDetectorDefaults.FoodTrackingState.READY_TO_CAPTURE,
+                                        LiveFoodObjectDetectorDefaults.FoodTrackingState.AUTO_CAPTURED -> Color(0xFF4ADE80)
+                                        LiveFoodObjectDetectorDefaults.FoodTrackingState.STABILIZING,
+                                        LiveFoodObjectDetectorDefaults.FoodTrackingState.DETECTED -> Color(0xFF7CE2B2)
+                                        LiveFoodObjectDetectorDefaults.FoodTrackingState.UNCERTAIN -> Color(0xFFD4B56B)
+                                        else -> Color(0x4DF1F0E7)
+                                    }
+                                )
+                            ) {
+                                Text(
+                                    text = detectionResult.summaryMessage,
+                                    color = Color(0xFFF1F0E7),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = if (autoCaptureEnabled) Color(0xE6146C43) else Color(0xCC071B13),
+                                border = BorderStroke(1.dp, if (autoCaptureEnabled) Color(0xFF7CE2B2) else Color(0x4DF1F0E7)),
+                                modifier = Modifier.clickable { autoCaptureEnabled = !autoCaptureEnabled }
+                            ) {
+                                Text(
+                                    text = if (autoCaptureEnabled) "Auto ON" else "Manual",
+                                    color = Color(0xFFF1F0E7),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
                     }
                 } else if (hasCameraPermission && cameraUnavailableError != null) {
                     Column(
@@ -955,6 +1170,273 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                 }
             }
 
+            // Live Recognition Result Panel (items tapped highlight their bounding box)
+            val panelColors = listOf(
+                Color(0xFF22C55E),
+                Color(0xFF3B82F6),
+                Color(0xFFF97316),
+                Color(0xFFA855F7),
+                Color(0xFF14B8A6)
+            )
+            Card(
+                colors = CardDefaults.cardColors(containerColor = pal.surfaceLow),
+                border = BorderStroke(1.dp, pal.border),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Recognition Result (${detectionResult.boxes.size})",
+                            color = pal.textPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = detectionResult.frameState.displayLabel,
+                            color = if (detectionResult.frameState == LiveFoodObjectDetectorDefaults.FoodTrackingState.READY_TO_CAPTURE ||
+                                detectionResult.frameState == LiveFoodObjectDetectorDefaults.FoodTrackingState.AUTO_CAPTURED
+                            ) Color(0xFF22C55E) else pal.gold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (detectionResult.boxes.isEmpty()) {
+                        Text(
+                            text = "No food items detected yet. Point the camera at your meal or use Manual capture.",
+                            color = pal.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    } else {
+                        detectionResult.boxes.forEachIndexed { idx, boxInfo ->
+                            val key = boxInfo.trackingId ?: idx
+                            val isSelected = selectedBoxKey == key
+                            val itemColor = if (boxInfo.isValidFood) panelColors[idx % panelColors.size] else Color(0xFFD4B56B)
+                            val displayName = labelOverrides[key] ?: if (boxInfo.isValidFood) boxInfo.label else "Unknown"
+                            val actualConf = maxOf(boxInfo.detectionConfidence, boxInfo.foodCategoryConfidence)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) itemColor.copy(alpha = 0.16f) else Color.Transparent)
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) itemColor else pal.border.copy(alpha = 0.5f),
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { selectedBoxKey = if (isSelected) null else key }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(itemColor)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = displayName,
+                                            color = pal.textPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (boxInfo.isValidFood || labelOverrides.containsKey(key)) {
+                                                "Confidence: ${String.format(Locale.US, "%.2f", actualConf)}"
+                                            } else {
+                                                "Uncertain — tap Edit to name"
+                                            },
+                                            color = pal.textSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editingBoxKey = key
+                                        editingLabelDraft = displayName
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "Edit recognition label",
+                                        tint = pal.gold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Edit Recognition Label Dialog
+            if (editingBoxKey != null) {
+                val editKey = editingBoxKey!!
+                AlertDialog(
+                    onDismissRequest = { editingBoxKey = null },
+                    title = { Text("Edit Recognition Label") },
+                    text = {
+                        OutlinedTextField(
+                            value = editingLabelDraft,
+                            onValueChange = { editingLabelDraft = it },
+                            label = { Text("Food name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    },
+                    confirmButton = {
+                        Button(onClick = {
+                            val clean = editingLabelDraft.trim()
+                            if (clean.isNotEmpty()) {
+                                labelOverrides[editKey] = clean
+                            }
+                            editingBoxKey = null
+                        }) {
+                            Text("Save")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { editingBoxKey = null }) {
+                            Text("Cancel")
+                        }
+                    }
+                )
+            }
+
+            // Post-Capture Full Image Preview (original uncontaminated image + separate label overlay)
+            val prevFile = previewCapturedFile
+            val prevAngle = previewCapturedAngle
+            if (prevFile != null && prevAngle != null) {
+                val decodedPreview = remember(prevFile.absolutePath) {
+                    runCatching { BitmapFactory.decodeFile(prevFile.absolutePath)?.asImageBitmap() }.getOrNull()
+                }
+                AlertDialog(
+                    onDismissRequest = {},
+                    title = {
+                        Text(
+                            text = "Preview · ${prevAngle.title}",
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(4f / 3f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.Black)
+                            ) {
+                                if (decodedPreview != null) {
+                                    Image(
+                                        bitmap = decodedPreview,
+                                        contentDescription = "Captured food photo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Original photo preserved without boxes. Recognized items:",
+                                fontSize = 11.5.sp,
+                                color = pal.textSecondary
+                            )
+                            if (previewSnapshotBoxes.isEmpty()) {
+                                Text(
+                                    text = "No confident on-device labels (manual capture). Full analysis runs after continue.",
+                                    fontSize = 12.sp
+                                )
+                            } else {
+                                previewSnapshotBoxes.forEachIndexed { idx, b ->
+                                    val key = b.trackingId ?: idx
+                                    val lbl = labelOverrides[key] ?: if (b.isValidFood) b.label else "Unknown"
+                                    val conf = maxOf(b.detectionConfidence, b.foodCategoryConfidence)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (b.isValidFood || labelOverrides.containsKey(key)) {
+                                                "$lbl (${String.format(Locale.US, "%.2f", conf)})"
+                                            } else {
+                                                "Unknown"
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        TextButton(onClick = {
+                                            editingBoxKey = key
+                                            editingLabelDraft = lbl
+                                        }) {
+                                            Text("Edit")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val hasValidFood = previewSnapshotBoxes.any { it.isValidFood } ||
+                                    labelOverrides.isNotEmpty()
+                                if (!hasValidFood) {
+                                    runCatching { prevFile.delete() }
+                                    frameRejectMessage = "Food not detected in this frame"
+                                    previewCapturedFile = null
+                                    previewCapturedAngle = null
+                                    previewSnapshotBoxes = emptyList()
+                                    foodDetector.resetForAngle(prevAngle.key)
+                                    onSelectAngle(prevAngle)
+                                } else {
+                                    frameRejectMessage = null
+                                    onFrameCaptured(prevAngle, prevFile, previewCapturedSha)
+                                    previewCapturedFile = null
+                                    previewCapturedAngle = null
+                                    previewSnapshotBoxes = emptyList()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFD4B56B),
+                                contentColor = Color(0xFF071B13)
+                            )
+                        ) {
+                            Text("Use This & Continue", fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            runCatching { prevFile.delete() }
+                            previewCapturedFile = null
+                            previewCapturedAngle = null
+                            previewSnapshotBoxes = emptyList()
+                            foodDetector.resetForAngle(prevAngle.key)
+                            onRetakeAngle(prevAngle)
+                        }) {
+                            Text("Retake")
+                        }
+                    }
+                )
+            }
+
             // 3 Guided Angles Strip
             Text(
                 text = "Guided Angles (${capturedFrames.size}/3)",
@@ -962,7 +1444,8 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold
             )
-            if (qualityWarning != null) {
+            val activeWarning = frameRejectMessage ?: qualityWarning
+            if (activeWarning != null) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = pal.surfaceLow),
                     border = BorderStroke(1.dp, pal.gold),
@@ -976,7 +1459,7 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                         Icon(Icons.Default.WarningAmber, contentDescription = null, tint = pal.gold)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = qualityWarning,
+                            text = activeWarning,
                             color = pal.textPrimary,
                             fontSize = 12.sp,
                             modifier = Modifier.weight(1f)
@@ -1021,38 +1504,8 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                 }
 
                 Button(
-                    enabled = hasCameraPermission && imageCaptureRef != null && !isCapturingFrame,
-                    onClick = {
-                        val capture = imageCaptureRef ?: return@Button
-                        isCapturingFrame = true
-                        val file = File(
-                            context.filesDir,
-                            "live_scan_${baseDishId}_${activeAngle.key.lowercase(Locale.US)}.jpg"
-                        )
-                        val opts = ImageCapture.OutputFileOptions.Builder(file).build()
-                        capture.takePicture(
-                            opts,
-                            ContextCompat.getMainExecutor(context),
-                            object : ImageCapture.OnImageSavedCallback {
-                                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                    isCapturingFrame = false
-                                    val bytes = runCatching { file.readBytes() }.getOrNull()
-                                    if (bytes != null && bytes.isNotEmpty()) {
-                                        onFrameCaptured(activeAngle, file, sha256Hex(bytes))
-                                    }
-                                }
-
-                                override fun onError(exception: ImageCaptureException) {
-                                    isCapturingFrame = false
-                                    Toast.makeText(
-                                        context,
-                                        "Capture failed: ${exception.message}",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            }
-                        )
-                    },
+                    enabled = hasCameraPermission && imageCaptureRef != null && hasValidPreviewFrame && !isCapturingFrame,
+                    onClick = { performCapture(false) },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFFD4B56B),
                         contentColor = Color(0xFF071B13)
@@ -1066,7 +1519,11 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                     Icon(Icons.Default.CameraAlt, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (isCapturingFrame) "Saving..." else "Capture ${activeAngle.shortLabel}",
+                        text = when {
+                            isCapturingFrame -> "Saving..."
+                            !hasValidPreviewFrame -> "Waiting for camera..."
+                            else -> "Capture ${activeAngle.shortLabel}"
+                        },
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
                     )
@@ -1376,24 +1833,124 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun FoodBoundingBoxOverlay(
+        detectionResult: LiveFoodObjectDetectorDefaults.FoodDetectionFrameResult,
+        selectedBoxKey: Int? = null,
+        labelOverrides: Map<Int, String> = emptyMap(),
+        onSelectBox: (Int) -> Unit = {},
+        modifier: Modifier = Modifier
+    ) {
+        if (detectionResult.boxes.isEmpty()) return
+        val paletteColors = listOf(
+            Color(0xFF22C55E), // Mint Green
+            Color(0xFF3B82F6), // Blue
+            Color(0xFFF97316), // Orange
+            Color(0xFFA855F7), // Purple
+            Color(0xFF14B8A6)  // Teal
+        )
+        Canvas(modifier = modifier) {
+            val w = size.width
+            val h = size.height
+            detectionResult.boxes.forEachIndexed { idx, boxInfo ->
+                val key = boxInfo.trackingId ?: idx
+                val left = boxInfo.box.left * w
+                val top = boxInfo.box.top * h
+                val boxW = (boxInfo.box.right - boxInfo.box.left) * w
+                val boxH = (boxInfo.box.bottom - boxInfo.box.top) * h
+                if (boxW <= 4f || boxH <= 4f) return@forEachIndexed
+
+                val isSelected = selectedBoxKey == key
+                val baseColor = if (boxInfo.isValidFood) paletteColors[idx % paletteColors.size] else Color(0xFFD4B56B)
+                val strokeColor = if (selectedBoxKey != null && !isSelected) baseColor.copy(alpha = 0.45f) else baseColor
+                val strokeWidth = when {
+                    isSelected -> 4.dp.toPx()
+                    boxInfo.isStable -> 3.dp.toPx()
+                    else -> 2.dp.toPx()
+                }
+
+                drawRoundRect(
+                    color = strokeColor,
+                    topLeft = Offset(left, top),
+                    size = Size(boxW, boxH),
+                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                    style = Stroke(width = strokeWidth)
+                )
+            }
+        }
+        Box(modifier = modifier) {
+            detectionResult.boxes.forEachIndexed { idx, boxInfo ->
+                val key = boxInfo.trackingId ?: idx
+                val displayLabel = labelOverrides[key] ?: if (boxInfo.isValidFood) boxInfo.label else "Unknown"
+                val actualConf = maxOf(boxInfo.detectionConfidence, boxInfo.foodCategoryConfidence)
+                val labelText = if (boxInfo.isValidFood || labelOverrides.containsKey(key)) {
+                    "$displayLabel ${String.format(Locale.US, "%.2f", actualConf)}"
+                } else {
+                    "Unknown"
+                }
+                val baseColor = if (boxInfo.isValidFood) paletteColors[idx % paletteColors.size] else Color(0xFF9A6B16)
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = baseColor.copy(alpha = 0.92f),
+                    border = if (selectedBoxKey == key) BorderStroke(1.5.dp, Color.White) else null,
+                    modifier = Modifier
+                        .padding(
+                            start = (boxInfo.box.left * 300f).coerceAtLeast(8f).dp,
+                            top = (boxInfo.box.top * 320f).coerceAtLeast(56f).dp
+                        )
+                        .clickable { onSelectBox(key) }
+                ) {
+                    Text(
+                        text = labelText,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun LiveCameraXPreview(
         lensFacing: Int,
         retryNonce: Int = 0,
+        imageAnalysis: ImageAnalysis? = null,
         onReady: (ImageCapture, Camera) -> Unit,
+        onFirstValidFrame: () -> Unit = {},
         onCameraUnavailable: (String) -> Unit
     ) {
         val context = LocalContext.current
         val lifecycleOwner = LocalLifecycleOwner.current
+        var streamStarted by remember(lensFacing, retryNonce) { mutableStateOf(false) }
         val previewView = remember {
             PreviewView(context).apply {
                 scaleType = PreviewView.ScaleType.FILL_CENTER
+                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             }
         }
 
-        DisposableEffect(lensFacing, lifecycleOwner, retryNonce) {
+        LaunchedEffect(lensFacing, retryNonce, streamStarted) {
+            if (!streamStarted) {
+                kotlinx.coroutines.delay(4500L)
+                if (!streamStarted) {
+                    onCameraUnavailable("Camera preview stalled (black frame). Tap Retry Camera to recover.")
+                }
+            }
+        }
+
+        DisposableEffect(lensFacing, lifecycleOwner, retryNonce, imageAnalysis) {
             val providerFuture = ProcessCameraProvider.getInstance(context)
             val executor = ContextCompat.getMainExecutor(context)
             var boundProvider: ProcessCameraProvider? = null
+            val streamObserver = androidx.lifecycle.Observer<PreviewView.StreamState> { state ->
+                if (state == PreviewView.StreamState.STREAMING && !streamStarted) {
+                    streamStarted = true
+                    onFirstValidFrame()
+                }
+            }
+            previewView.previewStreamState.observe(lifecycleOwner, streamObserver)
 
             providerFuture.addListener({
                 runCatching {
@@ -1411,12 +1968,22 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
                         .requireLensFacing(lensFacing)
                         .build()
 
-                    val camera = provider.bindToLifecycle(
-                        lifecycleOwner,
-                        selector,
-                        preview,
-                        imageCapture
-                    )
+                    val camera = if (imageAnalysis != null) {
+                        provider.bindToLifecycle(
+                            lifecycleOwner,
+                            selector,
+                            preview,
+                            imageCapture,
+                            imageAnalysis
+                        )
+                    } else {
+                        provider.bindToLifecycle(
+                            lifecycleOwner,
+                            selector,
+                            preview,
+                            imageCapture
+                        )
+                    }
                     onReady(imageCapture, camera)
                 }.onFailure { err ->
                     onCameraUnavailable(err.message ?: "Camera device could not be opened on this device.")
@@ -1424,6 +1991,7 @@ class DietLiveFoodScannerActivity : ComponentActivity() {
             }, executor)
 
             onDispose {
+                previewView.previewStreamState.removeObserver(streamObserver)
                 runCatching { boundProvider?.unbindAll() }
             }
         }

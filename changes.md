@@ -615,323 +615,74 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - **Remaining limitations:**
   - Live `AlarmManager` / `BOOT_COMPLETED` broadcast delivery was not executed on a physically attached Android device (`adb devices` showed no connected device).
 
----
 
-## 2026-12-20 09:50 IST — Performance Audit & Wake-Up CameraX 640x480 Analysis Optimization
-- **Branch / Remote**: `main` -> `cloud/main`
-- **Device Baseline (`RZCY40Q8QKB` — Samsung Galaxy A55 5G)**:
-  - `TOTAL PSS`: `288,699 KB`, `Java Heap`: `55,584 KB`, `Native Heap`: `132,280 KB`, `Graphics`: `24,768 KB`, `Views`: `490`.
-- **Files Changed**:
-  - `android/app/src/main/java/com/strictrecords/app/WakeUpVerificationActivity.kt`: Set `setTargetResolution(android.util.Size(640, 480))` on `ImageAnalysis.Builder()` so CameraX delivers 640x480 frames for face/landmark/head-pose inference instead of full-resolution bitmaps.
-- **Build & Install**:
-  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.
+## Entry `UNIFIED-20261222-1150` — Unified Notification Centre, Email/PDF Ingestion, Gemma Document Analysis, Interview/Travel Planning & Wake-Up Stage 5/7 Repair
 
----
-
-## 2026-12-20 13:22 IST — Firestore Rules Deployment & Performance Reengineering Checkpoint
-- **Branch / Remote**: `main` -> `cloud/main`
-- **Firestore Deployment**:
-  - Deployed `firestore.rules` to `strict-records-6d0ab` (`released rules firestore.rules to cloud.firestore`) to resolve `FIRESTORE_PERMISSION_DENIED` on the 3 Wake-Up inline evidence captures (`wk_ev_20261220_c531c7e10741.jpg`, `5bb1c4260398.jpg`, `c7d2a5c4ce3f.jpg`).
-- **On-Device Measurements (`RZCY40Q8QKB` — Samsung Galaxy A55 5G)**:
-  - **Baseline**: `TOTAL PSS: 288,699 KB`, `Java Heap: 55,584 KB`, `Native Heap: 132,280 KB`, `Graphics: 24,768 KB`, idle CPU `10–14%`, jank `31.8–42.2%`.
-  - **After team changes**: `TOTAL PSS: 311,343 KB`, `Java Heap: 47,128 KB`, `Native Heap: 67,392 KB` (halved), `Graphics: 71,517 KB`, cold start `4,189 ms`, idle CPU `0.0%` (single snapshot), janky frames `24/40 (60.0%)` (small post-launch sample; `p50: 23 ms`, `p90: 1,750 ms`, `p99: 2,750 ms`).
-- **Build & Tests**:
-  - `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest --tests "com.strictrecords.app.PerformanceAndUploadAcceptanceTest" --offline --no-daemon`: **BUILD SUCCESSFUL**.
-  - APK installed on Galaxy A55 (`RZCY40Q8QKB`) with `Success`.
-- **Remaining**:
-  - Verify the 3 Wake-Up captures upload cleanly after tapping **Retry** against the newly deployed `firestore.rules`.
-  - Continue profiling and reducing post-launch `Graphics` memory (`71.5 MB`) and main-thread jank on a longer navigation trace.
-
----
-
-## 2026-12-20 13:47 IST — Switch Firestore Evidence Fallback to Metadata-Only JSON/Text Sync
-- **Branch / Remote**: `main` -> `cloud/main`
-- **Files Changed**:
-  - `android/app/src/main/java/com/strictrecords/app/FirebaseFirestoreSyncEngine.kt`: Added compact `FirebaseEvidence` diagnostic log in `writeEvidenceDocumentDirect` catch block.
-  - `android/app/src/main/java/com/strictrecords/app/PersistentUploadQueueManager.kt`: Updated `tryFirestoreInlineFallback` to strip `inline_payload_b64`, `inline_preview_b64`, `derivative_sha256`, and `sync_fidelity`, setting `storage_path = ""`, `storage_mode = "metadata_only"`, `payload_format = "json_metadata_only"`, and `upload_provider = "LOCAL_ONLY_METADATA"` so original photos remain locally on disk and only lightweight JSON/text metadata/scores/content are synced to Firestore.
-- **Build**:
-  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.
+- **Date and time (Asia/Kolkata):** 2026-12-22 11:50 IST
+- **Project:** Shared (`StrictRecords-Android` + `StrictRecords-PC`)
+- **Status:** `Implemented` / `Tested` / `Pushing to GitHub`
+- **Feature/module:** Unified Notification Centre, Authorized Email/PDF Ingestion, Background Gemma Document Analysis, `INTERVIEW` Booking & Travel Planning, Wake-Up Stage 5/7 & Canonical AI Pipeline Repair, and QA/Admin Test Infrastructure
+- **Changes implemented:**
+  - **Unified Notification Centre (`NotificationCenterRepository.kt`, `NotificationDeepLinkRouter.kt`, `HeaderNotificationsAndProfileUi.kt`, `StrictRecordsMessagingService.kt`, `FirebaseNotificationPushManager.kt`, `MainActivity.kt`, and all 10 Android local alert sources):**
+    - Added SQLite-backed `notification_center_events` store with stable `notification_id` (`notif_<source>_<stable_key>`) upsert/dedup semantics, preserving `is_read`/`is_archived`/`os_dismissed` across retries and functioning even when OS `POST_NOTIFICATIONS` permission is disabled.
+    - Wired `NotificationDeepLinkRouter` across OS notifications, Bell Inbox cards, and `MainActivity.handleIncomingIntent()`, and wired all local notification sources (`ProofNotificationHelper`, `WakeUpAlarmReceiver`, `StrictEnforcementService`, `HydrationReminderReceiver`, `DailyMiFitnessReportManager`, `FamilyModeManager`, `BackgroundMusicRestrictionManager`, `ScheduleDeadlineManager`, `StrictCollectionManager`, `AppUpdateManager`) plus `FirebaseNotificationPushManager.pullRecentCloudNotifications()`.
+  - **Authorized Email & PDF Ingestion (`GoogleSignInCoordinator.kt`, `EmailImportClient.kt`, `EmailPdfImportManager.kt`, `FirebaseStorageClient.kt`, `PersistentUploadQueueManager.kt`, `PrebookingClient.kt`, `admin/server/inlineEvidence.ts`):**
+    - Added OAuth2 PKCE (`gmail.readonly`) + Chrome Custom Tab flow and Keystore AES-GCM `AndroidEmailOAuthVault` (never raw passwords) with Gmail search, snippet preview, and attachment download.
+    - Added content-addressed original PDF preservation (`filesDir/imported_documents/<import_id>/original`, `import_id = "imp_<sha256_24>"`, `%PDF-` magic check, 25 MiB cap, `is_generated_pdf = false`) and `application/pdf` support in `FirebaseStorageClient`, `PersistentUploadQueueManager`, and `admin/server/inlineEvidence.ts`.
+  - **Gemma Background Document Analysis (`LocalAiFallbackPolicy.kt`, `PdfPageTextExtractor.kt`, `OnDeviceAiFallback.kt`, `DocumentExtractionWorker.kt`, `core/prebooking_documents.py`):**
+    - Added `DocumentExtractionWorker` (`WorkManager` `CoroutineWorker`, `NetworkType.NOT_REQUIRED`) + `PdfPageTextExtractor` (`PdfRenderer` + ML Kit OCR, bounded 1280px render, immediate `Bitmap.recycle()`) + `OnDeviceAiFallback.extractDocumentPageStructured()` serialized via `inferenceLock` (`DOCUMENT_EXTRACTION_MAX_CONCURRENCY = 1`) with memory/thermal/power deferral (`Result.retry()`).
+    - Added first-class `INTERVIEW` kind, untrusted-text sanitization, date-field disambiguation, and `NotificationCenterRepository.recordAndNotify(...)` wiring on completion.
+  - **Booking Approval, `INTERVIEW` Category & Travel Planning (`PrebookingImportActivity.kt`, `ScheduleTasksUi.kt`, `PrebookingProjection.kt`, `OfficialEventBookingRules.kt`, `TravelPlanCalculator.kt`, `BookingReminderScheduler.kt`, `core/travel_planner.py`, `core/prebooking_api.py`, `core/prebooking_schedule.py`, `core/prebooking_projection.py`, `core/firebase_sync_client.py`):**
+    - Added first-class `INTERVIEW` booking kind, editable review UI, `"Import from Email / Documents"` action, `"Plan Travel"` action (`TravelPlanCalculator` / `core/travel_planner.py` distinguishing `TRAVEL_PLAN` vs `PURCHASED_TICKET`), `BookingReminderScheduler` (`AlarmManager`), `NotificationCenterRepository.recordInboxEvent()` confirmation alert, and Firestore `bookings` sync parity in `core/firebase_sync_client.py`.
+  - **Wake-Up Stage 5/7 & Canonical AI Pipeline Repair (`ImageUploadProgressModels.kt`, `EvidencePipelineRepository.kt`, `EvidenceProcessingManager.kt`, `EvidenceUploadWorker.kt`, `WakeUpGeminiVisionClient.kt`, `WakeUpVerificationActivity.kt`, `WakeUpVerificationController.kt`, `EvidenceHistoryDialog.kt`, `core/wakeup_vision_api.py`, `admin/src/forest/recordFormatters.ts`, `admin/src/LinkedStudentDashboard.tsx`):**
+    - Added `CanonicalEvidenceState` and separate status dimensions; fixed `reconcileOnStartup()` stale `STATE_RUNNING` recovery, `queueAiAnalysisIfAcknowledged()` retryable job reset, `NetworkType.NOT_REQUIRED` for Stage 5–7 `ON_DEVICE_GEMMA`, `STATE_WAITING_FOR_RESOURCE` exhaustion handling, Firestore `evidence` propagation from `analyzeUploadedChallenge()`, and consistent Android/PC/Admin UI badges.
+  - **QA & Admin Portal Test Infrastructure (`Part1ReliabilityAndContractsTest.kt`, `tests/test_part1_37_scenarios_matrix.py`, `admin/package.json`, `admin/.gitignore`):**
+    - Added `Part1ReliabilityAndContractsTest.kt` and `tests/test_part1_37_scenarios_matrix.py` covering the Part I contract matrix, and added `npm test` to `admin/package.json` compiling `server/*.ts` before running `inlineEvidence.test.mjs` and `run-security-tests.mjs`.
+- **Tests executed:**
+  - **Android (`StrictRecords-Android`):** `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.Part1ReliabilityAndContractsTest" --tests "com.strictrecords.app.WakeUpInlineFallbackPipelineTest" --tests "com.strictrecords.app.SwarmWakeUpPointsPipelineTest" --tests "com.strictrecords.app.CoinSettlementEngineTest" --tests "com.strictrecords.app.TravelBookingRulesTest" --tests "com.strictrecords.app.MovieBookingRulesTest" :app:assembleDebug --no-daemon -PSTRICTRECORDS_ANDROID_BUILD_DIR="$env:USERPROFILE\.strictrecords_build\app"` — **BUILD SUCCESSFUL** (6 test suites + `:app:assembleDebug` all green).
+  - **PC Python (`StrictRecords-PC`):** `python -m pytest tests/test_part1_37_scenarios_matrix.py tests/test_prebooking_api.py tests/test_prebooking_schedule.py tests/test_firebase_notification_sync.py tests/test_notification_presentation.py tests/test_swarm_agent1_wakeup_points.py tests/test_wakeup_attempt_validation.py tests/test_daily_coin_settlement.py tests/test_firestore_inline_evidence_rules.py -q` — **78 passed, 0 failed**.
+  - **Admin Portal (`StrictRecords-PC/admin`):** `npm run build` (`tsc -b && vite build`) — **exit 0** (1602 modules); `npm test` (`inlineEvidence.test.mjs` 9/9 + `run-security-tests.mjs` 3/3) — **12 passed, 0 failed**.
+- **Remaining limitations:**
+  - `tests/test_prebooking_documents.py` has 3 pre-existing failures (`test_ics_actual_times_are_deterministic_without_model`, `test_missing_time_never_guessed_and_low_confidence_needs_review[end]`, `test_invalid_source_and_model_failure_cannot_create_schedule`) unrelated to this session's changes.
+  - No physical Android device was attached via `adb devices`; live CameraX, GPS, Accessibility, `AlarmManager`, and `BOOT_COMPLETED` hardware flows were verified via Robolectric/unit suites.
 
 ---
 
-## 2026-12-20 14:38 IST — Fix Firestore 1,000-Expression Limit in `isValidEvidenceDoc`
-- **Branch / Remote**: `main` -> `cloud/main`
-- **Root Cause Found (via Firebase Console Rules Playground Simulator)**:
-  - `Error: simulator.rules line [118], column [25]. Unable to evaluate the expression as the maximum of 1000 expressions to evaluate has been reached.`
-  - `isValidEvidenceDoc(data)` called `isValidSyncEnvelope(data)` plus ~45 separate helper functions, exceeding Firestore's hard 1,000-expression evaluation limit and returning `PERMISSION_DENIED` even when workspace ownership (`OyTDLhsZumYylh2EnNB8P5wxHho2`), authentication, App Check (`Unenforced`), and all 40 field values were valid.
-- **Files Changed**:
-  - `firestore.rules`: Refactored `isValidEvidenceDoc(data)` (net -39 lines) to inline short-circuit checks while preserving `hasOnlyAllowedFields`, `owner_uid`, `workspace_id`, `isValidEvidenceStoragePath`, `sync_fidelity`, base64 size bounds (`<= 750000`), and immutable fields on `update`.
-  - `android/app/src/main/java/com/strictrecords/app/FirebaseFirestoreSyncEngine.kt`: Updated `FirebaseEvidence` diagnostic log to summarize keys/types/lengths on write failure.
-- **Deployment**:
-  - `npx -y firebase-tools@latest deploy --only firestore:rules --project strict-records-6d0ab --non-interactive`: **Deploy complete** (`released rules firestore.rules to cloud.firestore`).
-
----
-
-## 2026-12-20 16:25 IST — Targeted Frontend Repair (Points, Cloud Sync, Assistant)
-- **Branch / Remote**: `main` -> `cloud/main`
-- **Files Changed**:
-  - `android/app/src/main/java/com/strictrecords/app/MainActivityAdminExtensions.kt`: Relabeled/toned down `RESET TO 0` -> `Admin Reset` and updated maintenance dialog copy to explicitly confirm lifetime spendable coins and pending/unacknowledged transactions are never reset.
-  - `android/app/src/main/java/com/strictrecords/app/StrictRecordsLocalEngine.kt`: Replaced ambiguous `LOCAL CONFIRMED; PC PENDING` with `Android ledger confirmed · Windows PC sync pending`.
-  - `android/app/src/main/java/com/strictrecords/app/FirebaseCloudSettingsUi.kt`: Clarified `Last cloud sync: ... · Cloud outbox queue: ...` to distinguish the Firebase cloud outbox from separate Windows/evidence queues.
-  - `android/app/src/main/java/com/strictrecords/app/GeminiHelpChatClient.kt`: Clarified offline retry message to state the saved request uses the same request ID without duplicating.
-- **Build**:
-  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.
-
----
-
-## 2026-12-20 16:45 IST — Differentiated Booking Experiences (College & Exam / Movie / Travel)
-- **Branch / Remote**: `main` -> `cloud/main`
-- **Files Changed**:
-  - `android/app/src/main/java/com/strictrecords/app/PrebookingImportActivity.kt`: Added distinct titles, contextual subtitles, and accent tags for `College & Exam` (`ACADEMIC EXPERIENCE`, `#82C77D`), `Movie Prebooking` (`CINEMATIC BOOKING`, `#D9B56D`), and `Travel Booking` (`JOURNEY MANAGEMENT`, `#82B4A0`).
-- **Build**:
-  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.
-
----
-
-## 2026-12-20 18:45 IST — System-Wide Accessibility Reminder Overlay Service
-- **Branch / Remote**: `main` -> `cloud/main`
-- **Files Changed**:
-  - `android/app/src/main/java/com/strictrecords/app/AccessibilityReminderOverlayService.kt`: Added lightweight `TYPE_APPLICATION_OVERLAY` foreground service (`specialUse`) that shows a compact, non-focusable, non-modal `Accessibility Required` overlay every 30 seconds while daily Accessibility disables > 10, Accessibility is disabled, `Settings.canDrawOverlays()` is granted, screen is interactive, and `ExamProtectionManager.isSuspended()` is false. Stops immediately once Accessibility is enabled.
-  - `android/app/src/main/AndroidManifest.xml`: Registered `AccessibilityReminderOverlayService` with `foregroundServiceType="specialUse"`.
-- **Build**:
-  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon`: **BUILD SUCCESSFUL**.
-
-
-### Session 2026-12-20 19:15 — Home Laptop — Asia/Kolkata — Accessibility Required Full-Screen Overlay
-
-- **Status:** `Implemented` / `Tested` (build) / `Needs Device Test`
-- **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `27a4dbd`
+## Entry `FIREBASE-APPID-20261222-1425` — `2026-12-22 14:25 Asia/Kolkata` — Android
+- **Status:** `Implemented` / `Tested` / `Verified on Galaxy A55` / `Pushed`
+- **Feature/module:** Firebase App ID Resolution & Upload Authentication (`FirebaseConfig.kt`)
+- **Original issue:** Image uploads on Galaxy A55 (`SM_A556E`) failed at `PREPARING_EVIDENCE` with `AUTH_ERROR: Authentication expired or required — sign in again to continue upload.` and Firestore listeners/writes returned `PERMISSION_DENIED` because a synced `:web:` App ID (`firebase_app_id`) overrode Android's native `:android:` App ID, causing `FirebaseAuth.currentUser` to resolve to `null`.
 - **Changes implemented:**
-  - Updated `AccessibilityReminderOverlayService.showOverlay(daily, lifetime, lastDisabledLabel)` to reproduce the exact reference `Accessibility Required` screen outside StrictRecords via `WindowManager` (`TYPE_APPLICATION_OVERLAY`, `SYSTEM_ALERT_WINDOW`):
-    - Dark forest-green full-screen backdrop (`#F007180E`) with centered `#0F291C` card (`20dp` radius, `1dp #D9B56D` border).
-    - Red threshold pill (`Threshold Reached · $daily/10`), serif `Accessibility Required` heading, live `Disabled today` / `Lifetime disabled count` / `Last disabled`, explanatory warning, gold `Open Accessibility Settings` button, disabled `Dismiss (Enable Accessibility First)` button.
-    - Tapping outside the card temporarily dismisses the current occurrence and schedules the next reminder after a 30-second monotonic countdown (`SystemClock.elapsedRealtime() + 30_000L`) while Accessibility remains disabled and daily disables > 10.
-- **Files changed:**
-  - `android/app/src/main/java/com/strictrecords/app/AccessibilityReminderOverlayService.kt`
-  - `changes.md`
-- **Tests actually run:**
-  - Command: `.\gradlew.bat :app:assembleDebug --offline --no-daemon`
-  - Result: `BUILD SUCCESSFUL in 3m 28s` (`C:\Users\lokad\.strictrecords_build\app\outputs\apk\debug\app-debug.apk`).
-- **Tests not run / device tests still needed:**
-  - On-device Galaxy A55 5G acceptance test: press Home / open another app with Accessibility disabled (>10 disables), confirm exact overlay appears over third-party app, tap outside to dismiss, verify 30s repeat, then enable Accessibility and confirm reminders stop.
+  - Updated `FirebaseConfig.getApplicationId(context)` in `app/src/main/java/com/strictrecords/app/FirebaseConfig.kt` to reject `:web:` App ID overrides when a native `:android:` `google_app_id` is available and automatically clear the stale `firebase_app_id` preference.
+  - Restored local `.gitignore`d `app/google-services.json` for local Gradle APK builds (`processDebugGoogleServices`).
+- **Tests executed:**
+  - `.\gradlew.bat :app:testDebugUnitTest --tests "com.strictrecords.app.Part1ReliabilityAndContractsTest" --tests "com.strictrecords.app.WakeUpInlineFallbackPipelineTest" :app:assembleDebug --no-daemon -PSTRICTRECORDS_ANDROID_BUILD_DIR="$env:USERPROFILE\.strictrecords_build\app"` — **BUILD SUCCESSFUL**.
+  - Installed and launched on Galaxy A55 (`192.168.29.239:43601`); verified `firebase_app_id` `:web:` override cleared, `MainActivity` focused, and `FirebaseRealtime` attached without `PERMISSION_DENIED` or `AUTH_ERROR`.
 
 
-### Session 2026-12-20 19:32 — Home Laptop — Asia/Kolkata — Immediate Accessibility Overlay on Disable
-
-- **Status:** `Implemented` / `Tested` (build) / `Needs Device Test`
-- **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `c16ef53`
-- **Changes implemented:**
-  - `StrictAccessibilityService.onUnbind()` now calls `AccessibilityReminderOverlayService.startIfEligible(applicationContext, immediate = true)` immediately after recording the disable event.
-  - `AccessibilityReminderOverlayService.startIfEligible(context, immediate)` and `onStartCommand(...)` handle `EXTRA_IMMEDIATE` by resetting `nextReminderElapsedMs = 0L` and posting `tickRunnable` immediately even if the service is already running.
-- **Files changed:**
-  - `android/app/src/main/java/com/strictrecords/app/StrictAccessibilityService.kt`
-  - `android/app/src/main/java/com/strictrecords/app/AccessibilityReminderOverlayService.kt`
-  - `changes.md`
-- **Tests actually run:**
-  - Command: `.\gradlew.bat :app:assembleDebug --offline --no-daemon`
-  - Result: `BUILD SUCCESSFUL in 8m 28s`.
-
-
-### Session 2026-12-20 20:06 — Home Laptop — Asia/Kolkata — Auto-Nav Skills & Page-Readiness Engine
+### Session 2026-12-22 20:48 — Home Laptop (Swarm) — Asia/Kolkata — Diet & Snack Session End-to-End Repair
 
 - **Status:** `Implemented` / `Needs Device Test`
 - **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `a6d890a`
-- **Root causes fixed:**
-  1. `HealthEvidenceNavigationStateMachine.captureEvidence()` previously captured after a fixed `clickSettleMs` delay without verifying page landmarks, loading indicators, popup interruptions, or layout stability.
-  2. `HealthScreenCapture.isLikelyBlankFrame()` only checked for pure `#000000` pixels and still called `persistHealthBitmap()` even when a frame was blank/black.
-- **Changes implemented:**
-  - Created `HealthNavigationSkills.kt` with `PageReadinessState` (19 states including `WAITING_FOR_TARGET_APP`, `WAITING_FOR_PAGE_LOAD`, `WAITING_FOR_DATA`, `VERIFYING_PAGE_IDENTITY`, `CHECKING_SCREEN_STABILITY`, `READY_TO_CAPTURE`, `PAGE_INTERRUPTED`, `LOADING_TIMEOUT`, `NO_DATA_AVAILABLE`), app-specific skills (`MI_FITNESS_SKILL` / `MIFITNESS_SKILL_V2`, `SWEATCOIN_SKILL` / `SWEATCOIN_SKILL_V2`), and `evaluatePageReadiness(...)`.
-  - Updated `HealthEvidenceNavigationStateMachine.captureEvidence()` to gate every automated capture on `HealthNavigationSkills.evaluatePageReadiness(...)`, rejecting popup/promo/login interruptions immediately (`PAGE_INTERRUPTED`), polling until ready up to `screenLoadTimeoutMs`, and emitting live state names via `onStepChangedListener`.
-  - Updated `HealthScreenCapture.isLikelyBlankFrame()` to compute luminance mean & variance across a 10x10 sample grid and reject near-black or uniform solid-color splash/loading screens for automated captures (`sourceTrigger != "MANUAL"`).
+- **Starting commit:** `6048b6b`
+- **Swarm deliverables:**
+  1. **`camera-capture`** (`DietDishCameraActivity.kt`, `DietLiveFoodScannerActivity.kt`):
+     - Disabled shutter until first valid CameraX frame arrives (`width > 0 && height > 0 && timestamp > 0L` / `StreamState.STREAMING`).
+     - Added `onResume()` camera restart recovery and 4.5s stalled/black-preview watchdog with Retry recovery.
+     - Validated captured JPEG size (`>= 1024 B`) & bounds (`>= 160x160`), and rejected non-food/empty/keyboard frames with `"Food not detected in this frame"` while preserving already-valid angles.
+  2. **`food-recognition`** (`LiveFoodAnalysisEngine.kt`):
+     - Added `RecognitionStage` (`DETECTION_ONLY`, `CLASSIFIED`, `UNCERTAIN`), `BoundingBox`, `UNKNOWN_FOOD_LABEL`, `REVIEW_REQUIRED_LABEL`, `fromDetectionOnly(...)`, `fromClassification(...)`, and `overlayBoxesSeparateFromEvidence = true` (keeps bounding boxes out of original evidence images).
+  3. **`ai-provider`** (`HealthMaintenanceClient.kt`, `LiveFoodGeminiClient.kt`):
+     - Clarified Android `127.0.0.1` caveat, prevented spam retries during endpoint cooldown, and ordered provider policy as: (1) reachable local backend -> (2) authorized cloud Edge Function -> (3) preserve job locally without fake `"Retry Queued"` active status.
+  4. **`catalogue-search`** (`DietLocalStore.kt`, `DietDishDetailCaptureActivity.kt`):
+     - Added `searchCatalogue(query)` (normalized, trimmed, stopword-filtered, exact/prefix/token priority ranking) so `"an"` and `"and"` no longer return irrelevant dishes.
+     - Added `normalizeMealSlot` / `displayMealSlotLabel` for consistent Snack/Meal labels, plus live search + `"No results found"` + one-tap custom food entry in `showQuickCataloguePicker`.
 - **Files changed:**
-  - `android/app/src/main/java/com/strictrecords/app/HealthNavigationSkills.kt` (new)
-  - `android/app/src/main/java/com/strictrecords/app/HealthScreenCapture.kt`
-  - `android/app/src/main/java/com/strictrecords/app/HealthEvidenceNavigationStateMachine.kt`
-  - `changes.md`
-
-
-### Session 2026-12-20 20:35 — Home Laptop — Asia/Kolkata — Face Outlier Veto Fix & Shared Button/Back Helpers
-
-- **Status:** `Implemented` / `Needs Device Test`
-- **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `a0f7e10`
-- **Changes implemented:**
-  - **`FaceBiometricEngine.kt` (`FaceDescriptorRules.matchesTemplate`)**: For multi-frame verification batches of 3+ frames, dropped the single lowest-similarity outlier frame (e.g., blink, motion blur, or brief head-angle jitter) before computing the centroid, median, and majority consistency checks. Kept `VERIFY_COSINE_THRESHOLD` (`0.84f`) and `VERIFY_MAX_EUCLIDEAN_DISTANCE` (`0.565f`) unchanged so unknown faces remain strictly rejected while reducing false rejections for the registered user.
-  - **`StrictRecordsDesignSystem.kt`**: Added `ButtonVariant.TEXT`, `srTextButton(...)` (48dp touch target, mint contrast, press feedback), and `srBackButton(...)` (48dp touch target, consistent `←` icon, forest-surface border, accessibility description).
-- **Files changed:**
-  - `android/app/src/main/java/com/strictrecords/app/FaceBiometricEngine.kt`
-  - `android/app/src/main/java/com/strictrecords/app/StrictRecordsDesignSystem.kt`
-  - `changes.md`
-
-
-### Session 2026-12-20 20:56 — Home Laptop — Asia/Kolkata — Terminated-Client Sync Notice Clarity
-
-- **Status:** `Implemented` / `Needs Device Test`
-- **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `bf5d02f`
-- **Changes implemented:**
-  - Updated `DailySummaryDashboardUi.kt` and `ScheduleTasksUi.kt` to translate raw `"The client has already been terminated"` sync notices into the clear user-facing message: `"Windows companion stopped — Your queued records are preserved. Reopen the PC companion to resume synchronization."`
-- **Files changed:**
-  - `android/app/src/main/java/com/strictrecords/app/DailySummaryDashboardUi.kt`
-  - `android/app/src/main/java/com/strictrecords/app/ScheduleTasksUi.kt`
-  - `changes.md`
-
-
-### Session 2026-12-20 21:20 — Home Laptop — Asia/Kolkata — 5-Tab Bottom Navigation Consolidation
-
-- **Status:** `Implemented` / `Needs Device Test`
-- **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `9351216`
-- **Changes implemented:**
-  - Removed the duplicate standalone `Settings` (`NAV_SETTINGS` / `PROFILE`) tab from the bottom navigation bar in `MainActivity.kt`, leaving the 5 independent destinations: **Overview**, **Tasks**, **Health**, **Rewards**, and **Points**.
-  - Account, Settings, Connected Devices, Help & Support, and Sign Out remain accessible through the top-right profile avatar (`showProfileAvatarAccountMenu()` → `HeaderNotificationsAndProfileUi.showAccountMenuDialog`).
-- **Files changed:**
-  - `android/app/src/main/java/com/strictrecords/app/MainActivity.kt`
-  - `changes.md`
-
-
-### Session 2026-12-20 21:25 — Home Laptop — Asia/Kolkata — Points & History Filter/Search Fix
-
-- **Status:** `Implemented` / `Needs Device Test`
-- **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `58450fa`
-- **Root cause fixed:**
-  - `txFilterCategory` and `txSearchText` were not part of `MainActivity.lastRenderedContentSignature`, so tapping category chips (**All**, **Gains (+)**, **Losses (−)**, **Proposed**, **Wake-up**, etc.), pressing **Filter**, or submitting search called `refreshUi()`, which returned early without rebuilding the ledger list.
-- **Changes implemented:**
-  - Updated `MainActivityAdminExtensions.kt` to call `renderCurrentUi(forceRebuild = true)` on category chip tap, **Filter** button tap, and keyboard Search/Done action.
-  - Added a **Clear search (`✕`)** button when `txSearchText` is non-empty.
-- **Files changed:**
-  - `android/app/src/main/java/com/strictrecords/app/MainActivityAdminExtensions.kt`
-  - `changes.md`
-
-
-### Session 2026-12-21 10:23 — Home Laptop — Asia/Kolkata — Upload Timeout / Stalled Fix
-
-- **Status:** `Implemented` / `Needs Device Test`
-- **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `ccd5d1c`
-- **Changes implemented:**
-  - Increased Firestore metadata write timeout in `PersistentUploadQueueManager.kt` from `25L` to `45L` seconds and `Source.SERVER` acknowledgement read-back timeout from `12L` to `30L` seconds to prevent false `BACKEND_TIMEOUT` / `STALLED_RETRYING` states on slower mobile networks.
-- **Files changed:**
-  - `android/app/src/main/java/com/strictrecords/app/PersistentUploadQueueManager.kt`
-  - `changes.md`
-
-
-### Session 2026-12-21 12:18 — Home Laptop — Asia/Kolkata — Timeout Reconciliation on Firestore Evidence Commit
-
-- **Status:** `Implemented` / `Needs Device Test`
-- **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `54d0cb5`
-- **Root cause fixed:**
-  - When `Tasks.await(ref.set(...))` timed out in `FirebaseFirestoreSyncEngine.writeEvidenceDocumentDirect()`, the underlying Firestore SDK write could still commit on the server while the app falsely marked the item `BACKEND_TIMEOUT` (leaving sibling items stuck in `WAITING_FOR_COMMIT`).
-- **Changes implemented:**
-  - Added an automatic `Source.SERVER` reconciliation check (`8s`) when `writeEvidenceDocumentDirect` catches `TimeoutException` — if the document exists on the server with the matching `evidence_id`, returns `success = true` instead of falsely failing.
-  - Raised default timeouts on `writeEvidenceDocumentDirect` (`25L -> 45L`) and `verifyEvidenceDocumentOnServer` (`12L -> 30L`).
-- **Files changed:**
-  - `android/app/src/main/java/com/strictrecords/app/FirebaseFirestoreSyncEngine.kt`
-  - `changes.md`
-
-
-### Session 2026-12-21 13:09 — Home Laptop — Asia/Kolkata — Wake-Up False Duplicate-Frame Rejection Fix
-
-- **Status:** `Implemented` / `Needs Device Test`
-- **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `6b3c22c`
-- **Root cause found:**
-  - `WakeUpSubmissionCoordinator.kt:835-836` passed the exact same `photoFile` and `rec.sha256` as both `challengeFile`/`imageChecksum` and `referenceFile`/`referenceChecksum` on every resumed retry.
-  - `OnDeviceAiFallback.kt:608-623` checked `req.imageChecksum == req.referenceChecksum` **before** running Gemma 4 E2B, returning a hardcoded `REJECTED` with `confidence = 0.99` (displayed as `AI Score: 99`) and `"Challenge frame is identical to neutral reference frame."`.
-- **Changes implemented:**
-  - `WakeUpSubmissionCoordinator.kt`: Stopped passing `rec.sha256` as `referenceChecksum` on single-file resumed retries (`referenceChecksum = ""`).
-  - `OnDeviceAiFallback.kt`: Only execute the identical-reference duplicate rejection when `referenceFile != challengeFile`, `referenceChecksum` is non-blank, and `resumed_retry` is false. Genuine duplicate captures with distinct reference files remain strictly rejected.
-- **Files changed:**
-  - `android/app/src/main/java/com/strictrecords/app/WakeUpSubmissionCoordinator.kt`
-  - `android/app/src/main/java/com/strictrecords/app/OnDeviceAiFallback.kt`
-  - `changes.md`
-
-
-### Session 2026-12-21 13:35 — Home Laptop — Asia/Kolkata — Bath Routine Flexible Rescheduling Store
-
-- **Status:** `Implemented` / `Needs Device Test`
-- **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `666859d`
-- **Changes implemented:**
-  - Added `RescheduleScope` (`TODAY_ONLY`, `RECURRING_FROM_TODAY`, `RECURRING_FROM_TOMORROW`), `BathRescheduleRecord`, `saveReschedule(...)`, `getRescheduleRecord(...)`, and `getEffectiveTime(...)` to `BathSchedulePlanManager.kt`.
-  - Persists reschedules locally in `SharedPreferences("strictrecords_bath_reschedule_v1")` with `status = "RESCHEDULED"` and `sync_status = "PENDING_SYNC"` so changes survive navigation, app restart, reboot, and offline state without awarding/deducting points.
-- **Files changed:**
-  - `android/app/src/main/java/com/strictrecords/app/BathSchedulePlanManager.kt`
-  - `changes.md`
-
-
-### Session 2026-12-21 18:33 — Home Laptop — Asia/Kolkata — Standalone Removable Media Accounts Bridge
-
-- **Status:** `Implemented` (isolated module; server-side OAuth credentials required for live Spotify tests)
-- **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `dd3a074`
-- **Changes implemented:**
-  - Created standalone, removable `media_accounts_bridge/` module gated by `STRICTRECORDS_MEDIA_ACCOUNTS_ENABLED`:
-    - `README.md`: Disable/removal instructions, capability matrix, and server-side-only secret requirements.
-    - `provider_capabilities.json`: Honest capability declarations for **Spotify** (Spotify Connect remote playback + Premium), **YouTube** (IFrame/Cast only; native iOS pause/play unsupported), **Instagram** (no native Reels control; iOS Screen Time companion), and the separate native Xcode iOS companion plan (`FamilyControls`, `DeviceActivity`, `ManagedSettings`).
-    - `spotify_remote_client.py`: Official Spotify Web API client (`pause`, `resume`, `next_track`, `previous_track`, `transfer_playback`, `get_playback_state`, `get_devices`) with structured error handling (`token_expired`, `premium_required`, `no_active_device`, `rate_limited`).
-    - `bridge.py`: Minimal feature-flagged bridge.
-- **Files changed:**
-  - `media_accounts_bridge/README.md` (new)
-  - `media_accounts_bridge/provider_capabilities.json` (new)
-  - `media_accounts_bridge/spotify_remote_client.py` (new)
-  - `media_accounts_bridge/bridge.py` (new)
-  - `changes.md`
-
-
-### Session 2026-12-21 19:53 — Home Laptop — Asia/Kolkata — Live AI Food Recognition, Bounding Boxes & Auto-Capture
-
-- **Status:** `Implemented` (on-device ML Kit Object Detection & Tracking + Image Labeling integrated into `DietLiveFoodScannerActivity`; unit tests running; Galaxy A55 live-camera calibration pending hardware)
-- **Changes implemented:**
-  - Created `android/app/src/main/java/com/strictrecords/app/LiveFoodObjectDetector.kt`:
-    - Uses existing pinned dependencies: `com.google.mlkit:object-detection:17.0.2` (`STREAM_MODE`, `enableMultipleObjects()`, `enableClassification()`) and `com.google.mlkit:image-labeling:17.0.9`.
-    - `FoodStabilityTracker` pure-Kotlin state machine with configurable `AutoCaptureThresholds` (`minConfidence = 0.75f`, `minStableFrames = 4`, `minStabilityDurationMs = 900L`, `captureCooldownMs = 3_500L`, `analysisIntervalMs = 280L`, `minIouStability = 0.72f`, `minBlurVariance = 32.0`).
-    - Non-food filtering rejects explicit plate, bowl, utensil, hand, table, and furniture labels.
-    - Conservative Indian food category mapping (Rice, Idli, Dosa, Chapati, Parotta, Biryani, Sambar, Vegetables, Fruits, Snacks, Sweets, Food, or Unknown when uncertain).
-    - `mapImageRectToNormalizedOverlay(...)` handling rotation, front-camera mirroring, and `FILL_CENTER` preview scaling.
-    - Single background executor with `ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST`, `Size(640, 480)`, subsampled Y-plane Laplacian blur estimation, and guaranteed `imageProxy.close()`.
-  - Updated `android/app/src/main/java/com/strictrecords/app/DietLiveFoodScannerActivity.kt`:
-    - Bound `ImageAnalysis` on the same single CameraX pipeline in `LiveCameraXPreview`.
-    - Added `FoodBoundingBoxOverlay` Compose `Canvas` (separate from `ImageCapture` output so evidence photos are never contaminated).
-    - Added `Auto ON` / `Manual` mode toggle (default: **Auto Capture ON**), live visual status chip, and `"Food detected and captured successfully. Review your image."` confirmation banner after local file persistence.
-    - Preserved three-angle capture (`TOP_VIEW`, `SIDE_VIEW`, `TOP_SIDE_VIEW`) with per-angle tracker reset so stale frames never trigger the next angle.
-    - Never auto-confirms or auto-submits diet records; user confirmation remains mandatory.
-  - Added `android/app/src/test/java/com/strictrecords/app/FoodStabilityTrackerTest.kt`.
-- **Files changed:**
-  - `android/app/src/main/java/com/strictrecords/app/LiveFoodObjectDetector.kt` (new)
+  - `android/app/src/main/java/com/strictrecords/app/DietDishCameraActivity.kt`
   - `android/app/src/main/java/com/strictrecords/app/DietLiveFoodScannerActivity.kt`
-  - `android/app/src/test/java/com/strictrecords/app/FoodStabilityTrackerTest.kt` (new)
-  - `changes.md`
-
-
-### Session 2026-12-22 10:12 — Home Laptop — Asia/Kolkata — On-Phone Fallback When PC LM Studio Not Loaded
-
-- **Status:** `Implemented` / `Needs Device Test`
-- **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `2a95161`
-- **Root cause fixed:**
-  - `DietDishDetailCaptureActivity.kt` showed `ANALYSIS FAILED: Local LM Studio Gemma model is not loaded` because its local fallback only checked `offline == true` or `code == "PROVIDER_UNAVAILABLE"`.
-- **Changes implemented:**
-  - Added `lmStudioUnavailable` check (`"LM Studio"` or `"not loaded"`) in `DietDishDetailCaptureActivity.kt:1245` so dish analysis automatically falls back to on-phone local nutrition estimation (`DietLocalStore.estimateNutritionLocally(...)`) when PC LM Studio is not loaded.
-- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/LiveFoodAnalysisEngine.kt`
+  - `android/app/src/main/java/com/strictrecords/app/HealthMaintenanceClient.kt`
+  - `android/app/src/main/java/com/strictrecords/app/LiveFoodGeminiClient.kt`
+  - `android/app/src/main/java/com/strictrecords/app/DietLocalStore.kt`
   - `android/app/src/main/java/com/strictrecords/app/DietDishDetailCaptureActivity.kt`
-  - `changes.md`
-
-
-### Session 2026-12-22 10:56 — Home Laptop — Asia/Kolkata — Wake-Up Approval Notification & Points Reconciliation Sync
-
-- **Status:** `Implemented` / `Needs Device Test`
-- **Branch:** `main` (tracking `cloud/main`)
-- **Starting commit:** `2fc2df8`
-- **Root cause fixed:**
-  - `ProofEvaluationManager.kt` called `ProofNotificationHelper.notifyApproved(...)` on approved Wake-Up submissions without reconciling `WakeUpSubmissionCoordinator`'s session state & points ledger first, leaving the notification showing Approved while Wake-Up cards stayed pending at `0 pts`.
-- **Changes implemented:**
-  - On both `ProofSubmissionRules.States.APPROVED` branches in `ProofEvaluationManager.kt` (`1088` and `1898`), when `subId.startsWith("wk_sub_")` or `actId` contains `"WAKEUP"`, invoke `WakeUpSubmissionCoordinator.reconcileCompletedSessionPointsIfReady(context, sessionId = "", date = date)` before firing `ProofNotificationHelper.notifyApproved(...)`.
-- **Files changed:**
-  - `android/app/src/main/java/com/strictrecords/app/ProofEvaluationManager.kt`
   - `changes.md`

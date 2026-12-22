@@ -143,7 +143,7 @@ class DietDishDetailCaptureActivity : Activity() {
         db = StrictRecordsLocalDb.getInstance(this)
 
         dishId = intent.getStringExtra(EXTRA_DISH_ID).orEmpty()
-        mealSlot = intent.getStringExtra(EXTRA_MEAL_SLOT) ?: "BREAKFAST"
+        mealSlot = DietLocalStore.normalizeMealSlot(intent.getStringExtra(EXTRA_MEAL_SLOT))
         dishName = intent.getStringExtra(EXTRA_DISH_NAME).orEmpty()
         category = intent.getStringExtra(EXTRA_CATEGORY).orEmpty()
         variety = intent.getStringExtra(EXTRA_VARIETY).orEmpty()
@@ -254,7 +254,7 @@ class DietDishDetailCaptureActivity : Activity() {
             setTextColor(Color.parseColor(CLR_TEXT))
         })
         titleCol.addView(TextView(this).apply {
-            text = "${mealSlot.uppercase()} • 3 Mandatory Camera Angles"
+            text = "${DietLocalStore.displayMealSlotLabel(mealSlot)} • 3 Mandatory Camera Angles"
             textSize = 13f
             setTextColor(Color.parseColor(CLR_MUTED))
         })
@@ -1411,8 +1411,35 @@ class DietDishDetailCaptureActivity : Activity() {
             setTextColor(Color.parseColor(CLR_TEXT))
             setHintTextColor(Color.parseColor(CLR_MUTED))
             threshold = 1
-            val suggestions = FoodCatalog.CATEGORIES.flatMap { it.varieties.map { v -> v.name } }
-            setAdapter(ArrayAdapter(this@DietDishDetailCaptureActivity, android.R.layout.simple_dropdown_item_1line, suggestions))
+            val baseSuggestions = FoodCatalog.CATEGORIES.flatMap { it.varieties.map { v -> v.name } }
+            val filteredAdapter = object : ArrayAdapter<String>(
+                this@DietDishDetailCaptureActivity,
+                android.R.layout.simple_dropdown_item_1line,
+                ArrayList(baseSuggestions)
+            ) {
+                private val items = ArrayList(baseSuggestions)
+                override fun getCount(): Int = items.size
+                override fun getItem(position: Int): String? = items.getOrNull(position)
+                override fun getFilter(): android.widget.Filter = object : android.widget.Filter() {
+                    override fun performFiltering(constraint: CharSequence?): FilterResults {
+                        val query = constraint?.toString().orEmpty()
+                        val matches = DietLocalStore.searchCatalogue(query).map { it.second.name }
+                        return FilterResults().apply {
+                            values = matches
+                            count = matches.size
+                        }
+                    }
+
+                    @Suppress("UNCHECKED_CAST")
+                    override fun publishResults(constraint: CharSequence?, results: FilterResults?) {
+                        items.clear()
+                        val list = results?.values as? List<String>
+                        if (list != null) items.addAll(list)
+                        notifyDataSetChanged()
+                    }
+                }
+            }
+            setAdapter(filteredAdapter)
             background = surfaceBg(CLR_SURFACE_LOW, CLR_EDGE, 8)
             minHeight = dp(48)
             setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -1495,7 +1522,7 @@ class DietDishDetailCaptureActivity : Activity() {
                     calHigh = null
                 ) { _ -> }
                 HealthMaintenanceClient.getJournal(db, db.nowDate()) { _ -> }
-                Toast.makeText(this@DietDishDetailCaptureActivity, "Dish saved to $mealSlot ✓", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@DietDishDetailCaptureActivity, "Dish saved to ${DietLocalStore.displayMealSlotLabel(mealSlot)} ✓", Toast.LENGTH_SHORT).show()
                 setResult(RESULT_OK)
                 NavigationTransitions.finishWithTransition(this@DietDishDetailCaptureActivity)
             }
@@ -1505,19 +1532,123 @@ class DietDishDetailCaptureActivity : Activity() {
     }
 
     private fun showQuickCataloguePicker(onSelect: (String) -> Unit) {
-        val categories = FoodCatalog.CATEGORIES.map { "${it.icon} ${it.displayName}" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Choose Category")
-            .setItems(categories) { _, which ->
-                val cat = FoodCatalog.CATEGORIES[which]
-                val varieties = cat.varieties.map { it.name }.toTypedArray()
-                AlertDialog.Builder(this)
-                    .setTitle("Select ${cat.displayName}")
-                    .setItems(varieties) { _, vIdx ->
-                        onSelect(cat.varieties[vIdx].name)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+        }
+
+        val etSearch = EditText(this).apply {
+            hint = "Search dishes (e.g. Dosa, Paneer, Oats)..."
+            textSize = 14f
+            setTextColor(Color.parseColor(CLR_TEXT))
+            setHintTextColor(Color.parseColor(CLR_MUTED))
+            background = surfaceBg(CLR_SURFACE_LOW, CLR_EDGE, 8)
+            minHeight = dp(48)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        container.addView(etSearch)
+
+        val statusText = TextView(this).apply {
+            text = "Browse by category or type to search:"
+            textSize = 12f
+            setTextColor(Color.parseColor(CLR_MUTED))
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        container.addView(statusText)
+
+        val resultsScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(260)
+            )
+        }
+        val resultsList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        resultsScroll.addView(resultsList)
+        container.addView(resultsScroll)
+
+        var dialogRef: AlertDialog? = null
+
+        fun renderPickerItems(query: String) {
+            resultsList.removeAllViews()
+            val trimmed = query.trim()
+            if (trimmed.isEmpty()) {
+                statusText.text = "Browse by category (${DietLocalStore.displayMealSlotLabel(mealSlot)}):"
+                FoodCatalog.CATEGORIES.forEach { cat ->
+                    val row = TextView(this).apply {
+                        text = "${cat.icon} ${cat.displayName} (${cat.varieties.size})"
+                        textSize = 14f
+                        setTextColor(Color.parseColor(CLR_TEXT))
+                        setPadding(dp(10), dp(12), dp(10), dp(12))
+                        setOnClickListener {
+                            dialogRef?.dismiss()
+                            val varieties = cat.varieties.map { it.name }.toTypedArray()
+                            AlertDialog.Builder(this@DietDishDetailCaptureActivity)
+                                .setTitle("Select ${cat.displayName}")
+                                .setItems(varieties) { _, vIdx ->
+                                    onSelect(cat.varieties[vIdx].name)
+                                }
+                                .show()
+                        }
                     }
-                    .show()
+                    resultsList.addView(row)
+                }
+                return
             }
+
+            val matches = DietLocalStore.searchCatalogue(trimmed)
+            if (matches.isEmpty()) {
+                statusText.text = "No results found"
+                resultsList.addView(TextView(this).apply {
+                    text = "No dishes match \"$trimmed\"."
+                    textSize = 13.5f
+                    setTextColor(Color.parseColor(CLR_MUTED))
+                    setPadding(dp(10), dp(16), dp(10), dp(12))
+                })
+                resultsList.addView(TextView(this).apply {
+                    text = "＋ Add custom food: \"$trimmed\""
+                    textSize = 14f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(Color.parseColor(CLR_CYAN))
+                    background = surfaceBg(CLR_SURFACE_LOW, CLR_CYAN, 8)
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                    setOnClickListener {
+                        dialogRef?.dismiss()
+                        onSelect(trimmed)
+                    }
+                })
+            } else {
+                statusText.text = "${matches.size} match(es) for \"$trimmed\""
+                matches.forEach { (cat, v) ->
+                    val row = TextView(this).apply {
+                        text = "${cat.icon} ${v.name}"
+                        textSize = 14f
+                        setTextColor(Color.parseColor(CLR_TEXT))
+                        setPadding(dp(10), dp(12), dp(10), dp(12))
+                        setOnClickListener {
+                            dialogRef?.dismiss()
+                            onSelect(v.name)
+                        }
+                    }
+                    resultsList.addView(row)
+                }
+            }
+        }
+
+        renderPickerItems("")
+        etSearch.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                renderPickerItems(s?.toString().orEmpty())
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+
+        dialogRef = AlertDialog.Builder(this)
+            .setTitle("Food Catalogue")
+            .setView(container)
+            .setNegativeButton("Close", null)
             .show()
     }
 
