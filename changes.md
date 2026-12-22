@@ -882,3 +882,42 @@ Never fabricate test results, deployment status, file uploads or successful sync
   - `media_accounts_bridge/spotify_remote_client.py` (new)
   - `media_accounts_bridge/bridge.py` (new)
   - `changes.md`
+
+
+### Session 2026-12-21 19:53 — Home Laptop — Asia/Kolkata — Live AI Food Recognition, Bounding Boxes & Auto-Capture
+
+- **Status:** `Implemented` (on-device ML Kit Object Detection & Tracking + Image Labeling integrated into `DietLiveFoodScannerActivity`; unit tests running; Galaxy A55 live-camera calibration pending hardware)
+- **Changes implemented:**
+  - Created `android/app/src/main/java/com/strictrecords/app/LiveFoodObjectDetector.kt`:
+    - Uses existing pinned dependencies: `com.google.mlkit:object-detection:17.0.2` (`STREAM_MODE`, `enableMultipleObjects()`, `enableClassification()`) and `com.google.mlkit:image-labeling:17.0.9`.
+    - `FoodStabilityTracker` pure-Kotlin state machine with configurable `AutoCaptureThresholds` (`minConfidence = 0.75f`, `minStableFrames = 4`, `minStabilityDurationMs = 900L`, `captureCooldownMs = 3_500L`, `analysisIntervalMs = 280L`, `minIouStability = 0.72f`, `minBlurVariance = 32.0`).
+    - Non-food filtering rejects explicit plate, bowl, utensil, hand, table, and furniture labels.
+    - Conservative Indian food category mapping (Rice, Idli, Dosa, Chapati, Parotta, Biryani, Sambar, Vegetables, Fruits, Snacks, Sweets, Food, or Unknown when uncertain).
+    - `mapImageRectToNormalizedOverlay(...)` handling rotation, front-camera mirroring, and `FILL_CENTER` preview scaling.
+    - Single background executor with `ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST`, `Size(640, 480)`, subsampled Y-plane Laplacian blur estimation, and guaranteed `imageProxy.close()`.
+  - Updated `android/app/src/main/java/com/strictrecords/app/DietLiveFoodScannerActivity.kt`:
+    - Bound `ImageAnalysis` on the same single CameraX pipeline in `LiveCameraXPreview`.
+    - Added `FoodBoundingBoxOverlay` Compose `Canvas` (separate from `ImageCapture` output so evidence photos are never contaminated).
+    - Added `Auto ON` / `Manual` mode toggle (default: **Auto Capture ON**), live visual status chip, and `"Food detected and captured successfully. Review your image."` confirmation banner after local file persistence.
+    - Preserved three-angle capture (`TOP_VIEW`, `SIDE_VIEW`, `TOP_SIDE_VIEW`) with per-angle tracker reset so stale frames never trigger the next angle.
+    - Never auto-confirms or auto-submits diet records; user confirmation remains mandatory.
+  - Added `android/app/src/test/java/com/strictrecords/app/FoodStabilityTrackerTest.kt`.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/LiveFoodObjectDetector.kt` (new)
+  - `android/app/src/main/java/com/strictrecords/app/DietLiveFoodScannerActivity.kt`
+  - `android/app/src/test/java/com/strictrecords/app/FoodStabilityTrackerTest.kt` (new)
+  - `changes.md`
+
+
+### Session 2026-12-22 10:12 — Home Laptop — Asia/Kolkata — On-Phone Fallback When PC LM Studio Not Loaded
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `2a95161`
+- **Root cause fixed:**
+  - `DietDishDetailCaptureActivity.kt` showed `ANALYSIS FAILED: Local LM Studio Gemma model is not loaded` because its local fallback only checked `offline == true` or `code == "PROVIDER_UNAVAILABLE"`.
+- **Changes implemented:**
+  - Added `lmStudioUnavailable` check (`"LM Studio"` or `"not loaded"`) in `DietDishDetailCaptureActivity.kt:1245` so dish analysis automatically falls back to on-phone local nutrition estimation (`DietLocalStore.estimateNutritionLocally(...)`) when PC LM Studio is not loaded.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/DietDishDetailCaptureActivity.kt`
+  - `changes.md`

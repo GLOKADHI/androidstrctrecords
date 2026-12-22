@@ -1242,7 +1242,9 @@ class DietDishDetailCaptureActivity : Activity() {
                     }
                 } else {
                     val err = res.optString("error", "Vision analysis failed")
-                    if (res.optBoolean("offline", false) || res.optString("code") == "PROVIDER_UNAVAILABLE") {
+                    val lmStudioUnavailable = err.contains("LM Studio", ignoreCase = true) ||
+                        err.contains("not loaded", ignoreCase = true)
+                    if (res.optBoolean("offline", false) || res.optString("code") == "PROVIDER_UNAVAILABLE" || lmStudioUnavailable) {
                         val localAnalysis = DietLocalStore.estimateNutritionLocally(
                             dishName = dishName.ifBlank { "Identified Food" },
                             variety = variety,
@@ -1250,7 +1252,7 @@ class DietDishDetailCaptureActivity : Activity() {
                             quantityUnit = quantityUnit,
                             ingredients = etIngredients.text.toString().trim()
                         )
-                        Toast.makeText(this, "Analysis generated via calibrated portion model ✓", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "PC LM Studio not loaded — analyzed locally on phone ✓", Toast.LENGTH_SHORT).show()
                         onGemmaAnalysisComplete(localAnalysis)
                     } else {
                         handleFailure("ANALYSIS FAILED", err)
