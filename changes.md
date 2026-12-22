@@ -921,3 +921,17 @@ Never fabricate test results, deployment status, file uploads or successful sync
 - **Files changed:**
   - `android/app/src/main/java/com/strictrecords/app/DietDishDetailCaptureActivity.kt`
   - `changes.md`
+
+
+### Session 2026-12-22 10:56 — Home Laptop — Asia/Kolkata — Wake-Up Approval Notification & Points Reconciliation Sync
+
+- **Status:** `Implemented` / `Needs Device Test`
+- **Branch:** `main` (tracking `cloud/main`)
+- **Starting commit:** `2fc2df8`
+- **Root cause fixed:**
+  - `ProofEvaluationManager.kt` called `ProofNotificationHelper.notifyApproved(...)` on approved Wake-Up submissions without reconciling `WakeUpSubmissionCoordinator`'s session state & points ledger first, leaving the notification showing Approved while Wake-Up cards stayed pending at `0 pts`.
+- **Changes implemented:**
+  - On both `ProofSubmissionRules.States.APPROVED` branches in `ProofEvaluationManager.kt` (`1088` and `1898`), when `subId.startsWith("wk_sub_")` or `actId` contains `"WAKEUP"`, invoke `WakeUpSubmissionCoordinator.reconcileCompletedSessionPointsIfReady(context, sessionId = "", date = date)` before firing `ProofNotificationHelper.notifyApproved(...)`.
+- **Files changed:**
+  - `android/app/src/main/java/com/strictrecords/app/ProofEvaluationManager.kt`
+  - `changes.md`

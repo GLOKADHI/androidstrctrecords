@@ -1085,8 +1085,18 @@ object ProofEvaluationManager {
                 explicitStageName = finalStageName
             )
             when {
-                finalStatus == ProofSubmissionRules.States.APPROVED ->
+                finalStatus == ProofSubmissionRules.States.APPROVED -> {
+                    if (subId.startsWith("wk_sub_") || actId.contains("WAKEUP", ignoreCase = true)) {
+                        runCatching {
+                            WakeUpSubmissionCoordinator.reconcileCompletedSessionPointsIfReady(
+                                context = context,
+                                sessionId = "",
+                                date = date
+                            )
+                        }
+                    }
                     ProofNotificationHelper.notifyApproved(context, db, subId, date, actId, evId, pts)
+                }
                 finalStatus == ProofSubmissionRules.States.REJECTED ->
                     ProofNotificationHelper.notifyRejected(context, subId, finalMsg)
                 finalStatus == ProofSubmissionRules.States.RETRYABLE_FAILURE || isUnconfigured -> {
@@ -1895,8 +1905,18 @@ object ProofEvaluationManager {
                 )
             )
             when (finalStatus) {
-                ProofSubmissionRules.States.APPROVED ->
+                ProofSubmissionRules.States.APPROVED -> {
+                    if (subId.startsWith("wk_sub_") || actId.contains("WAKEUP", ignoreCase = true)) {
+                        runCatching {
+                            WakeUpSubmissionCoordinator.reconcileCompletedSessionPointsIfReady(
+                                context = context,
+                                sessionId = "",
+                                date = date
+                            )
+                        }
+                    }
                     ProofNotificationHelper.notifyApproved(context, db, subId, date, actId, evId, pointsToAward)
+                }
                 ProofSubmissionRules.States.REJECTED ->
                     ProofNotificationHelper.notifyRejected(context, subId, userMsg)
                 ProofSubmissionRules.States.RETRYABLE_FAILURE -> {
